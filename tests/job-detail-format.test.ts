@@ -251,3 +251,123 @@ void test('parseStructuredJobBody strips two-line SDEI metadata headers and logi
   assert.equal(sdeiTwoLine.sections[1].heading, '岗位职责');
   assert.equal(sdeiTwoLine.sections[2].heading, '任职要求');
 });
+
+void test('parseStructuredJobBody handles multi-line separator values, empty trailing metadata keys, asterisk headings, and trailing deadline', () => {
+  // Real-world SDEI record c25eee6a02046e717323: multi-line 专业要求 separated by standalone "；" lines
+  const multiMajorSdei = parseStructuredJobBody({
+    title: '济南感知起源信息科技有限公司 · 工程设备工程师',
+    company: '济南感知起源信息科技有限公司',
+    cities: ['济南'],
+    education: '本科生毕业',
+    deadline: '2027-04-23T23:59:59+08:00',
+    types: ['校招'],
+    graduation_years: [],
+    body: [
+      '单位名称：',
+      '济南感知起源信息科技有限公司',
+      '职位类别：',
+      '工业/工厂类',
+      '学历要求：',
+      '本科生毕业',
+      '专业要求：',
+      '机械设计制造及其自动化',
+      '；',
+      '数控技术',
+      '；',
+      '航空航天类',
+      '；',
+      '电气工程及其自动化',
+      '薪资状况：',
+      '面议',
+      '工作性质：',
+      '全职',
+      '工作地点：',
+      '山东省济南市',
+      '联系人：',
+      '马兵强',
+      '联系人电话：',
+      '(登录后查看联系方式)',
+      '年龄要求：',
+      '无',
+      '外语要求：',
+      '无',
+      '招聘人数：',
+      '2',
+      '工作经验：',
+      '应届生',
+      '职位描述：',
+      '环境试验设备管理员',
+      '岗位职责：',
+      '1.试验实施：负责载荷及组件的振动、热学等环境试验实施。',
+      '2.设备管理：负责设备全生命周期管理。',
+      '任职要求：',
+      '1.本科及以上学历，机械、电气等相关专业优先。',
+      '报名截止：2027-04-23',
+    ].join('\n'),
+  });
+
+  assert.deepEqual(multiMajorSdei.extraMeta, [
+    { label: '岗位类别', value: '工业/工厂类' },
+    {
+      label: '专业要求',
+      value: '机械设计制造及其自动化、数控技术、航空航天类、电气工程及其自动化',
+    },
+    { label: '工作性质', value: '全职' },
+    { label: '联系人', value: '马兵强' },
+    { label: '招聘人数', value: '2人' },
+  ]);
+  assert.equal(multiMajorSdei.sections.length, 3);
+  assert.equal(multiMajorSdei.sections[0].heading, '职位描述');
+  assert.equal(multiMajorSdei.sections[1].heading, '岗位职责');
+  assert.equal(multiMajorSdei.sections[2].heading, '任职要求');
+  // Trailing redundant "报名截止：2027-04-23" stripped from last section
+  assert.deepEqual(multiMajorSdei.sections[2].blocks, [
+    {
+      type: 'list',
+      ordered: true,
+      items: ['本科及以上学历，机械、电气等相关专业优先。'],
+    },
+  ]);
+
+  // Empty "工作经验：" followed directly by numbered list must NOT swallow item 1
+  const emptyExperienceBeforeList = parseStructuredJobBody({
+    title: 'Java开发工程师',
+    company: '测试科技',
+    cities: ['济南'],
+    education: '本科',
+    deadline: null,
+    types: ['校招'],
+    graduation_years: [],
+    body: [
+      '发布日期:',
+      '2026-10-14 17:43',
+      '访问量: 32',
+      '基本信息',
+      '投递简历电话：',
+      '1*******8(登录后查看联系方式)',
+      '工作经验：',
+      '1、本科及以上学历，计算机类等相关专业，接受优秀应届生；',
+      '2、具备 Java 开发基本能力。',
+      '* 职位描述：',
+      '负责核心业务系统研发。',
+      '* 专业要求：',
+      '1. 计算机、软件工程相关专业。',
+    ].join('\n'),
+  });
+
+  assert.deepEqual(emptyExperienceBeforeList.extraMeta, []);
+  assert.equal(emptyExperienceBeforeList.sections.length, 3);
+  assert.equal(emptyExperienceBeforeList.sections[0].heading, undefined);
+  assert.deepEqual(emptyExperienceBeforeList.sections[0].blocks, [
+    {
+      type: 'list',
+      ordered: true,
+      items: [
+        '本科及以上学历，计算机类等相关专业，接受优秀应届生；',
+        '具备 Java 开发基本能力。',
+      ],
+    },
+  ]);
+  assert.equal(emptyExperienceBeforeList.sections[1].heading, '职位描述');
+  assert.equal(emptyExperienceBeforeList.sections[2].heading, '专业要求');
+});

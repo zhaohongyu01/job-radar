@@ -48,7 +48,11 @@ const BATCH_META_KEYS = new Set([
 ]);
 
 const URL_EMAIL_META_KEYS = new Set([
-  '网申或官网', '职位投递网址链接', '应聘网址', '网申地址', '投递链接', '简历投递邮箱', '投递邮箱',
+  '网申或官网', '职位投递网址链接', '应聘网址', '网申地址', '投递链接', '简历投递邮箱', '投递邮箱', '投递简历邮箱',
+]);
+
+const NOISE_META_KEYS = new Set([
+  '发布日期', '发布时间', '访问量', '浏览量', '浏览次数',
 ]);
 
 const PROMOTED_META_LABEL_MAP: Record<string, string> = {
@@ -87,6 +91,7 @@ const PROMOTED_META_LABEL_MAP: Record<string, string> = {
   联系电话: '联系电话',
   联系人电话: '联系电话',
   联系手机: '联系电话',
+  投递简历电话: '联系电话',
   年龄要求: '年龄要求',
   外语要求: '外语要求',
   性别要求: '性别要求',
@@ -98,11 +103,23 @@ const LOGIN_GATED_VALUE_RE = /(?:登录后|登录即可)(?:查看|可见)|请先
 const UNCONSTRAINED_VALUE_RE = /^(?:无|暂无|不限|无要求|没有|空|-|—|\/)$/;
 const SKIP_UNCONSTRAINED_LABELS = new Set(['年龄要求', '外语要求', '性别要求', '经验要求']);
 const STANDALONE_KV_KEY_RE = /^([\u4e00-\u9fa5A-Za-z]{2,10})\s*[:：]$/;
+const STANDALONE_VALUE_SEP_RE = /^[;；、,，/|]+$/;
+const TRAILING_DEADLINE_LINE_RE =
+  /^(?:报名截止|截止日期|截止时间|招聘截止日期)\s*[:：]\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\s*$/;
+const MULTI_VALUE_META_KEYS = new Set([
+  '专业要求', '需求专业', '所需专业', '专业方向',
+  '工作地点', '工作城市', '工作地区', '工作地域',
+]);
+const SHORT_SINGLE_VALUE_KEYS = new Set([
+  '学历要求', '学历', '薪资状况', '薪资', '工作性质', '招聘性质', '招聘类型',
+  '联系人', '联系电话', '联系人电话', '联系手机', '投递简历电话',
+  '年龄要求', '外语要求', '性别要求', '招聘人数', '需求人数', '拟招人数', '工作经验',
+]);
 
 const KNOWN_SECTION_KEYWORDS = [
   '单位介绍', '单位简介', '公司介绍', '公司简介', '企业介绍', '企业简介', '集团简介', '企业概况', '公司概况', '关于我们',
-  '岗位职责', '工作职责', '职位职责', '岗位描述', '职位描述', '工作内容', '工作任务', '职责描述',
-  '任职要求', '任职资格', '任职条件', '岗位要求', '应聘条件', '应聘要求', '资格条件', '基本条件', '招聘条件', '报名条件', '选聘条件', '招聘对象',
+  '岗位职责', '工作职责', '职位职责', '岗位描述', '职位描述', '职位介绍', '工作内容', '工作任务', '职责描述',
+  '任职要求', '任职资格', '任职条件', '岗位要求', '职位要求', '能力要求', '应聘条件', '应聘要求', '资格条件', '基本条件', '招聘条件', '招聘要求', '报名条件', '选聘条件', '招聘对象',
   '招聘岗位', '需求岗位', '热招岗位', '招聘职位', '招聘方向', '招聘计划', '岗位需求',
   '薪资福利', '薪酬福利', '福利待遇', '薪资待遇', '薪酬待遇', '福利保障', '我们提供',
   '培养发展', '晋升发展', '职业发展', '人才培养',
@@ -117,8 +134,10 @@ const NUMBERED_BRACKET_HEADING_RE =
   /^\s*(?:([一二三四五六七八九十]+、[^\n]{1,28})|(（[一二三四五六七八九十]+）[^\n]{1,28})|(【[^】]{2,20}】[^\n]{0,20}))\s*$/;
 
 const STANDALONE_KEYWORD_HEADING_RE = new RegExp(
-  `^\\s*(?:[一二三四五六七八九十\\d]+[、.．)）]\\s*|[【（(\\[])?(${KNOWN_SECTION_KEYWORDS.join('|')})(?:[】）)\\]])?\\s*[:：]?\\s*$`,
+  `^\\s*(?:[*★☆•·]\\s*|[一二三四五六七八九十\\d]+[、.．)）]\\s*|[【（(\\[])?(${KNOWN_SECTION_KEYWORDS.join('|')})(?:[】）)\\]])?\\s*[:：]?\\s*$`,
 );
+
+const STAR_PREFIX_HEADING_RE = /^\s*[*★☆]\s*([\u4e00-\u9fa5]{2,8})\s*[:：]?\s*$/;
 
 const INLINE_KEYWORD_PREFIX_RE = new RegExp(
   `^\\s*(${KNOWN_SECTION_KEYWORDS.join('|')})\\s*[:：]+\\s*(.+)$`,
@@ -269,6 +288,7 @@ export interface StructuredJobBody {
 
 function makeShortLabel(heading: string): string {
   return heading
+    .replace(/^[*★☆•·]\s*/, '')
     .replace(/^[一二三四五六七八九十\d]+[、.．)）]\s*/, '')
     .replace(/^（[一二三四五六七八九十\d]+）\s*/, '')
     .replace(/^【([^】]+)】.*$/, '$1')
@@ -294,7 +314,12 @@ function detectHeadingLine(trimmed: string): { heading: string; remainder?: stri
 
   const standaloneMatch = STANDALONE_KEYWORD_HEADING_RE.exec(trimmed);
   if (standaloneMatch) {
-    return { heading: trimmed.replace(/\s*[:：]\s*$/, '') };
+    return { heading: trimmed.replace(/^\s*[*★☆•·]\s*/, '').replace(/\s*[:：]\s*$/, '') };
+  }
+
+  const starMatch = STAR_PREFIX_HEADING_RE.exec(trimmed);
+  if (starMatch) {
+    return { heading: starMatch[1] };
   }
 
   const inlineMatch = INLINE_KEYWORD_PREFIX_RE.exec(trimmed);
@@ -398,7 +423,7 @@ export function parseStructuredJobBody(
   let sourceDisclaimer: string | null = null;
   const extraMeta: ExtractedMetaItem[] = [];
   const pushMeta = (label: string, value: string) => {
-    const cleanVal = value.trim();
+    const cleanVal = value.trim().replace(/[:：]+$/, '').trim();
     if (!cleanVal || cleanVal === '-' || cleanVal === '无' || cleanVal === '暂无') return;
     if (LOGIN_GATED_VALUE_RE.test(cleanVal)) return;
     if (SKIP_UNCONSTRAINED_LABELS.has(label) && UNCONSTRAINED_VALUE_RE.test(cleanVal)) return;
@@ -407,12 +432,22 @@ export function parseStructuredJobBody(
     }
   };
 
-  // Strip trailing third-party provenance disclaimer line if present
+  // Strip trailing third-party provenance disclaimer line and trailing redundant deadline line if present
   let endIdx = normalizedLines.length;
   while (endIdx > 0 && !normalizedLines[endIdx - 1]) endIdx -= 1;
   if (endIdx > 0 && PROVENANCE_DISCLAIMER_RE.test(normalizedLines[endIdx - 1])) {
     sourceDisclaimer = normalizedLines[endIdx - 1];
     endIdx -= 1;
+    while (endIdx > 0 && !normalizedLines[endIdx - 1]) endIdx -= 1;
+  }
+  if (endIdx > 0) {
+    const trailingDeadline = TRAILING_DEADLINE_LINE_RE.exec(normalizedLines[endIdx - 1]);
+    if (trailingDeadline) {
+      if (!job.deadline && !extractedDeadline) {
+        extractedDeadline = trailingDeadline[1];
+      }
+      endIdx -= 1;
+    }
   }
   const workingLines = normalizedLines.slice(0, endIdx);
 
@@ -453,9 +488,17 @@ export function parseStructuredJobBody(
   const cities = job.cities ?? [];
   const eduUnspecified = !job.education || job.education.includes('未明确');
 
+  const isMetadataBoundaryLine = (candidate: string): boolean =>
+    !candidate ||
+    Boolean(detectHeadingLine(candidate)) ||
+    STANDALONE_KV_KEY_RE.test(candidate) ||
+    /^([\u4e00-\u9fa5A-Za-z]{2,10})\s*[:：]\s*\S/.test(candidate) ||
+    SINGLE_ROLE_LINE_RE.test(candidate) ||
+    LIST_ITEM_RE.test(candidate);
+
   while (cursor < workingLines.length) {
     const line = workingLines[cursor];
-    if (!line) {
+    if (!line || line === '基本信息') {
       cursor += 1;
       continue;
     }
@@ -463,15 +506,17 @@ export function parseStructuredJobBody(
     if (SINGLE_ROLE_LINE_RE.test(line)) break;
 
     let key = '';
-    let val = '';
-    let advance = 1;
+    let valParts: string[] = [];
+    let endValIdx = cursor;
     const kvMatch = /^([\u4e00-\u9fa5A-Za-z]{2,10})\s*[:：]\s*(.{1,520})$/.exec(line);
     if (kvMatch) {
       key = kvMatch[1].trim();
-      val = kvMatch[2].trim();
+      valParts = [kvMatch[2].trim()];
+      endValIdx = cursor;
     } else {
-      // Support two-line form exports such as SDEI specific positions:
+      // Support two-line and multi-line form exports such as SDEI specific positions:
       // "单位名称：\n济南感知起源信息科技有限公司"
+      // "专业要求：\n机械设计制造及其自动化\n；\n数控技术\n；\n航空航天类"
       const keyOnlyMatch = STANDALONE_KV_KEY_RE.exec(line);
       if (!keyOnlyMatch) break;
       const candidateKey = keyOnlyMatch[1].trim();
@@ -482,6 +527,7 @@ export function parseStructuredJobBody(
         DEADLINE_META_KEYS.has(candidateKey) ||
         BATCH_META_KEYS.has(candidateKey) ||
         URL_EMAIL_META_KEYS.has(candidateKey) ||
+        NOISE_META_KEYS.has(candidateKey) ||
         candidateKey === '学历要求' ||
         candidateKey === '学历' ||
         candidateKey === '毕业届别与学历' ||
@@ -493,21 +539,67 @@ export function parseStructuredJobBody(
       while (valIdx < workingLines.length && !workingLines[valIdx]) valIdx += 1;
       const nextLine = workingLines[valIdx] ?? '';
       if (
-        !nextLine ||
-        detectHeadingLine(nextLine) ||
-        STANDALONE_KV_KEY_RE.test(nextLine) ||
-        /^([\u4e00-\u9fa5A-Za-z]{2,10})\s*[:：]\s*\S/.test(nextLine)
+        isMetadataBoundaryLine(nextLine) ||
+        (SHORT_SINGLE_VALUE_KEYS.has(key) && nextLine.length > 60)
       ) {
-        // Standalone empty metadata key with no value before next key/heading
+        // Standalone empty metadata key with no value before next key/heading/list/prose
         cursor += 1;
         continue;
       }
-      val = nextLine;
-      advance = valIdx - cursor + 1;
+      valParts = [nextLine];
+      endValIdx = valIdx;
     }
 
     if (KNOWN_SECTION_SET.has(key)) break;
-    if (!LOCATION_META_KEYS.has(key) && val.length > 160) break;
+
+    // Absorb multi-line separator continuations (e.g. "机械设计...\n；\n数控技术\n；\n航空航天类")
+    while (true) {
+      let peek = endValIdx + 1;
+      while (peek < workingLines.length && !workingLines[peek]) peek += 1;
+      if (peek >= workingLines.length) break;
+      const peekLine = workingLines[peek];
+      if (STANDALONE_VALUE_SEP_RE.test(peekLine)) {
+        endValIdx = peek;
+        let afterSep = peek + 1;
+        while (afterSep < workingLines.length && !workingLines[afterSep]) afterSep += 1;
+        const nextToken = workingLines[afterSep] ?? '';
+        if (
+          !nextToken ||
+          STANDALONE_VALUE_SEP_RE.test(nextToken) ||
+          isMetadataBoundaryLine(nextToken)
+        ) {
+          break;
+        }
+        valParts.push(nextToken);
+        endValIdx = afterSep;
+        continue;
+      }
+      const lastPart = valParts[valParts.length - 1] ?? '';
+      if (
+        MULTI_VALUE_META_KEYS.has(key) &&
+        /[;；、,，/]$/.test(lastPart) &&
+        !isMetadataBoundaryLine(peekLine) &&
+        peekLine.length <= 60
+      ) {
+        valParts.push(peekLine);
+        endValIdx = peek;
+        continue;
+      }
+      break;
+    }
+
+    const cleanedParts = valParts
+      .map((part) => part.replace(/^[;；、,，/\s]+|[;；、,，/\s]+$/g, '').trim())
+      .filter(Boolean);
+    const val = cleanedParts.length > 1 ? cleanedParts.join('、') : (valParts[0] ?? '').trim();
+    const advance = endValIdx - cursor + 1;
+
+    const maxValLength = LOCATION_META_KEYS.has(key)
+      ? 520
+      : MULTI_VALUE_META_KEYS.has(key)
+        ? 420
+        : 160;
+    if (val.length > maxValLength) break;
 
     if (REDUNDANT_COMPANY_KEYS.has(key)) {
       if (job.company && (val.includes(job.company) || job.company.includes(val))) {
@@ -598,7 +690,7 @@ export function parseStructuredJobBody(
       continue;
     }
 
-    if (URL_EMAIL_META_KEYS.has(key)) {
+    if (URL_EMAIL_META_KEYS.has(key) || NOISE_META_KEYS.has(key)) {
       cursor += advance;
       continue;
     }

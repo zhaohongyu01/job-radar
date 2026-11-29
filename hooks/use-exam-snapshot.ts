@@ -166,8 +166,8 @@ export function useExamSnapshot({
   }, [snapshot, today, positionsUrl, positionsState]);
 
   const activeExamCount = useMemo(
-    () => allExams.filter((e) => isExamOpenForRegistration(e)).length,
-    [allExams],
+    () => allExams.filter((e) => isExamOpenForRegistration(e, today || undefined)).length,
+    [allExams, today],
   );
 
   const endedExamCount = useMemo(

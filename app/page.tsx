@@ -35,11 +35,12 @@ import {
 import { assessOpportunityValidity } from '@/lib/opportunity-validity';
 import type { Job, Filters, Snapshot } from '@/lib/jobs';
 import { restoreBrowsing } from '@/lib/browsing';
-import { groupJobs } from '@/lib/grouping';
+import { buildGroupNavigationIds, groupJobs, resolveGroupedPageForJob } from '@/lib/grouping';
 import type { JobGroup } from '@/lib/grouping';
 import { FilterSidebar } from '@/components/filter-sidebar';
 import { DetailDrawer } from '@/components/detail-drawer';
 import { ActionRail } from '@/components/action-rail';
+import { JobTable } from '@/components/job-table';
 import { personalViewFilters } from '@/lib/workspace';
 import { computePersonalCounts } from '@/lib/personal-counts';
 import { patchPersonalRecord } from '@/lib/personal-store';
@@ -118,19 +119,6 @@ function HomeContent() {
     };
   }, []);
 
-  const toggleSplitView = useCallback(() => {
-    setSplitView((prev) => {
-      const next = !prev;
-      setSplitFullOpen(false);
-      try {
-        window.localStorage.setItem('job-radar-split-view-v1', String(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
-
   const toggleAgendaCollapsed = useCallback(() => {
     setAgendaCollapsed((prev) => {
       const next = !prev;
@@ -176,6 +164,32 @@ function HomeContent() {
     activateDetailSnapshot,
     resolveDeepLink,
   } = useJobDetail({ markRead, onNotice: setNotice });
+
+  const closeSplitView = useCallback(() => {
+    setSplitView(false);
+    try {
+      window.localStorage.setItem('job-radar-split-view-v1', 'false');
+    } catch {
+      // ignore
+    }
+    if (!splitFullOpen && selected) {
+      closeDetail();
+    }
+  }, [splitFullOpen, selected, closeDetail]);
+
+  const toggleSplitView = useCallback(() => {
+    const next = !splitView;
+    setSplitView(next);
+    setSplitFullOpen(false);
+    try {
+      window.localStorage.setItem('job-radar-split-view-v1', String(next));
+    } catch {
+      // ignore
+    }
+    if (!next && !splitFullOpen && selected) {
+      closeDetail();
+    }
+  }, [splitView, splitFullOpen, selected, closeDetail]);
 
   const handleActivateSnapshot = useCallback(
     (snapshot: Snapshot | null) => {
@@ -315,9 +329,9 @@ function HomeContent() {
       onOpenEmployer: dismissDetailSilently,
     });
   }, [allJobs, openDetail, dismissDetailSilently, registerEmployerCatalog, employerCatalogReady]);
-  const previewDisplayBlocks = useMemo(() => {
+  const previewGroups = useMemo(() => {
     if (data || filters.view !== 'all' || (filters.query.trim() && previewData?.search_url)) {
-      return [] as (JobGroup & { grouped: boolean })[];
+      return [] as JobGroup[];
     }
     const previewFiltered = filterJobs(
       mergeDuplicateOpportunities(
@@ -328,18 +342,18 @@ function HomeContent() {
       since,
       today,
     );
-    const previewGroups = groupJobs(previewFiltered, groupCompanies).slice(0, 10);
-    const blocks: (JobGroup & { grouped: boolean })[] = [];
-    for (const group of previewGroups) {
-      const previous = blocks.at(-1);
-      if (viewMode === 'table' && group.jobs.length === 1 && previous && !previous.grouped) {
-        blocks[blocks.length - 1] = { ...previous, jobs: [...previous.jobs, ...group.jobs] };
-      } else {
-        blocks.push({ ...group, jobs: [...group.jobs], grouped: group.jobs.length > 1 });
-      }
-    }
-    return blocks;
-  }, [data, previewData, filters, personal, since, today, groupCompanies, viewMode]);
+    return groupJobs(previewFiltered, groupCompanies).slice(0, 10);
+  }, [data, previewData, filters, personal, since, today, groupCompanies]);
+
+  const previewDisplayBlocks = useMemo(
+    () =>
+      previewGroups.map((group) => ({
+        ...group,
+        jobs: [...group.jobs],
+        grouped: group.jobs.length > 1,
+      })),
+    [previewGroups],
+  );
   const personalCounts = useMemo(
     () => computePersonalCounts(allJobs, personal, today),
     [allJobs, personal, today],
@@ -398,49 +412,98 @@ function HomeContent() {
   const filtered = useMemo(() => filterByReputation(baseFiltered, filters, reputation.index, employerRecords, today),
     [baseFiltered, filters, reputation.index, employerRecords, today]);
 
+  const groups = useMemo(() => groupJobs(filtered, groupCompanies), [filtered, groupCompanies]);
+
   const filteredRef = useRef<Job[]>(filtered);
   useEffect(() => {
     filteredRef.current = filtered;
   }, [filtered]);
 
+  const groupsRef = useRef<JobGroup[]>(groups);
+  useEffect(() => {
+    groupsRef.current = groups;
+  }, [groups]);
+
   const openDetailFromList = useCallback(
     (job: Job) => {
-      setDetailNavIds(filteredRef.current.map((j) => j.id));
+      setDetailNavIds(
+        groupCompanies
+          ? buildGroupNavigationIds(groupsRef.current, job.id)
+          : filteredRef.current.map((j) => j.id),
+      );
       void openDetail(job);
     },
-    [openDetail, setDetailNavIds],
+    [groupCompanies, openDetail, setDetailNavIds],
   );
 
   const openDetailWithChannels = useCallback(
     (job: Job, channelKey: string | null = null, focusChannels = true) => {
-      setDetailNavIds(filteredRef.current.map((j) => j.id));
+      setDetailNavIds(
+        groupCompanies
+          ? buildGroupNavigationIds(groupsRef.current, job.id)
+          : filteredRef.current.map((j) => j.id),
+      );
       void openDetail(job, job.id, true, { channelKey, focusChannels });
     },
-    [openDetail, setDetailNavIds],
+    [groupCompanies, openDetail, setDetailNavIds],
+  );
+
+  const selectSiblingJob = useCallback(
+    (job: Job) => {
+      if (groupCompanies) {
+        setDetailNavIds(buildGroupNavigationIds(groupsRef.current, job.id));
+      }
+      void openDetail(job, job.id, false);
+    },
+    [groupCompanies, openDetail, setDetailNavIds],
   );
 
   const selectedIndex = useMemo(() => {
     if (!selected) return -1;
     if (detailNavIds) return detailNavIds.indexOf(selected.id);
+    if (groupCompanies) {
+      return groups.findIndex((g) => g.jobs.some((j) => j.id === selected.id));
+    }
     return filtered.findIndex((j) => j.id === selected.id);
-  }, [selected, detailNavIds, filtered]);
+  }, [selected, detailNavIds, groupCompanies, groups, filtered]);
 
   const navigateDetail = useCallback(
     (delta: -1 | 1) => {
       if (selectedIndex < 0) return;
-      const navIds = detailNavIds ?? filtered.map((j) => j.id);
+      const navIds =
+        detailNavIds ??
+        (groupCompanies
+          ? buildGroupNavigationIds(groups, selected?.id)
+          : filtered.map((j) => j.id));
       const nextIdx = selectedIndex + delta;
       const nextId = navIds[nextIdx];
       if (!nextId) return;
       const nextJob = allJobs.find((j) => j.id === nextId) ?? filtered.find((j) => j.id === nextId);
       if (!nextJob) return;
       void openDetail(nextJob, nextJob.id, false);
-      const filteredIdx = filtered.findIndex((j) => j.id === nextId);
-      const pageIdx = filters.onlyUnread || filteredIdx < 0 ? nextIdx : filteredIdx;
-      const nextPage = Math.floor(pageIdx / pageSize) + 1;
+      const nextPage = groupCompanies
+        ? (resolveGroupedPageForJob(groups, nextId, pageSize) ?? Math.floor(nextIdx / pageSize) + 1)
+        : (() => {
+            const filteredIdx = filtered.findIndex((j) => j.id === nextId);
+            const pageIdx = filters.onlyUnread || filteredIdx < 0 ? nextIdx : filteredIdx;
+            return Math.floor(pageIdx / pageSize) + 1;
+          })();
       if (nextPage !== page) setPage(nextPage);
     },
-    [selectedIndex, detailNavIds, filtered, allJobs, openDetail, filters.onlyUnread, pageSize, page, setPage],
+    [
+      selectedIndex,
+      detailNavIds,
+      groupCompanies,
+      groups,
+      selected?.id,
+      filtered,
+      allJobs,
+      openDetail,
+      filters.onlyUnread,
+      pageSize,
+      page,
+      setPage,
+    ],
   );
 
   // Snapshot-wide facts used to hide filters that currently cannot match and
@@ -473,8 +536,9 @@ function HomeContent() {
   const handleFilterChange = useCallback(
     <K extends keyof Filters>(key: K, value: Filters[K]) => {
       change(key, value);
-      if (key === 'workCities' || key === 'city' || key === 'education' || key === 'major' || key === 'type') {
+      if (key === 'workCities' || key === 'city' || key === 'education' || key === 'major') {
         try {
+          const existingUnified = readUnifiedProfile();
           const nextFilters: Filters =
             key === 'city'
               ? { ...filters, city: value as string, workCities: undefined }
@@ -485,10 +549,10 @@ function HomeContent() {
                     city: (value as string[]).length === 1 ? (value as string[])[0] : '全部城市',
                   }
                 : { ...filters, [key]: value };
-          writeUnifiedProfileFromWorkspace(
-            'jobs',
-            jobFiltersToUnified(nextFilters, readUnifiedProfile()),
-          );
+          writeUnifiedProfileFromWorkspace('jobs', {
+            ...jobFiltersToUnified(nextFilters, existingUnified),
+            gradIdentity: existingUnified.gradIdentity,
+          });
         } catch {
           // ignore storage quota errors
         }
@@ -500,11 +564,12 @@ function HomeContent() {
   const handleResetFilters = useCallback(() => {
     resetFilters();
     try {
+      const existingUnified = readUnifiedProfile();
       const nextFilters = resetJobFilters(filters, ['city', 'workCities', 'view']);
-      writeUnifiedProfileFromWorkspace(
-        'jobs',
-        jobFiltersToUnified(nextFilters, readUnifiedProfile()),
-      );
+      writeUnifiedProfileFromWorkspace('jobs', {
+        ...jobFiltersToUnified(nextFilters, existingUnified),
+        gradIdentity: existingUnified.gradIdentity,
+      });
     } catch {
       // ignore storage quota errors
     }
@@ -527,7 +592,6 @@ function HomeContent() {
     }));
   }, [workCities, allJobs, filters, personal, since, today, getSearchText]);
 
-  const groups = useMemo(() => groupJobs(filtered, groupCompanies), [filtered, groupCompanies]);
   const selectedGroupJobs = useMemo(() => {
     if (!selected || !groupCompanies) return [];
     const matchedGroup = groups.find((g) => g.jobs.some((j) => j.id === selected.id));
@@ -540,19 +604,24 @@ function HomeContent() {
     [groups, currentPage, pageSize],
   );
 
-  // Consecutive single records share one table header; grouped campaigns expand independently.
-  const displayBlocks = useMemo(() => {
-    const blocks: (JobGroup & { grouped: boolean })[] = [];
-    for (const group of visibleGroups) {
-      const previous = blocks.at(-1);
-      if (viewMode === 'table' && group.jobs.length === 1 && previous && !previous.grouped) {
-        blocks[blocks.length - 1] = { ...previous, jobs: [...previous.jobs, ...group.jobs] };
-      } else {
-        blocks.push({ ...group, jobs: [...group.jobs], grouped: group.jobs.length > 1 });
-      }
-    }
-    return blocks;
-  }, [visibleGroups, viewMode]);
+  const splitFallbackJob = visibleGroups[0]?.jobs[0] ?? filtered[0] ?? null;
+  const splitGroupJobs = useMemo(() => {
+    if (!groupCompanies) return [];
+    const anchor = selected ?? splitFallbackJob;
+    if (!anchor) return [];
+    const matchedGroup = groups.find((g) => g.jobs.some((j) => j.id === anchor.id));
+    return matchedGroup && matchedGroup.jobs.length > 1 ? matchedGroup.jobs : [];
+  }, [groupCompanies, selected, splitFallbackJob, groups]);
+
+  const displayBlocks = useMemo(
+    () =>
+      visibleGroups.map((group) => ({
+        ...group,
+        jobs: [...group.jobs],
+        grouped: group.jobs.length > 1,
+      })),
+    [visibleGroups],
+  );
 
   const returnToResults = () => {
     resultsTopRef.current?.focus({ preventScroll: true });
@@ -864,25 +933,40 @@ function HomeContent() {
             {loading && !data ? (
               <div className="opp-list" aria-label="首批预览" aria-busy="true">
                 {previewDisplayBlocks.length > 0 ? (
-                  <GroupedResults
-                    displayBlocks={previewDisplayBlocks}
-                    viewMode={viewMode}
-                    filters={filters}
-                    personal={personal}
-                    ready={ready}
-                    now={now}
-                    since={since}
-                    cardDensity={cardDensity}
-                    selectedId={selected?.id ?? null}
-                    onDetail={openDetailFromList}
-                    onLoadDetail={loadJobDetail}
-                    onOpenChannels={openDetailWithChannels}
-                    onRead={markRead}
-                    onReadChange={setRead}
-                    onToggle={toggle}
-                    onStageChange={changeStage}
-                    onCopy={copyJob}
-                  />
+                  viewMode === 'table' ? (
+                    <JobTable
+                      jobs={previewGroups.flatMap((g) => g.jobs)}
+                      groups={groupCompanies ? previewGroups : undefined}
+                      city={workCities}
+                      personal={personal}
+                      ready={ready}
+                      now={now}
+                      onDetail={openDetailFromList}
+                      onRead={markRead}
+                      onReadChange={setRead}
+                      onToggle={toggle}
+                    />
+                  ) : (
+                    <GroupedResults
+                      displayBlocks={previewDisplayBlocks}
+                      viewMode={viewMode}
+                      filters={filters}
+                      personal={personal}
+                      ready={ready}
+                      now={now}
+                      since={since}
+                      cardDensity={cardDensity}
+                      selectedId={selected?.id ?? null}
+                      onDetail={openDetailFromList}
+                      onLoadDetail={loadJobDetail}
+                      onOpenChannels={openDetailWithChannels}
+                      onRead={markRead}
+                      onReadChange={setRead}
+                      onToggle={toggle}
+                      onStageChange={changeStage}
+                      onCopy={copyJob}
+                    />
+                  )
                 ) : (
                   <>
                     <div className="opp-skeleton" />
@@ -894,25 +978,40 @@ function HomeContent() {
               <>
                 <div ref={resultsTopRef} tabIndex={-1} />
                 <div className="opp-list">
-                  <GroupedResults
-                    displayBlocks={displayBlocks}
-                    viewMode={viewMode}
-                    filters={filters}
-                    personal={personal}
-                    ready={ready}
-                    now={now}
-                    since={since}
-                    cardDensity={cardDensity}
-                    selectedId={selected?.id ?? null}
-                    onDetail={openDetailFromList}
-                    onLoadDetail={loadJobDetail}
-                    onOpenChannels={openDetailWithChannels}
-                    onRead={markRead}
-                    onReadChange={setRead}
-                    onToggle={toggle}
-                    onStageChange={changeStage}
-                    onCopy={copyJob}
-                  />
+                  {viewMode === 'table' && visibleGroups.length > 0 ? (
+                    <JobTable
+                      jobs={visibleGroups.flatMap((g) => g.jobs)}
+                      groups={groupCompanies ? visibleGroups : undefined}
+                      city={workCities}
+                      personal={personal}
+                      ready={ready}
+                      now={now}
+                      onDetail={openDetailFromList}
+                      onRead={markRead}
+                      onReadChange={setRead}
+                      onToggle={toggle}
+                    />
+                  ) : (
+                    <GroupedResults
+                      displayBlocks={displayBlocks}
+                      viewMode={viewMode}
+                      filters={filters}
+                      personal={personal}
+                      ready={ready}
+                      now={now}
+                      since={since}
+                      cardDensity={cardDensity}
+                      selectedId={selected?.id ?? null}
+                      onDetail={openDetailFromList}
+                      onLoadDetail={loadJobDetail}
+                      onOpenChannels={openDetailWithChannels}
+                      onRead={markRead}
+                      onReadChange={setRead}
+                      onToggle={toggle}
+                      onStageChange={changeStage}
+                      onCopy={copyJob}
+                    />
+                  )}
                   <JobsEmptyStates
                     data={data}
                     filteredCount={filtered.length}
@@ -969,15 +1068,18 @@ function HomeContent() {
             {splitView && isDesktopSplit ? (
               <JobSplitPreview
                 selected={selected}
-                fallbackJob={visibleGroups[0]?.jobs[0] ?? filtered[0] ?? null}
+                fallbackJob={splitFallbackJob}
                 detailLoading={detailLoading}
                 detailError={detailError}
                 personal={personal}
                 ready={ready}
                 now={now}
                 currentIndex={selectedIndex}
-                totalCount={detailNavIds ? detailNavIds.length : filtered.length}
+                totalCount={detailNavIds ? detailNavIds.length : groupCompanies ? groups.length : filtered.length}
+                siblingJobs={splitGroupJobs}
+                initialChannelKey={initialChannelKey}
                 onSelectJob={openDetailFromList}
+                onSelectSibling={selectSiblingJob}
                 onNavigate={navigateDetail}
                 onToggle={toggle}
                 onStageChange={changeStage}
@@ -988,7 +1090,7 @@ function HomeContent() {
                   }
                   setSplitFullOpen(true);
                 }}
-                onCloseSplit={() => setSplitView(false)}
+                onCloseSplit={closeSplitView}
               />
             ) : !agendaCollapsed ? (
               <ActionRail
@@ -1085,10 +1187,10 @@ function HomeContent() {
         detailLoading={detailLoading}
         detailError={detailError}
         currentIndex={selectedIndex}
-        totalCount={detailNavIds ? detailNavIds.length : filtered.length}
+        totalCount={detailNavIds ? detailNavIds.length : groupCompanies ? groups.length : filtered.length}
         onNavigate={navigateDetail}
         siblingJobs={selectedGroupJobs}
-        onSelectJob={(job) => void openDetail(job)}
+        onSelectJob={selectSiblingJob}
         initialChannelKey={initialChannelKey}
         focusChannelsNonce={focusChannelsNonce}
         onClose={() => {

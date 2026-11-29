@@ -806,15 +806,15 @@ void test('P1-1 open registration filter excludes closed provincial exams and fo
   assert.equal(byId['notice-admit'].stage, 'admit_exam');
   assert.equal(byId['notice-supp-closed'].stage, 'admit_exam');
 
-  // '可报名/进行中' (UI label '可报名') keeps ONLY registering, closing_soon, rolling
+  // '可报名/进行中' (UI label '可报名') includes upcoming, registering, closing_soon, rolling
   const openFiltered = filterExams(derivedPool, DEFAULT_EXAM_FILTERS, DEFAULT_EXAM_PROFILE, {});
   assert.deepEqual(
     openFiltered.map((e) => e.id).sort(),
-    ['open-closing', 'open-registering', 'open-rolling'],
+    ['future-upcoming', 'open-closing', 'open-registering', 'open-rolling'],
   );
   assert.deepEqual(
     derivedPool.filter((e) => isExamOpenForRegistration(e)).map((e) => e.id).sort(),
-    ['open-closing', 'open-registering', 'open-rolling'],
+    ['future-upcoming', 'open-closing', 'open-registering', 'open-rolling'],
   );
 
   // '即将开始' keeps upcoming
@@ -882,4 +882,68 @@ await test('P1-2 loadExamPositionsAsset evicts failed request from cache so retr
     clearExamDetailShardCache();
     globalThis.fetch = previous;
   }
+});
+
+await test('open registration keeps recent unknown brochures (<=21d), derives stage without reg_end, and sorts positions by pos.recruit_count', () => {
+  const today = '2026-11-29';
+  const recentUnknown = makeExam({
+    id: 'unknown-recent',
+    notice_role: '招考简章',
+    stage: 'unknown',
+    published_at: '2026-11-15',
+    schedule: { reg_start: null, reg_end: null, audit_end: null, payment_end: null, admit_card_start: null, written_exam_date: null, interview_date: null, rolling_until: null, raw_evidence: [] },
+  });
+  const staleUnknown = makeExam({
+    id: 'unknown-stale',
+    notice_role: '招考简章',
+    stage: 'unknown',
+    published_at: '2026-10-01',
+    schedule: { reg_start: null, reg_end: null, audit_end: null, payment_end: null, admit_card_start: null, written_exam_date: null, interview_date: null, rolling_until: null, raw_evidence: [] },
+  });
+  const nonBrochureUnknown = makeExam({
+    id: 'unknown-notice',
+    notice_role: '资格复审/面试',
+    stage: 'unknown',
+    published_at: '2026-11-25',
+    schedule: { reg_start: null, reg_end: null, audit_end: null, payment_end: null, admit_card_start: null, written_exam_date: null, interview_date: null, rolling_until: null, raw_evidence: [] },
+  });
+
+  assert.equal(isExamOpenForRegistration(recentUnknown, today), true);
+  assert.equal(isExamOpenForRegistration(staleUnknown, today), false);
+  assert.equal(isExamOpenForRegistration(nonBrochureUnknown, today), false);
+
+  // deriveExamStage without reg_end uses written_exam_date when available
+  const noRegEndUpcomingWritten = makeExam({
+    id: 'no-reg-end-written',
+    stage: 'unknown',
+    published_at: '2026-11-10',
+    schedule: { reg_start: null, reg_end: null, audit_end: null, payment_end: null, admit_card_start: null, written_exam_date: '2026-12-10', interview_date: null, reg_mode: 'window', rolling_until: null, raw_evidence: [] },
+  });
+  const noRegEndPastWritten = makeExam({
+    id: 'no-reg-end-past',
+    stage: 'unknown',
+    published_at: '2026-10-10',
+    schedule: { reg_start: null, reg_end: null, audit_end: null, payment_end: null, admit_card_start: null, written_exam_date: '2026-11-01', interview_date: null, reg_mode: 'window', rolling_until: null, raw_evidence: [] },
+  });
+  assert.equal(deriveExamStage(noRegEndUpcomingWritten, today), 'admit_exam');
+  assert.equal(deriveExamStage(noRegEndPastWritten, today), 'ended');
+
+  // flattenAndFilterExamPositions sorts by individual position recruit_count desc on 'headcount'
+  const examSmallTotalBigPos = makeExam({
+    id: 'ex-big-pos',
+    total_headcount: 10,
+    positions: [makePosition({ row_id: 'r-big', position_name: '大招录岗', recruit_count: 12 })],
+  });
+  const examBigTotalSmallPos = makeExam({
+    id: 'ex-small-pos',
+    total_headcount: 200,
+    positions: [makePosition({ row_id: 'r-small', position_name: '小招录岗', recruit_count: 2 })],
+  });
+  const sortedRows = flattenAndFilterExamPositions(
+    [examBigTotalSmallPos, examSmallTotalBigPos],
+    { ...DEFAULT_EXAM_FILTERS, stage: '全部', sort: 'headcount' },
+    DEFAULT_EXAM_PROFILE,
+    today,
+  );
+  assert.deepEqual(sortedRows.map((r) => r.row_id), ['r-big', 'r-small']);
 });

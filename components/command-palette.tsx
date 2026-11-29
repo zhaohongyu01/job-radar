@@ -14,6 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { employerBrand, formatCompanyDisplay, isExpired } from '@/lib/jobs';
 import type { Job } from '@/lib/jobs';
 import type { ExamAnnouncement } from '@/lib/exams';
 import { SHANDONG_16 } from '@/lib/exams';
@@ -80,6 +81,7 @@ function CommandPaletteModal({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [now] = useState(() => Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -133,13 +135,16 @@ function CommandPaletteModal({
         let matched = 0;
         for (const job of jobs) {
           if (matched >= 6) break;
-          const hay = `${job.company} ${job.title} ${(job.cities || []).join(' ')}`.toLowerCase();
+          if (isExpired(job, now)) continue;
+          const brand = employerBrand(job.source_id);
+          const hay = `${brand} ${job.company} ${job.title} ${(job.cities || []).join(' ')}`.toLowerCase();
           if (hay.includes(qLower)) {
             matched += 1;
+            const companyLabel = formatCompanyDisplay(job.company, job.title, job.source_id).displayCompany;
             list.push({
               id: `job-${job.id}`,
               group: '匹配的企业机会',
-              label: `${job.company} · ${job.title}`,
+              label: `${companyLabel} · ${job.title}`,
               sublabel: (job.cities || []).slice(0, 2).join('、') || '地点见公告',
               icon: 'job',
               onSelect: () => {
@@ -346,6 +351,7 @@ function CommandPaletteModal({
     onExportBackup,
     onImportBackup,
     onOpenChange,
+    now,
   ]);
 
   const safeIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;

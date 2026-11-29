@@ -148,6 +148,7 @@ export function ExamWorkspace() {
   const needsEagerPositions =
     filters.view === 'positions' ||
     (filters.view === 'saved' && savedSubTab === 'candidates') ||
+    Boolean(filters.query.trim()) ||
     profile.onlyMatchProfile ||
     isExamProfileActive(profile) ||
     Object.values(personal).some((rec) => (rec.savedPositionIds?.length || 0) > 0);
@@ -162,11 +163,18 @@ export function ExamWorkspace() {
     today,
     reload,
     retryPositions,
+    ensurePositionsLoaded,
     allExams,
     activeExamCount,
     endedExamCount,
     freshnessMeta,
   } = useExamSnapshot({ onNotice: setNotice, eagerPositions: needsEagerPositions });
+
+  useEffect(() => {
+    if (filters.query.trim()) {
+      ensurePositionsLoaded();
+    }
+  }, [filters.query, ensurePositionsLoaded]);
 
   const [searchDraft, setSearchDraft] = useState('');
   const [searchBase, setSearchBase] = useState(filters.query);
@@ -377,12 +385,33 @@ export function ExamWorkspace() {
   const closeSources = useCallback(() => setSourceOpen(false), []);
 
   const filteredExams = useMemo(
-    () => filterExams(allExams, filters, profile, personal),
-    [allExams, filters, profile, personal],
+    () => filterExams(allExams, filters, profile, personal, today || undefined),
+    [allExams, filters, profile, personal, today],
+  );
+  const announcementExams = useMemo(
+    () =>
+      filters.view === 'announcements'
+        ? filteredExams
+        : filterExams(
+            allExams,
+            { ...filters, view: 'announcements' },
+            profile,
+            personal,
+            today || undefined,
+          ),
+    [allExams, filters, filteredExams, profile, personal, today],
+  );
+  const estimatedPositionCount = useMemo(
+    () =>
+      announcementExams.reduce(
+        (sum, ex) => sum + (ex.positions?.length ?? ex.parsed_position_count ?? 0),
+        0,
+      ),
+    [announcementExams],
   );
   const flattenedPositions = useMemo(
-    () => flattenAndFilterExamPositions(allExams, filters, profile),
-    [allExams, filters, profile],
+    () => flattenAndFilterExamPositions(allExams, filters, profile, today || undefined),
+    [allExams, filters, profile, today],
   );
 
   const { validPositionRowIds, candidateRows, staleCandidateCount } = useMemo(() => {
@@ -514,7 +543,7 @@ export function ExamWorkspace() {
   );
 
   const navTabs: { key: ExamFilters['view']; label: string; count: number | string }[] = [
-    { key: 'announcements', label: '招考公告', count: filteredExams.length },
+    { key: 'announcements', label: '招考公告', count: announcementExams.length },
     {
       key: 'positions',
       label: '职位库',
@@ -522,7 +551,7 @@ export function ExamWorkspace() {
         positionsError && !positionsReady
           ? '—'
           : !positionsReady && snapshot
-            ? snapshot.total_positions
+            ? estimatedPositionCount
             : flattenedPositions.length,
     },
     { key: 'saved', label: '我的收藏', count: savedCount },

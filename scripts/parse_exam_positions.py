@@ -657,7 +657,7 @@ def parse_exam_table_grid(
             continue
 
         edu = get_col(row, 'education') or get_col(row, 'edu_degree') or ''
-        if edu and INVALID_EXAM_EDU_RE.match(edu.strip()):
+        if edu and INVALID_EXAM_EDU_RE.match(re.sub(r'\s+', '', edu)):
             edu = ''
         deg = get_col(row, 'degree')
         if not deg and '学位' in edu:
@@ -875,7 +875,7 @@ def parse_exam_pdf_bytes(
             cand_edu = clean_cell(p.get('education') or '')
             if not is_valid_exam_position_name(cand_name):
                 continue
-            if cand_edu and INVALID_EXAM_EDU_RE.match(cand_edu):
+            if cand_edu and INVALID_EXAM_EDU_RE.match(re.sub(r'\s+', '', cand_edu)):
                 continue
             p['exam_id'] = exam_id
             p['position_name'] = cand_name
@@ -1049,13 +1049,25 @@ def parse_exam_xls_bytes(
 
 
 INVALID_EXAM_POS_NAME_RE = re.compile(
-    r'^(?:[\d.\-—/序号]+|序号|类别|岗位|岗位名称|职位名称|岗位性质|岗位类别|岗位代码|职位代码|岗位编号|'
-    r'招聘单位|用人单位|主管部门|招聘人|招聘人数|招录人数|'
-    r'要求|学历|学历要求|学位|学位要求|专业|专业要求|其他条件|备注|等级|成绩|笔试成绩|面试成绩|'
+    r'^(?:[\d.\-—/序号]+|序号|类别|岗位|岗位名称|职位名称|招聘岗位|招聘职位|拟聘岗位|岗位性质|岗位类别|岗位等级|岗位分项|'
+    r'职位属性|岗位代码|职位代码|岗位编号|职位编号|岗位简介|职位简介|'
+    r'招聘单位|用人单位|单位名称|工作单位|聘用单位|主管部门|所属部门|招录机关|'
+    r'招聘人|招聘人数|招录人数|招募人数|计划人数|拟聘人数|需求人数|招聘计划|招录计划|录用计划|'
+    r'要求|学历|学历要求|学位|学位要求|学历学位|专业|专业要求|专业范围|专业目录|'
+    r'政治面貌|年龄|年龄要求|户籍|户籍要求|招聘对象|招录对象|招聘范围|生源范围|基层工作经历|服务年限|'
+    r'经费形式|编制性质|编制类型|工作地点|报考条件|资格条件|咨询电话|联系电话|开考比例|笔试科目|'
+    r'其他条件|备注|等级|成绩|笔试成绩|面试成绩|'
     r'面试分数|综合成绩|总成绩|姓名|准考证号|排名|名次|合计|总计|小计)$'
 )
+ANNOUNCEMENT_TITLE_POS_RE = re.compile(
+    r'(?:(?:202\d年|公开招聘|公开招考|公开选聘|公开遴选|考试录用|人才引进|选调生|事业单位).*'
+    r'(?:公告|简章|通知|启事|汇总表|一览表|计划表|岗位表|职位表)$|'
+    r'^(?:附件\d*[：:、.\s]*)?.*(?:岗位汇总表|职位汇总表|岗位一览表|职位一览表|岗位计划表|职位计划表|'
+    r'招聘岗位表|招录职位表|岗位统计表|职位统计表)$)'
+)
 INVALID_EXAM_EDU_RE = re.compile(
-    r'^(?:[\d.\-—/]+|序号|类别|等级|要求|招聘单位|用人单位|主管部门|岗位名称|职位名称|岗位代码|职位代码|备注)$'
+    r'^(?:[\d.\-—/]+|序号|类别|等级|要求|学历|学历要求|学位|学位要求|学历学位|'
+    r'招聘单位|用人单位|主管部门|岗位名称|职位名称|岗位代码|职位代码|备注)$'
 )
 
 
@@ -1063,9 +1075,16 @@ def is_valid_exam_position_name(name: str) -> bool:
     cleaned = clean_cell(name)
     if not cleaned or len(cleaned) > 60:
         return False
-    if INVALID_EXAM_POS_NAME_RE.match(cleaned):
+    compact = re.sub(r'\s+', '', cleaned)
+    if not compact:
         return False
-    if re.fullmatch(r'[\d\W_]+', cleaned):
+    if INVALID_EXAM_POS_NAME_RE.match(compact):
+        return False
+    if ANNOUNCEMENT_TITLE_POS_RE.search(compact):
+        return False
+    if re.search(r'^202\d年.*(?:公开招聘|公开招考|公开选聘|公开遴选|考试录用|人才引进)', compact):
+        return False
+    if re.fullmatch(r'[\d\W_]+', compact):
         return False
     return True
 
@@ -1076,6 +1095,7 @@ NON_POS_ZIP_MEMBER_RE = re.compile(
     r'报名登记表|报名表|推荐表|诚信承诺书|同意.*报考|网站网址一览表|报考指南|操作说明|考试大纲',
     re.I,
 )
+HTML_PAGE_ATTACHMENT_URL_RE = re.compile(r'\.(?:s?html?)(?:[?#]|$)', re.I)
 JUNK_ATTACHMENT_URL_RE = re.compile(
     r'bszs\.conac\.cn|zfwzgl\.www\.gov\.cn/exposure/jiucuo|rsks\.class\.com\.cn|'
     r'(?:huatu|offcn|fenbi)\.com|'
@@ -1083,10 +1103,39 @@ JUNK_ATTACHMENT_URL_RE = re.compile(
     r'cpta\.com\.cn/(?:promise|testPlan|certQuery|syllabus)\.html|'
     r'fileTypeImages/icon_|/module/jslib/icons/|/channels/ch\d+/?$|'
     r'/cms_files/filemanager/\d+/picture/|'
-    r'gov\.cn/zhuanti/|(?:/statics/images/|/img/|/picture/)(?:[^?#]*?)(?:\.png|\.jpg|\.jpeg|\.gif)$|'
-    r'(?:wechat|wx|qrcode|flogo|logo|foot-tel|foot-address|foot-car|inside-location|inside-icon|nav(?:-img)?)\.(?:png|jpg|jpeg|gif|svg)$',
+    r'gov\.cn/zhuanti/|(?:/statics/images/|/img/|/picture/)(?:[^?#]*?)(?:\.png|\.jpg|\.jpeg|\.gif)(?:[?#]|$)|'
+    r'(?:^|[/_-])(?:search|dayin[-_]?icon|share[-_]?icon|print[-_]?icon|close[-_]?icon|'
+    r'icon[-_]?(?:print|share|search|dayin|weixin|weibo|qq)|'
+    r'wechat|wx|qrcode|flogo|logo|foot-tel|foot-address|foot-car|inside-location|inside-icon|nav(?:-img)?)'
+    r'\.(?:png|jpg|jpeg|gif|svg|ico)(?:[?#]|$)',
     re.I,
 )
+POSITION_ATT_TITLE_RE = re.compile(r'岗位|职位|计划|汇总|需求|一览|简章附表|招聘名额', re.I)
+NON_POSITION_ATT_TITLE_RE = re.compile(
+    r'报名登记表|报名表|推荐表|政审表|考察表|体检表|审批表|身份认定表|诚信承诺书|同意报考|专业目录|报考指南|操作说明|笔试大纲|考试大纲',
+    re.I,
+)
+
+
+def is_position_table_attachment(att: Dict[str, Any]) -> bool:
+    title = str(att.get('title') or '').strip()
+    url = str(att.get('url') or '').strip()
+    if not url or not title:
+        return False
+    if JUNK_ATTACHMENT_URL_RE.search(url) or HTML_PAGE_ATTACHMENT_URL_RE.search(url):
+        return False
+    if NON_POSITION_ATT_TITLE_RE.search(title) and not re.search(
+        r'(?:岗位|职位|计划|需求)(?:汇总|一览|统计|信息|目录)?表',
+        title,
+    ):
+        return False
+    if POSITION_ATT_TITLE_RE.search(title):
+        return True
+    if title in ('官方附件', '附件', '附件1', '附件2') and re.search(
+        r'\.(?:xlsx?|pdf|docx?|zip)(?:[?#]|$)', url, re.I
+    ):
+        return True
+    return False
 
 
 def normalize_exam_attachment_url(url: str, fallback_origin: str = '') -> str:
@@ -1159,7 +1208,7 @@ def clean_exam_attachments(attachments: List[Dict[str, Any]], fallback_origin: s
         title = str(att.get('title') or '').strip()
         if not url or url in seen_urls:
             continue
-        if JUNK_ATTACHMENT_URL_RE.search(url):
+        if JUNK_ATTACHMENT_URL_RE.search(url) or HTML_PAGE_ATTACHMENT_URL_RE.search(url):
             continue
         if title in ('官方附件', '') and re.match(r'^https?://(?:(?:www|mohrss|scs)\.)?gov\.cn/?$', url, re.I):
             continue
@@ -1583,15 +1632,19 @@ def enrich_exam_record(
         # Attempt text-table extraction from body
         raw_positions = extract_positions_from_text(body, max_rows=50)
 
+    compact_title = re.sub(r'\s+', '', title)
     for idx, p in enumerate(raw_positions):
         if not isinstance(p, dict):
             continue
         if 'position_name' in p and 'employer' in p:
             p_copy = dict(p)
-            if not is_valid_exam_position_name(str(p_copy.get('position_name') or '')):
+            cand_pos_name = str(p_copy.get('position_name') or '')
+            if not is_valid_exam_position_name(cand_pos_name):
+                continue
+            if len(compact_title) >= 6 and re.sub(r'\s+', '', cand_pos_name) == compact_title:
                 continue
             p_copy['exam_id'] = exam_id
-            if p_copy.get('education') and INVALID_EXAM_EDU_RE.match(str(p_copy['education']).strip()):
+            if p_copy.get('education') and INVALID_EXAM_EDU_RE.match(re.sub(r'\s+', '', str(p_copy['education']))):
                 p_copy['education'] = ''
             if (
                 p_copy.get('department') in CAMPUS_PORTAL_HOSTS
@@ -1611,7 +1664,12 @@ def enrich_exam_record(
             continue
         # Convert from generic PositionRequirement
         pos_name = (p.get('name') or '').strip()
-        if not pos_name or pos_name in ('其它相关职位', '其他相关职位') or not is_valid_exam_position_name(pos_name):
+        if (
+            not pos_name
+            or pos_name in ('其它相关职位', '其他相关职位')
+            or not is_valid_exam_position_name(pos_name)
+            or (len(compact_title) >= 6 and re.sub(r'\s+', '', pos_name) == compact_title)
+        ):
             continue
         cnt_m = re.search(r'(\d+)', str(p.get('count') or ''))
         cnt = int(cnt_m.group(1)) if cnt_m else None
@@ -1788,7 +1846,7 @@ def enrich_exam_record(
         positions_status = 'parsed'
     elif exam_positions:
         positions_status = 'prose'
-    elif any(re.search(r'岗位|职位|计划|汇总表|一览表', str(a.get('title') or '')) for a in attachments):
+    elif notice_role in ('招考简章', '补充公告') and any(is_position_table_attachment(a) for a in attachments):
         positions_status = 'attachment_only'
     else:
         positions_status = 'none'

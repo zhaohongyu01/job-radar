@@ -775,14 +775,26 @@ def collect(args):
             talks_deferred = definition.get('channel') == 'talks' and talks_remaining <= 1 and not is_host_blocked
             if talks_deferred:
                 reason = '宣讲会增量采集达到本轮180秒预算；保留历史及续采队列，下轮继续'
-            planned_deferred = talks_deferred or (retry_deferred and not is_host_blocked)
+            consecutive_failures = int(prior_source.get('consecutive_list_failures') or 0)
+            is_failure_backoff = retry_deferred and not is_host_blocked and consecutive_failures > 0
+            planned_deferred = talks_deferred or (retry_deferred and not is_host_blocked and not is_failure_backoff)
             if retry_deferred and not is_host_blocked:
-                reason = f"列表连续读取失败，来源退避至 {prior_source['source_retry_after']}；保留历史及待采详情"
+                reason = f"列表连续读取失败（第 {consecutive_failures} 次），来源退避至 {prior_source['source_retry_after']}；保留历史及待采详情"
+            status_value = (
+                'blocked'
+                if is_host_blocked
+                else 'backoff'
+                if is_failure_backoff
+                else 'deferred'
+                if planned_deferred
+                else 'partial'
+            )
             status = make_idle_source_status(
-                definition, status='blocked' if is_host_blocked else 'deferred' if planned_deferred else 'partial',
+                definition, status=status_value,
                 last_attempt_at=now, coverage=reason,
                 last_success_at=prior['sources'].get(identifier, {}).get('last_success_at'),
-                errors=[] if planned_deferred else [{'url': definition['url'], 'reason': reason}]
+                errors=[] if planned_deferred else [{'url': definition['url'], 'reason': reason}],
+                **({'coverage_warning': reason} if is_failure_backoff else {}),
             )
             if is_host_blocked:
                 status['blocked_until'] = (dt.datetime.now(TZ) + dt.timedelta(hours=4)).isoformat(timespec='seconds')

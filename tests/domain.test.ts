@@ -30,6 +30,7 @@ import {
   UNKNOWN_SECTOR,
 } from '../lib/jobs.ts';
 import { groupJobs } from '../lib/grouping.ts';
+import { computePersonalCounts } from '../lib/personal-counts.ts';
 import type { Job } from '../lib/jobs.ts';
 const job = {
   id: '0123456789abcdef0123',
@@ -1634,4 +1635,105 @@ void test('parseSalaryRange converts mixed-unit salary ranges accurately and rej
     }),
     null,
   );
+});
+
+void test('cardJobTitle and formatCompanyDisplay clean -剩余岗位 and prevent generic <=4-char stripped titles', () => {
+  assert.equal(formatCompanyDisplay('齐鲁制药有限公司-剩余岗位', '招聘', '').displayCompany, '齐鲁制药有限公司');
+  assert.equal(
+    cardJobTitle('某集团秋招招聘', '某集团', '某集团', {
+      sample_positions: ['硬件工程师'],
+      graduation_years: ['2027'],
+      types: ['校招'],
+      kind: '招聘公告',
+    }),
+    '2027届秋招招聘 · 硬件工程师',
+  );
+  assert.equal(
+    cardJobTitle('某集团秋招', '某集团', '某集团', {
+      graduation_years: ['2027'],
+      types: ['校招'],
+      kind: '招聘公告',
+    }),
+    '2027届秋招招聘简章',
+  );
+  assert.equal(
+    cardJobTitle('某集团招聘', '某集团', '某集团', {
+      graduation_years: ['2027'],
+      types: ['校招'],
+      kind: '招聘公告',
+    }),
+    '2027届校园招聘简章',
+  );
+  // Real short specific role name must stay intact
+  assert.equal(cardJobTitle('某集团 · 出纳', '某集团', '某集团', { kind: '具体岗位' }), '出纳');
+});
+
+void test('isDomestic excludes empty-city pure overseas branches while keeping domestic empty-city notices', () => {
+  assert.equal(
+    isDomestic({
+      ...job,
+      company: '中铁建秘鲁子公司',
+      title: '海外财务专员',
+      cities: [],
+      location_evidence: [],
+      domestic_status: 'unknown',
+    }),
+    false,
+  );
+  assert.equal(
+    isDomestic({
+      ...job,
+      company: '某集团香港子公司',
+      title: '客户经理',
+      cities: [],
+      location_evidence: [],
+      domestic_status: 'unknown',
+    }),
+    false,
+  );
+  assert.equal(
+    isDomestic({
+      ...job,
+      company: '中国中铁股份有限公司',
+      title: '2027届全国校园招聘',
+      cities: [],
+      location_evidence: ['全国多地'],
+      domestic_status: 'domestic',
+    }),
+    true,
+  );
+});
+
+void test('sector filter 银行 matches 银行 / 金融 and date-only deadline uses China end-of-day across views', () => {
+  const bankFinance: Job = {
+    ...job,
+    id: 'bf-1',
+    company: '示例财务有限公司',
+    title: '金融风控岗',
+    sectors: ['银行 / 金融'],
+    deadline: '2026-09-14',
+  };
+  const nowMorning = Date.parse('2026-09-14T10:00:00+08:00');
+  const nowAfterMidnight = Date.parse('2026-09-15T00:05:00+08:00');
+
+  assert.deepEqual(
+    filterJobs([bankFinance], { ...defaultFilters, sector: '银行' }, {}, null, nowMorning).map((j) => j.id),
+    ['bf-1'],
+  );
+
+  // On 2026-09-14 10:00+08:00, date-only deadline '2026-09-14' is NOT expired yet (expires 23:59:59.999+08:00)
+  assert.equal(getLifecycleStage(bankFinance, nowMorning).stage, 'expiring_soon');
+  const todayTimeline = generateJobTimeline(bankFinance, nowMorning).find((e) => e.date === '当前状态');
+  assert.ok(todayTimeline?.detail.includes('截止'));
+  assert.ok(!todayTimeline?.detail.includes('已截止'));
+
+  const urgentOnDay = filterJobs([bankFinance], { ...defaultFilters, view: 'urgent' }, {}, null, nowMorning);
+  assert.deepEqual(urgentOnDay.map((j) => j.id), ['bf-1']);
+  const countsOnDay = computePersonalCounts([bankFinance], { 'bf-1': { saved: true } }, nowMorning);
+  assert.equal(countsOnDay.dueSoon, 1);
+
+  // After midnight China time on 2026-09-15, it becomes expired everywhere
+  assert.equal(getLifecycleStage(bankFinance, nowAfterMidnight).stage, 'expired');
+  const countsNextDay = computePersonalCounts([bankFinance], { 'bf-1': { saved: true } }, nowAfterMidnight);
+  assert.equal(countsNextDay.dueSoon, 0);
 });

@@ -1,5 +1,6 @@
 import { isPendingApplication, personalFor } from './jobs.ts';
 import type { Job, Personal } from './jobs.ts';
+import { deadlineTime } from './opportunity-validity.ts';
 
 export type PersonalCounts = {
   pending: number;
@@ -37,7 +38,8 @@ export function computePersonalCounts(
     }
     if (isPendingApplication(job, record, now)) {
       pending++;
-      if (job.deadline && Date.parse(job.deadline) - now < 7 * 86400000) {
+      const dl = deadlineTime(job.deadline);
+      if (Number.isFinite(dl) && dl - now < 7 * 86400000) {
         dueSoon++;
       }
     }

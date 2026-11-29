@@ -367,10 +367,14 @@ export function ResultsToolbar({
   const showCohortStat = filters.type === '校招' && filters.year !== '全部';
   const toolbarStats = useMemo(() => {
     let roleCount = 0;
+    let noticeCount = 0;
+    let talkCount = 0;
     let cohortExactCount = 0;
     let cohortUncertainCount = 0;
     for (const j of filtered) {
       if (j.kind === '具体岗位') roleCount++;
+      else if (j.kind === '宣讲会') talkCount++;
+      else noticeCount++;
       if (showCohortStat) {
         if (j.graduation_years.includes(filters.year)) cohortExactCount++;
         if (j.graduation_years.length === 0) cohortUncertainCount++;
@@ -378,7 +382,8 @@ export function ResultsToolbar({
     }
     return {
       roleCount,
-      noticeCount: filtered.length - roleCount,
+      noticeCount,
+      talkCount,
       cohortExactCount,
       cohortUncertainCount,
     };
@@ -433,7 +438,7 @@ export function ResultsToolbar({
                       : undefined
                   }
                 >
-                  （{toolbarStats.roleCount} 岗位 / {toolbarStats.noticeCount} 公告{groupCompanies ? ` · ${groupsCount} 组` : ''}）
+                  （{toolbarStats.roleCount} 岗位 / {toolbarStats.noticeCount} 公告 / {toolbarStats.talkCount} 宣讲{groupCompanies ? ` · ${groupsCount} 组` : ''}）
                 </span>
                 {showCohortStat && (
                   <span className="result-cohort-stat">

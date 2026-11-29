@@ -9,7 +9,7 @@ import { EMPLOYER_PERSONAL_STORAGE, validateEmployerRecords } from './employer-p
 import type { EmployerRecords } from './employer-personal.ts';
 import { EXAM_PERSONAL_STORAGE, EXAM_PROFILE_STORAGE, validateExamPersonal, validateExamProfile } from './exams.ts';
 import type { ExamPersonalStore, ExamUserProfile } from './exams.ts';
-import { UNIFIED_PROFILE_STORAGE, validateUnifiedProfile } from './unified-profile.ts';
+import { UNIFIED_PROFILE_STORAGE, isUnifiedProfileConfigured, validateUnifiedProfile } from './unified-profile.ts';
 import type { UnifiedCareerProfile } from './unified-profile.ts';
 
 export const PERSONAL_STORAGE = 'quancheng-personal-v1';
@@ -84,4 +84,60 @@ export function writeBackup(backup: PersonalBackup, storage: Pick<Storage, 'getI
     if (!restored) throw Error('浏览器存储写入及恢复失败，请保留备份文件后重新导入。');
     throw error;
   }
+}
+
+export function mergeRadarPresets(
+  localPresets: readonly RadarPreset[],
+  importedPresets: readonly RadarPreset[] | undefined,
+  preferImported: boolean,
+): RadarPreset[] | undefined {
+  if (importedPresets === undefined) {
+    return localPresets.length > 0 ? [...localPresets] : undefined;
+  }
+  if (preferImported) {
+    const byId = new Map<string, RadarPreset>();
+    for (const preset of importedPresets) byId.set(preset.id, preset);
+    for (const preset of localPresets) {
+      if (!byId.has(preset.id)) byId.set(preset.id, preset);
+    }
+    return [...byId.values()].slice(0, 100);
+  }
+  const byId = new Map<string, RadarPreset>();
+  for (const preset of localPresets) byId.set(preset.id, preset);
+  for (const preset of importedPresets) {
+    if (!byId.has(preset.id)) byId.set(preset.id, preset);
+  }
+  return [...byId.values()].slice(0, 100);
+}
+
+export function mergeUnifiedProfile(
+  local: UnifiedCareerProfile,
+  imported: UnifiedCareerProfile | undefined,
+  preferImported: boolean,
+): UnifiedCareerProfile | undefined {
+  if (!imported) {
+    return isUnifiedProfileConfigured(local) ? local : undefined;
+  }
+  if (!isUnifiedProfileConfigured(local)) {
+    return imported;
+  }
+  if (!isUnifiedProfileConfigured(imported)) {
+    return local;
+  }
+  const primary = preferImported ? imported : local;
+  const secondary = preferImported ? local : imported;
+  const latestUpdatedAt =
+    primary.updatedAt && secondary.updatedAt
+      ? primary.updatedAt >= secondary.updatedAt
+        ? primary.updatedAt
+        : secondary.updatedAt
+      : primary.updatedAt || secondary.updatedAt;
+  return {
+    cities: primary.cities.length > 0 ? primary.cities : secondary.cities,
+    education: primary.education !== '全部' ? primary.education : secondary.education,
+    majorCategory: primary.majorCategory || secondary.majorCategory,
+    majorQuery: primary.majorQuery || secondary.majorQuery,
+    gradIdentity: primary.gradIdentity !== '不限' ? primary.gradIdentity : secondary.gradIdentity,
+    ...(latestUpdatedAt ? { updatedAt: latestUpdatedAt } : {}),
+  };
 }

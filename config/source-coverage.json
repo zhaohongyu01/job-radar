@@ -864,6 +864,338 @@
       "scope": "public_home_window",
       "connected": true,
       "verified_on": "2026-11-02"
+    },
+    {
+      "source_id": "sdjzu-jobs",
+      "channel": "jobs",
+      "school": "山东建筑大学",
+      "cities": [
+        "济南"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdjt-jobs",
+      "channel": "jobs",
+      "school": "山东交通学院",
+      "cities": [
+        "济南",
+        "威海"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "ouc-announcements",
+      "channel": "announcements",
+      "school": "中国海洋大学",
+      "cities": [
+        "青岛"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "ouc-positions",
+      "channel": "jobs",
+      "school": "中国海洋大学",
+      "cities": [
+        "青岛"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "ouc-talks",
+      "channel": "calendar",
+      "school": "中国海洋大学",
+      "cities": [
+        "青岛"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "qau-announcements",
+      "channel": "announcements",
+      "school": "青岛农业大学",
+      "cities": [
+        "青岛"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "qau-positions",
+      "channel": "jobs",
+      "school": "青岛农业大学",
+      "cities": [
+        "青岛"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "qau-talks",
+      "channel": "calendar",
+      "school": "青岛农业大学",
+      "cities": [
+        "青岛"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "wfu-announcements",
+      "channel": "announcements",
+      "school": "潍坊学院",
+      "cities": [
+        "潍坊"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "wfu-positions",
+      "channel": "jobs",
+      "school": "潍坊学院",
+      "cities": [
+        "潍坊"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "wfu-talks",
+      "channel": "calendar",
+      "school": "潍坊学院",
+      "cities": [
+        "潍坊"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "uzz-announcements",
+      "channel": "announcements",
+      "school": "枣庄学院",
+      "cities": [
+        "枣庄"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "uzz-positions",
+      "channel": "jobs",
+      "school": "枣庄学院",
+      "cities": [
+        "枣庄"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "uzz-talks",
+      "channel": "calendar",
+      "school": "枣庄学院",
+      "cities": [
+        "枣庄"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "jnmc-announcements",
+      "channel": "announcements",
+      "school": "济宁医学院",
+      "cities": [
+        "济宁",
+        "日照"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "jnmc-positions",
+      "channel": "jobs",
+      "school": "济宁医学院",
+      "cities": [
+        "济宁",
+        "日照"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "jnmc-talks",
+      "channel": "calendar",
+      "school": "济宁医学院",
+      "cities": [
+        "济宁",
+        "日照"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdca-announcements",
+      "channel": "announcements",
+      "school": "山东艺术学院",
+      "cities": [
+        "济南"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdca-positions",
+      "channel": "jobs",
+      "school": "山东艺术学院",
+      "cities": [
+        "济南"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdca-talks",
+      "channel": "calendar",
+      "school": "山东艺术学院",
+      "cities": [
+        "济南"
+      ],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdei-civil-exams",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "sdei-jobfairs",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "picc-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "picc-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "chinalife-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "chinalife-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "chinastock-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "chinastock-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "weichai-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "weichai-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "tsingtao-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "tsingtao-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "qilu-pharma-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "qilu-pharma-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "linglong-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "linglong-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
     }
   ],
   "planned": [

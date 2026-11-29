@@ -1,7 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGroupRoleItems, groupJobs } from '../lib/grouping.ts';
-import { defaultFilters, employerGroupName, filterJobs } from '../lib/jobs.ts';
+import {
+  buildGroupNavigationIds,
+  buildGroupRoleItems,
+  groupJobs,
+  resolveGroupedPageForJob,
+} from '../lib/grouping.ts';
+import {
+  defaultFilters,
+  employerGroupName,
+  filterJobs,
+  normalizeCompanyName,
+} from '../lib/jobs.ts';
 import type { Job } from '../lib/jobs.ts';
 
 const base = { id: 'a', company: '某银行济南分行', title: '某银行2027届校园招聘', types: ['校招'],
@@ -135,4 +145,73 @@ void test('groupJobs folds nested multi-cohort sets within the same company and 
     { ...base, id: 'a-26', company: '示例企业', title: '示例企业2026届销售专员', graduation_years: ['2026'] },
   ]);
   assert.equal(ambiguous.length, 3);
+});
+
+void test('normalizeCompanyName strips multi-layer legal suffixes and -剩余岗位 while preserving branches and subsidiaries', () => {
+  assert.equal(normalizeCompanyName('某科技集团有限责任公司'), '某科技');
+  assert.equal(
+    normalizeCompanyName('中国农业银行股份有限公司山东省分行'),
+    normalizeCompanyName('中国农业银行山东省分行'),
+  );
+  assert.notEqual(
+    normalizeCompanyName('中国农业银行济南分行'),
+    normalizeCompanyName('中国农业银行青岛分行'),
+  );
+  assert.equal(normalizeCompanyName('浪潮集团-剩余岗位'), '浪潮');
+
+  // Hisense internal operating companies fold under 海信集团, while 海信视像 stays separate
+  const hisenseJobs = [
+    { ...base, id: 'hs-intl', source_id: 'hisense-campus', company: '海信国际营销公司', title: '海外市场专员' },
+    { ...base, id: 'hs-kitchen', source_id: 'hisense-campus', company: '海信厨卫公司', title: '结构工程师' },
+    { ...base, id: 'hs-visual', source_id: 'hisense-campus', company: '海信视像科技股份有限公司', title: '嵌入式开发' },
+  ] as Job[];
+  const groups = groupJobs(hisenseJobs);
+  assert.deepEqual(
+    groups.map((g) => g.jobs.map((j) => j.id)),
+    [['hs-intl', 'hs-kitchen'], ['hs-visual']],
+  );
+  assert.equal(groups[0].company, '海信集团');
+});
+
+void test('buildGroupRoleItems exposes salaryShort, isBrochure, and truncates long brochure sub-roles to <= 22 chars', () => {
+  const longRole = '超长复合型人工智能大模型算法研发与系统架构优化高级工程师方向';
+  const items = buildGroupRoleItems([
+    {
+      ...base,
+      id: 'role-sal',
+      kind: '具体岗位',
+      title: '后端开发工程师 15k-25k',
+      excerpt: '薪资：15k-25k',
+    } as unknown as Job,
+    {
+      ...base,
+      id: 'role-brochure',
+      company: '示例企业',
+      kind: '招聘公告',
+      title: '示例企业2027届校园招聘简章',
+      positions: [
+        { position_name: longRole, majors: [], raw_majors: '', cities: ['济南'], education: '硕士' },
+      ],
+    } as unknown as Job,
+  ]);
+  assert.equal(items[0].isBrochure, false);
+  assert.ok(items[0].salaryShort.includes('15'));
+  assert.equal(items[1].isBrochure, true);
+  assert.ok(Array.from(items[1].cleanRole).length <= 22);
+  assert.ok(items[1].cleanRole.endsWith('…'));
+});
+
+void test('buildGroupNavigationIds and resolveGroupedPageForJob keep navigation and pagination aligned with groups', () => {
+  const groups = groupJobs([
+    { ...base, id: 'g1-a', company: '企业甲', title: '岗位A' },
+    { ...base, id: 'g1-b', company: '企业甲', title: '岗位B' },
+    { ...base, id: 'g2-a', company: '企业乙', title: '岗位C' },
+    { ...base, id: 'g3-a', company: '企业丙', title: '岗位D' },
+  ]);
+  assert.deepEqual(buildGroupNavigationIds(groups), ['g1-a', 'g2-a', 'g3-a']);
+  assert.deepEqual(buildGroupNavigationIds(groups, 'g1-b'), ['g1-b', 'g2-a', 'g3-a']);
+  assert.equal(resolveGroupedPageForJob(groups, 'g1-b', 2), 1);
+  assert.equal(resolveGroupedPageForJob(groups, 'g2-a', 2), 1);
+  assert.equal(resolveGroupedPageForJob(groups, 'g3-a', 2), 2);
+  assert.equal(resolveGroupedPageForJob(groups, 'missing', 2), null);
 });

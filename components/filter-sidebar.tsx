@@ -123,7 +123,23 @@ function Toggle({
   );
 }
 
-const QUICK_CITIES = ['济南', '青岛', '北京', '上海', '广州', '深圳', '杭州', '南京', '成都', '武汉'] as const;
+const QUICK_CITIES = [
+  '济南',
+  '青岛',
+  '烟台',
+  '潍坊',
+  '淄博',
+  '济宁',
+  '临沂',
+  '北京',
+  '上海',
+  '广州',
+  '深圳',
+  '杭州',
+  '南京',
+  '成都',
+  '武汉',
+] as const;
 const QUICK_EDUCATION = [
   { label: '不限', value: '' },
   { label: '大专', value: '大专' },
@@ -484,7 +500,7 @@ export function FilterSidebar({
         <PillChoice
           label="信息类型"
           value={filters.kind}
-          options={['全部', '具体岗位', '招聘公告']}
+          options={['全部', '具体岗位', '招聘公告', '宣讲会']}
           onChange={(v) => onChange('kind', v)}
         />
         <Choice

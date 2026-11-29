@@ -779,34 +779,43 @@
   padding: 8px 14px;
 }
 
-.opp-group-more > summary {
+.opp-group-more {
+  display: grid;
+  gap: 4px;
+}
+
+.opp-group-more-btn {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  width: 100%;
   padding: 7px 12px;
+  border: 0;
+  border-radius: var(--r-sm, 6px);
+  background: transparent;
   color: var(--brand, #1f5140);
   font-size: 12.5px;
   font-weight: 550;
-  list-style: none;
   cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
-.opp-group-more > summary::-webkit-details-marker {
-  display: none;
+.opp-group-more-btn:hover {
+  background: color-mix(in srgb, var(--brand, #1f5140) 8%, transparent);
 }
 
-.opp-group-more > summary svg {
+.opp-group-more-btn svg {
   transition: transform var(--dur, 160ms) var(--ease, ease);
 }
 
-.opp-group-more[open] > summary svg {
+.opp-group-more-btn[aria-expanded='true'] svg {
   transform: rotate(180deg);
 }
 
-.opp-group-more:not([open]) .when-open,
-.opp-group-more[open] .when-closed {
-  display: none;
+.opp-group-more-btn.is-batch {
+  border: 1px dashed var(--line-strong, #d7d0c1);
+  background: var(--surface, #fffefa);
 }
 
 .pager-jump {
@@ -1101,7 +1110,7 @@
 
 .result-bar-left {
   gap: 6px 10px;
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -1110,12 +1119,23 @@
   gap: 4px 6px;
 }
 
+.result-count-main {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .result-count-num {
   font-size: 19px;
+  white-space: nowrap;
 }
 
 .result-count-unit {
   font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.result-count-breakdown {
+  white-space: nowrap;
 }
 
 .result-cohort-stat {
@@ -1135,6 +1155,57 @@
 .result-tools {
   gap: 6px;
   flex-shrink: 0;
+}
+
+.page-grid.is-split .result-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.page-grid.is-split .result-bar-left {
+  flex: none;
+  width: 100%;
+  justify-content: space-between;
+}
+
+.page-grid.is-split .result-tools {
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+@media (max-width: 900px) {
+  .result-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .result-bar-left {
+    flex: none;
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px 8px;
+  }
+
+  .result-count {
+    gap: 2px 6px;
+  }
+
+  .result-count-num {
+    font-size: 18px;
+  }
+
+  .result-count-breakdown {
+    font-size: 12px;
+  }
+
+  .result-tools {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
 }
 
 .sort-trigger {
@@ -1690,16 +1761,68 @@ html[data-base-ui-scroll-locked] .app-bar {
 }
 
 .opp-group-role-meta {
-  margin-left: 3px;
-  font-size: 12px;
+  margin-left: 4px;
+  font-size: 11.5px;
   font-weight: 400;
   color: var(--ink-3, #666155);
+  white-space: nowrap;
+}
+
+.opp-group-role-salary {
+  margin-left: 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--brand, #1f5140);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.opp-group-role-tag {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--paper-sunken, #efece4);
+  color: var(--ink-3, #666155);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
   white-space: nowrap;
 }
 
 .opp-group-role-chip.is-active .opp-group-role-meta,
 .opp-group-role-chip:hover .opp-group-role-meta {
   color: var(--brand, #1f5140);
+}
+
+.opp-group-roles-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.opp-group-roles-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand, #1f5140);
+  cursor: pointer;
+}
+
+.opp-group-roles-btn:hover {
+  background: color-mix(in srgb, var(--brand, #1f5140) 8%, transparent);
+}
+
+.opp-group-roles-btn.is-collapse {
+  color: var(--ink-3, #666155);
+  font-weight: 500;
 }
 
 .opp-group-directory-bar {
@@ -1862,11 +1985,11 @@ html[data-base-ui-scroll-locked] .app-bar {
   transform: translateY(-1px);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 900px) {
   .back-to-top-btn {
     right: 14px;
-    bottom: 16px;
-    height: 32px;
+    bottom: calc(16px + var(--bottom-bar-h, 56px) + env(safe-area-inset-bottom, 0px));
+    height: 34px;
     padding: 0 10px;
     font-size: 12px;
   }

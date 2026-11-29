@@ -17,6 +17,7 @@ from scripts.collect_exams import (
     extract_dtdjzx_embedded_html,
     is_civil_exam_record,
     is_in_shandong_or_national_scope,
+    is_position_table_attachment,
     link_related_exam_notices,
     load_hydrated_existing_jobs,
     merge_sibling_position_table_entries,
@@ -2357,6 +2358,58 @@ class ExamParserTests(unittest.TestCase):
             self.assertEqual(res["total_positions"], 8)
             self.assertTrue((out_ok / "exams.json").is_file())
             self.assertNotIn("positions_pending_recheck", res["exams"][0])
+
+    def test_spaced_header_debris_announcement_title_and_junk_attachments_filtered(self):
+        # 1. Spaced table header debris & whole announcement/table titles are rejected
+        for bad in (
+            "招聘人 数",
+            "岗位名 称",
+            "计划 人数",
+            "2026年青岛市某事业单位公开招聘工作人员简章",
+            "附件1：2026年济南市公开招聘岗位汇总表",
+        ):
+            self.assertFalse(is_valid_exam_position_name(bad), bad)
+        self.assertTrue(is_valid_exam_position_name("综合管理岗"))
+
+        # 2. .html web pages & UI icon URLs are stripped by clean_exam_attachments and is_position_table_attachment
+        dirty_atts = [
+            {"title": "2026年岗位汇总表页面", "url": "https://hrss.example.gov.cn/art/2026/pos.html"},
+            {"title": "岗位表下载", "url": "https://hrss.example.gov.cn/static/search.png"},
+            {"title": "岗位表打印", "url": "https://hrss.example.gov.cn/assets/dayin-icon.png?v=1"},
+            {"title": "分享岗位", "url": "https://hrss.example.gov.cn/assets/share-icon.svg"},
+            {"title": "附件1：岗位汇总表.xlsx", "url": "https://hrss.example.gov.cn/files/pos.xlsx"},
+        ]
+        cleaned = clean_exam_attachments(dirty_atts)
+        self.assertEqual([a["url"] for a in cleaned], ["https://hrss.example.gov.cn/files/pos.xlsx"])
+        for bad_att in dirty_atts[:-1]:
+            self.assertFalse(is_position_table_attachment(bad_att), bad_att)
+        self.assertTrue(is_position_table_attachment(dirty_atts[-1]))
+
+        # 3. Non-brochure notices & html-only attachments never receive attachment_only
+        non_brochure = enrich_exam_record(
+            {
+                "id": "exam-interview-att",
+                "title": "2026年济南市某局公开招聘工作人员面试资格审查公告",
+                "body": "请入围人员按时参加面试资格审查。",
+                "attachments": [{"title": "岗位面试名单汇总表.xlsx", "url": "https://hrss.example.gov.cn/list.xlsx"}],
+                "published_at": "2026-11-20",
+            },
+            today_str="2026-11-29",
+        )
+        self.assertEqual(non_brochure["notice_role"], "资格复审/面试")
+        self.assertEqual(non_brochure["positions_status"], "none")
+
+        html_only_brochure = enrich_exam_record(
+            {
+                "id": "exam-html-att",
+                "title": "2026年济南市某局公开招聘工作人员简章",
+                "body": "有关事项见附件。",
+                "attachments": [{"title": "岗位汇总表", "url": "https://hrss.example.gov.cn/page.html"}],
+                "published_at": "2026-11-20",
+            },
+            today_str="2026-11-29",
+        )
+        self.assertEqual(html_only_brochure["positions_status"], "none")
 
 
 if __name__ == "__main__":

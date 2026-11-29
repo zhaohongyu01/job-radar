@@ -1130,6 +1130,8 @@ def zhiye_jobs_list(source, page, page_size=500):
             'is_active_listing': True,
         })
     count = int(payload.get('Count') or payload.get('Total') or len(rows))
+    if count == 0 and not rows:
+        return [], 0
     return items, max(1, (count + page_size - 1) // page_size)
 
 
@@ -1174,13 +1176,17 @@ def haier_jobs_list(page, page_size=500):
             'is_active_listing': True,
         })
     count = int(data.get('count') or len(rows))
+    if count == 0 and not rows:
+        return [], 0
     return items, max(1, (count + page_size - 1) // page_size)
 
 
 def haier_campus_list(source, page, page_size=500):
     endpoint = 'https://maker.haier.net/client/campus/getactivityresearchlist.html'
     items = []
-    total_pages = 1
+    total_pages = 0
+    total_count = 0
+    saw_rows = False
     for activity_id in source.get('activity_ids') or []:
         payload = json.loads(fetch(endpoint, form={
             'from': 'jituan', 'page': page, 'pagesize': page_size, 'aid': activity_id,
@@ -1190,7 +1196,11 @@ def haier_campus_list(source, page, page_size=500):
         if payload.get('status') != 1 or not isinstance(rows, list):
             raise ValueError(f'Haier campus recruitment API returned invalid data for activity {activity_id}')
         count = int(data.get('count') or len(rows))
-        total_pages = max(total_pages, (count + page_size - 1) // page_size)
+        total_count += count
+        if rows:
+            saw_rows = True
+        if count > 0:
+            total_pages = max(total_pages, (count + page_size - 1) // page_size)
         activity_name = clean(str((data.get('activity') or {}).get('name') or '海尔集团校园招聘'))
         for row in rows:
             job_id = row.get('id')
@@ -1221,6 +1231,8 @@ def haier_campus_list(source, page, page_size=500):
                 'kind': '具体岗位',
                 'is_active_listing': True,
             })
+    if total_count == 0 and not saw_rows:
+        return [], 0
     return items, max(1, total_pages)
 
 

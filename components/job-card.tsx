@@ -210,7 +210,7 @@ function JobCardInner({
   const stageInfo = getLifecycleStage(job, now);
   const changeAlert = cardChangeAlert(job, now);
   const { displayCompany, monogram } = formatCompanyDisplay(job.company, cleanTitle, job.source_id);
-  const displayTitle = cardJobTitle(cleanTitle, job.company, displayCompany);
+  const displayTitle = cardJobTitle(cleanTitle, job.company, displayCompany, job);
   const displayTypes = effectiveJobTypes(job);
   const displayEducation = formatEducationDisplay(job.education, '学历待核实');
   const isNew = !!since && Date.parse(job.first_seen_at) > Date.parse(since);

@@ -503,10 +503,12 @@ class PipelineTests(unittest.TestCase):
                 ci.collect(args)
                 self.assertEqual(worker.call_count, 2)
             skipped = ci.read_json(data / 'state.json')['sources']['jobsdufe-announcements']
-            self.assertEqual(skipped['status'], 'deferred')
+            self.assertEqual(skipped['status'], 'backoff')
             self.assertEqual(skipped['last_list_read_at'], stamp)
             self.assertEqual(skipped['last_execution_at'], failed['last_execution_at'])
             self.assertEqual(skipped['consecutive_list_failures'], 2)
+            self.assertTrue(skipped.get('errors'))
+            self.assertIn('退避', skipped.get('coverage_warning') or '')
 
     def test_failed_source_rotates_behind_unexecuted_sources(self):
         with TemporaryDirectory() as tmp:

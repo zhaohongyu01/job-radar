@@ -207,6 +207,9 @@ export type Source = {
   parsed?: number;
   cached?: number;
   coverage?: string;
+  coverage_warning?: string;
+  consecutive_list_failures?: number;
+  source_retry_after?: string | null;
   last_success_at?: string | null;
   last_attempt_at?: string | null;
   last_list_read_at?: string | null;
@@ -419,31 +422,43 @@ export function isExpired(job: Job, now = Date.now()) {
   }
   return false;
 }
+const TRAILING_REMAINING_ROLE_RE = /[-—–·•\s]*剩余岗位$/;
+const SAFE_LEGAL_SUFFIX_RE =
+  /(?:有限责任公司|股份有限公司|集团有限公司|集团公司|有限公司|集团)(?=(?:[\u4e00-\u9fa5]{2,10}?(?:分行|支行|分公司|中心|办事处))?$)/;
+
+function stripDirtyCompanySuffix(name?: string | null): string {
+  return (name ?? '').trim().replace(TRAILING_REMAINING_ROLE_RE, '').trim();
+}
+
 export function normalizeCompanyName(name?: string | null): string {
   if (!name) return '';
-  return name
-    .trim()
+  let out = stripDirtyCompanySuffix(name)
     .replace(/\s+/g, '')
     .replace(/（/g, '(')
     .replace(/）/g, ')')
-    .replace(/\((?:中国|集团|有限|股份|分公司|有限责任).*?\)/g, '')
-    .replace(/(?:有限责任公司|股份有限公司|有限公司|集团有限公司|集团)(?=(?:[\u4e00-\u9fa5]{2,10}?(?:分行|支行|分公司|中心|办事处))?$)/g, '');
+    .replace(/\((?:中国|集团|有限|股份|分公司|有限责任).*?\)/g, '');
+  while (true) {
+    const next = out.replace(SAFE_LEGAL_SUFFIX_RE, '');
+    if (next === out || !next) break;
+    out = next;
+  }
+  return out;
 }
 const departmentPattern = new RegExp(employerBrands.department_pattern);
 export function employerBrand(sourceId?: string): string {
   return (employerBrands.sources as Record<string, string>)[sourceId || ''] || '';
 }
 export function employerGroupName(job: Job): string {
-  const raw = (job.company || '').trim();
+  const raw = stripDirtyCompanySuffix(job.company);
   const brand =
     employerBrand(job.source_id) ||
     (employerBrands.reference_sources as Record<string, string>)[job.source_id || ''] ||
     '';
   if (!raw) return brand;
-  return departmentPattern.test(raw) ? brand || job.company : job.company;
+  return departmentPattern.test(raw) ? brand || raw : raw;
 }
 export function formatCompanyDisplay(company?: string | null, title?: string | null, sourceId?: string): { displayCompany: string; monogram: string } {
-  const rawComp = (company ?? '').trim();
+  const rawComp = stripDirtyCompanySuffix(company);
   const rawTitle = (title ?? '').trim();
   const brand = employerBrand(sourceId) || (employerBrands.reference_sources as Record<string, string>)[sourceId || ''] || '';
   let displayCompany = rawComp || brand;
@@ -624,16 +639,67 @@ export function sanitizeVenueDisplay(venue: string | null | undefined, school?: 
   return out.trim();
 }
 
-export function cardJobTitle(cleanTitle: string, company?: string | null, displayCompany?: string | null): string {
+const GENERIC_SHORT_CARD_TITLE_RE =
+  /^(?:(?:春季|秋季|校园|社会|公开)?(?:招聘|招录|招考|引才|校招|社招|春招|秋招|秋招招聘|春招招聘|招聘信息|招聘简章|招聘公告|简章|公告|诚聘|直招))$/;
+
+export function cardJobTitle(
+  cleanTitle: string,
+  company?: string | null,
+  displayCompany?: string | null,
+  jobMeta?: Partial<Pick<Job, 'graduation_years' | 'types' | 'sample_positions' | 'positions' | 'kind'>>,
+): string {
   const rawTitle = cleanTitle.trim();
   if (!rawTitle) return rawTitle;
   const stripped = stripTrailingAtsCode(rawTitle) || rawTitle;
-  for (const candidate of [displayCompany, company]) {
+  const candidates = [
+    displayCompany,
+    company,
+    stripDirtyCompanySuffix(displayCompany),
+    stripDirtyCompanySuffix(company),
+  ];
+  for (const candidate of candidates) {
     const prefix = (candidate ?? '').trim();
     if (!prefix) continue;
     if (stripped.startsWith(prefix)) {
       const rest = stripped.slice(prefix.length).replace(/^\s*[·•—\-:：]\s*/, '').trim();
-      if (rest) return rest;
+      if (!rest) continue;
+      if (rest.length <= 4 && GENERIC_SHORT_CARD_TITLE_RE.test(rest)) {
+        const samplePos = [
+          ...(jobMeta?.sample_positions || []),
+          ...(jobMeta?.positions || []).map((p) => p.name || p.position_name || ''),
+        ]
+          .map((n) => stripTrailingAtsCode(n.trim()))
+          .filter((n) => n.length > 0 && !/^\d+$/.test(n));
+        const uniquePos = [...new Set(samplePos)];
+        const cohortPrefix = jobMeta?.graduation_years?.length
+          ? `${jobMeta.graduation_years.slice(0, 2).join('/')}届`
+          : '';
+        const typeLabel = jobMeta?.types?.length ? jobMeta.types[0] : '';
+        const restHasType = /校招|春招|秋招|社招|实习/.test(rest);
+        if (uniquePos.length > 0) {
+          const firstPos = uniquePos[0].length > 22 ? `${uniquePos[0].slice(0, 21)}…` : uniquePos[0];
+          const campaignTag =
+            cohortPrefix || typeLabel
+              ? `${cohortPrefix}${typeLabel && !restHasType ? typeLabel : ''}${rest}`
+              : rest;
+          return `${campaignTag} · ${firstPos}${uniquePos.length > 1 ? ` 等${uniquePos.length}岗` : ''}`;
+        }
+        if (cohortPrefix || typeLabel) {
+          const base =
+            rest === '招聘'
+              ? typeLabel === '校招'
+                ? '校园招聘简章'
+                : typeLabel === '社招'
+                  ? '社会招聘简章'
+                  : `${typeLabel}招聘简章`
+              : rest.includes('招聘') || rest.includes('简章') || rest.includes('公告')
+                ? `${typeLabel && !restHasType ? typeLabel : ''}${rest}`
+                : `${rest}招聘简章`;
+          return `${cohortPrefix}${base}`;
+        }
+        return stripped;
+      }
+      return rest;
     }
   }
   return stripped;
@@ -1362,6 +1428,9 @@ export function comparePendingApplications(a: Job, b: Job): number {
 export function mergePersonal(current: Personal, imported: Personal): Personal {
   return mergePersonalRecords(current, imported);
 }
+const OVERSEAS_BRANCH_RE =
+  /(?:香港|澳门)(?:分行|支行|子公司|分公司|代表处|办事处|地区|工作)|港澳台?地区|(?:香港|澳门|台湾|秘鲁|南非|巴西|墨西哥|海外|境外|新加坡|日本|韩国|美国|英国|德国|法国|澳大利亚|越南|泰国|印尼|马来西亚|俄罗斯|阿联酋|沙特)(?:公司|子公司|分公司|代表处|办事处)/;
+
 export function isDomestic(job: Job) {
   if (job.domestic_status === 'overseas') return false;
   const locationLines = workplaceEvidence(job.location_evidence ?? []);
@@ -1369,7 +1438,7 @@ export function isDomestic(job: Job) {
   if (!job.cities.length) {
     const headerText = `${job.company || ''} ${job.title || ''} ${evidence}`;
     if (
-      /(?:香港|澳门)(?:分行|支行|子公司|分公司|代表处|地区|工作)|港澳地区/.test(headerText) &&
+      OVERSEAS_BRANCH_RE.test(headerText) &&
       !/国内|中国大陆|境内|内地|全国|各地可选|不限城市|各地招聘|各省市/.test(headerText)
     ) {
       return false;
@@ -1379,7 +1448,7 @@ export function isDomestic(job: Job) {
   return !(
     /海外|国外|境外|境外地区|海外地区/.test(evidence) &&
     !job.cities.length &&
-    !/国内|中国大陆|境内|全国|各地可选|不限城市|各地招聘|各省市/.test(evidence)
+    !/国内|中国大陆|境内|内地|全国|各地可选|不限城市|各地招聘|各省市/.test(evidence)
   );
 }
 const cityProvinces = new Map(Object.entries(PROVINCE_CITIES).flatMap(([province, cities]) => cities.map((city) => [city, province] as const)));
@@ -1768,9 +1837,10 @@ export function getLifecycleStage(
   }
 
   if (job.deadline) {
-    const dTime = Date.parse(job.deadline);
+    const dTime = deadlineTime(job.deadline);
     if (!Number.isNaN(dTime)) {
-      const daysLeft = Math.ceil((dTime - now) / (1000 * 60 * 60 * 24));
+      const countdown = getDeadlineCountdown(job.deadline, now);
+      const daysLeft = countdown ? countdown.daysLeft : Math.ceil((dTime - now) / (1000 * 60 * 60 * 24));
       if (daysLeft >= 0 && daysLeft <= 3) {
         return {
           stage: 'expiring_soon',
@@ -1919,7 +1989,11 @@ export function generateJobTimeline(job: Job, now = Date.now()): TimelineEvent[]
     if (isExpired(job, now)) {
       statusDetail = `报名已于 ${job.deadline.slice(0, 10)} 截止`;
     } else {
-      const days = Math.ceil((Date.parse(job.deadline) - now) / (1000 * 60 * 60 * 24));
+      const countdown = getDeadlineCountdown(job.deadline, now);
+      const dTime = deadlineTime(job.deadline);
+      const days =
+        countdown?.daysLeft ??
+        (Number.isFinite(dTime) ? Math.ceil((dTime - now) / (1000 * 60 * 60 * 24)) : 0);
       statusDetail = `报名中，预计 ${job.deadline.slice(0, 10)} 截止（还剩 ${Math.max(0, days)} 天）`;
     }
   } else if (currentStage.stage === 'selection') {
@@ -2143,6 +2217,10 @@ function matchesContentConditions(
       if (sectors.some((sector) => !['综合', '综合（高校 / 平台公告）', UNKNOWN_SECTOR].includes(sector))) {
         return false;
       }
+    } else if (f.sector === '银行') {
+      if (!sectors.includes('银行') && !sectors.includes('银行 / 金融')) {
+        return false;
+      }
     } else if (!sectors.includes(f.sector)) {
       return false;
     }
@@ -2250,7 +2328,7 @@ export function applyPersonalView(
   const keys = new Map(
     matches.map((job) => {
       const range = f.sort === 'salary_desc' ? parseSalaryRange(job) : null;
-      const plannedTime = f.view === 'planned' ? deadlineTime(job.deadline) : NaN;
+      const dlTime = deadlineTime(job.deadline);
       const pubRaw = f.view === 'planned' ? '' : publicationDate(job, now);
       const pubDay = pubRaw ? shanghaiDay(pubRaw) : '';
       const boostDay = f.view === 'planned' ? '' : substantiveBoostDate(job, now);
@@ -2264,11 +2342,11 @@ export function applyPersonalView(
           expired: f.sort === 'deadline_asc' && isExpired(job, now),
           deadline:
             f.view === 'planned'
-              ? Number.isFinite(plannedTime)
-                ? plannedTime
+              ? Number.isFinite(dlTime)
+                ? dlTime
                 : Number.MAX_SAFE_INTEGER
-              : job.deadline
-                ? Date.parse(job.deadline)
+              : Number.isFinite(dlTime)
+                ? dlTime
                 : Number.POSITIVE_INFINITY,
           salary: range ? (Number.isFinite(range.max) ? range.max : range.min) : -1,
         },

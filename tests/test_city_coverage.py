@@ -22,6 +22,17 @@ class CityCoverageTests(unittest.TestCase):
                     '工作地点：山东省邹平市', '工作地点：山东省邹平市青阳镇开泰（章丘区刁镇高速路口东7公里）工业园研究院']
         self.assertEqual(work_cities(evidence), ['滨州'])
 
+    def test_source_coverage_registry_covers_every_live_source(self):
+        import json
+        import collect
+
+        root = Path(__file__).resolve().parents[1]
+        cov = json.loads((root / 'config' / 'source-coverage.json').read_text(encoding='utf-8'))
+        covered_ids = {s['source_id'] for s in cov['sources']}
+        live_ids = {s['id'] for s in collect.SOURCES}
+        missing = sorted(live_ids - covered_ids)
+        self.assertEqual(missing, [], f'Missing from config/source-coverage.json: {missing}')
+
 
 if __name__ == '__main__':
     unittest.main()

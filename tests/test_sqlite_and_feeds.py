@@ -412,6 +412,94 @@ class SqliteAndFeedsTests(unittest.TestCase):
             self.assertNotIn('expired-june', job_xml)
             self.assertNotIn('taiping-test', job_xml)
 
+    def test_first_screen_merges_city_seeds_and_blocks_overseas_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pub = Path(tmp) / 'public'
+            (pub / 'job-assets').mkdir(parents=True, exist_ok=True)
+            rows = []
+            # 65 newer Beijing jobs so Jinan/Qingdao fall outside raw global Top 60
+            for idx in range(65):
+                rows.append(
+                    {
+                        'id': f'bj-{idx:03d}',
+                        'title': f'北京研发岗 {idx}',
+                        'company': f'北京企业{idx}',
+                        'cities': ['北京'],
+                        'kind': '具体岗位',
+                        'types': ['校招'],
+                        'sectors': ['民营企业'],
+                        'education': '本科',
+                        'published_at': '2026-11-11',
+                        'first_seen_at': f'2026-11-11T10:{idx // 60:02d}:{idx % 60:02d}+08:00',
+                        'listing_status': 'active',
+                    }
+                )
+            for idx in range(18):
+                rows.append(
+                    {
+                        'id': f'jn-{idx:03d}',
+                        'title': f'济南研发岗 {idx}',
+                        'company': f'济南企业{idx}',
+                        'cities': ['济南'],
+                        'kind': '具体岗位',
+                        'types': ['校招'],
+                        'sectors': ['国企/央企'],
+                        'education': '本科',
+                        'published_at': '2026-11-10',
+                        'first_seen_at': f'2026-11-10T09:00:{idx:02d}+08:00',
+                        'listing_status': 'active',
+                    }
+                )
+            for idx in range(18):
+                rows.append(
+                    {
+                        'id': f'qd-{idx:03d}',
+                        'title': f'青岛研发岗 {idx}',
+                        'company': f'青岛企业{idx}',
+                        'cities': ['青岛'],
+                        'kind': '具体岗位',
+                        'types': ['校招'],
+                        'sectors': ['国企/央企'],
+                        'education': '本科',
+                        'published_at': '2026-11-09',
+                        'first_seen_at': f'2026-11-09T09:00:{idx:02d}+08:00',
+                        'listing_status': 'active',
+                    }
+                )
+            rows.append(
+                {
+                    'id': 'overseas-peru',
+                    'title': '海外财务岗',
+                    'company': '中铁建秘鲁子公司',
+                    'cities': [],
+                    'kind': '具体岗位',
+                    'types': ['社招'],
+                    'published_at': '2026-11-11',
+                    'listing_status': 'active',
+                }
+            )
+            (pub / 'job-assets' / 'browse-000.json').write_text(
+                json.dumps({'jobs': rows}, ensure_ascii=False), encoding='utf-8'
+            )
+            (pub / 'jobs.json').write_text(
+                json.dumps(
+                    {
+                        'generated_at': '2026-11-11T12:00:00+08:00',
+                        'browse_index': {'shards': ['/job-assets/browse-000.json'], 'search_shards': []},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding='utf-8',
+            )
+            build_radar_sqlite(pub, output_sqlite=None, first_screen_only=True)
+            fs = json.loads((pub / 'first-screen.json').read_text(encoding='utf-8'))
+            ids = [j['id'] for j in fs['jobs']]
+            self.assertEqual(len(ids), len(set(ids)))
+            self.assertEqual(len(ids), 90)
+            self.assertEqual(sum(1 for j in fs['jobs'] if '济南' in j.get('cities', [])), 15)
+            self.assertEqual(sum(1 for j in fs['jobs'] if '青岛' in j.get('cities', [])), 15)
+            self.assertNotIn('overseas-peru', ids)
+
 
 if __name__ == '__main__':
     unittest.main()

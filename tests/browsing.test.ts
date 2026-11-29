@@ -131,3 +131,10 @@ void test('legacy applied view maps to pipeline in restoreBrowsing and parseUrlS
   assert.equal(parseUrlState('?view=planned').filters?.view, 'planned');
   assert.equal(parseUrlState('?view=saved').filters?.view, 'saved');
 });
+
+void test('kind filter supports 宣讲会 across restoreBrowsing and URL round-trips', () => {
+  const filters = { ...defaultFilters, kind: '宣讲会' };
+  assert.equal(restoreBrowsing({ filters }).filters.kind, '宣讲会');
+  const query = formatUrlQuery(filters);
+  assert.equal(parseUrlState(query).filters?.kind, '宣讲会');
+});

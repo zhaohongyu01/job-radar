@@ -16,13 +16,19 @@ TZ = dt.timezone(dt.timedelta(hours=8))
 
 NATIONWIDE_RE = re.compile(r'全国|各地|多地|不限地点|省内各地|全省|山东各地|山东省内')
 FIRST_SCREEN_PAGE_SIZE = 60
+FIRST_SCREEN_SEED_CITIES = ('济南', '青岛')
+FIRST_SCREEN_CITY_SEED_LIMIT = 15
 _DATE_ONLY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _POS_READY_RE = re.compile(r'就绪|首次提取|缩减|减少')
 _ROLLING_DL_RE = re.compile(
     r'延长至\s*(\d{4}-\d{2}-\d{2})[^\d（(]*[（(]原截止时间[:：]\s*(\d{4}-\d{2}-\d{2})'
 )
 _TEST_RECORD_RE = re.compile(r'仅供测试使用|^测试(?:专业公司|岗位|职位)$')
-_HK_MO_RE = re.compile(r'(?:香港|澳门)(?:分行|支行|子公司|分公司|代表处|地区|工作)|港澳地区')
+_HK_MO_RE = re.compile(
+    r'(?:香港|澳门)(?:分行|支行|子公司|分公司|代表处|办事处|地区|工作)|港澳台?地区|'
+    r'(?:香港|澳门|台湾|秘鲁|南非|巴西|墨西哥|海外|境外|新加坡|日本|韩国|美国|英国|德国|法国|澳大利亚|越南|泰国|印尼|马来西亚|俄罗斯|阿联酋|沙特)'
+    r'(?:公司|子公司|分公司|代表处|办事处)'
+)
 _MAINLAND_RE = re.compile(r'国内|中国大陆|境内|内地|全国|各地可选|不限城市|各地招聘|各省市')
 
 
@@ -379,6 +385,8 @@ def build_radar_sqlite(
 
     prepared_jobs: List[tuple] = []
     prepared_fts: List[tuple] = []
+    global_first_screen_jobs: List[Dict[str, Any]] = []
+    city_seed_jobs: Dict[str, List[Dict[str, Any]]] = {c: [] for c in FIRST_SCREEN_SEED_CITIES}
     first_screen_jobs: List[Dict[str, Any]] = []
     active_jobs_count = 0
     total_jobs_seen = 0
@@ -411,9 +419,14 @@ def build_radar_sqlite(
                 sector_counts[s_name] += 1
             edu_counts[education] += 1
             kind_counts[kind] += 1
-            if len(first_screen_jobs) < FIRST_SCREEN_PAGE_SIZE:
+            if len(global_first_screen_jobs) < FIRST_SCREEN_PAGE_SIZE:
                 slim_job = _slim_job_for_row(job)
-                first_screen_jobs.append(slim_job)
+                global_first_screen_jobs.append(slim_job)
+            for seed_city in FIRST_SCREEN_SEED_CITIES:
+                if seed_city in cities and len(city_seed_jobs[seed_city]) < FIRST_SCREEN_CITY_SEED_LIMIT:
+                    if slim_job is None:
+                        slim_job = _slim_job_for_row(job)
+                    city_seed_jobs[seed_city].append(slim_job)
 
         if not need_sqlite:
             continue
@@ -490,6 +503,19 @@ def build_radar_sqlite(
             )
         )
         prepared_fts.append((jid, search_head))
+
+    first_screen_seen: set[str] = set()
+    for candidate in global_first_screen_jobs:
+        cid = str(candidate.get('id') or '')
+        if cid and cid not in first_screen_seen:
+            first_screen_seen.add(cid)
+            first_screen_jobs.append(candidate)
+    for seed_city in FIRST_SCREEN_SEED_CITIES:
+        for candidate in city_seed_jobs[seed_city]:
+            cid = str(candidate.get('id') or '')
+            if cid and cid not in first_screen_seen:
+                first_screen_seen.add(cid)
+                first_screen_jobs.append(candidate)
 
     facets_payload = {
         'cities': dict(city_counts.most_common(60)),

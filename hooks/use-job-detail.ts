@@ -194,6 +194,7 @@ export function useJobDetail({
 
   const closeDetail = useCallback(() => {
     if (typeof window !== 'undefined' && window.history.state?.overlay === 'job') {
+      dismissDetailSilently();
       window.history.back();
       return;
     }

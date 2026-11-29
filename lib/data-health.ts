@@ -32,8 +32,10 @@ export function collectionHealth(data: Snapshot, now: number) {
   return {
     total: data.sources.length,
     checked: checked.length,
-    incomplete: data.sources.filter((s) =>
-      ['failed', 'partial', 'blocked'].includes(s.status || ''),
+    incomplete: data.sources.filter(
+      (s) =>
+        ['failed', 'partial', 'blocked', 'backoff'].includes(s.status || '') ||
+        (s.status === 'deferred' && (s.consecutive_list_failures ?? 0) > 0),
     ).length,
     pending: data.sources.reduce(
       (sum, source) => sum + (source.pending_details || 0),

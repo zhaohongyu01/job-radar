@@ -5,12 +5,19 @@ import { externalUrl, formatCompanyDisplay, locationSummary } from '@/lib/jobs';
 import type { Filters, Job } from '@/lib/jobs';
 import type { ViewMode } from '@/lib/browsing';
 import { formatDate as date, extractSalary } from '@/components/job-card';
-import { createBackup, validateBackup, writeBackup } from '@/lib/personal-backup';
+import { createBackup, mergeRadarPresets, mergeUnifiedProfile, validateBackup, writeBackup } from '@/lib/personal-backup';
 import type { PersonalBackup } from '@/lib/personal-backup';
 import { mergePersonalRecords } from '@/lib/personal-records';
 import { readPersonalRecords, withPersonalLock } from '@/lib/personal-store';
 import { EVENT_PERSONAL_STORAGE, validateEventPersonal } from '@/lib/agenda';
 import { mergeEmployerRecords, readEmployerRecords } from '@/lib/employer-personal';
+import { RADAR_ACTIVE_PRESET_STORAGE, RADAR_PRESETS_STORAGE } from '@/lib/radar';
+import type { RadarPreset } from '@/lib/radar';
+import {
+  DEFAULT_UNIFIED_PROFILE,
+  UNIFIED_PROFILE_STORAGE,
+  validateUnifiedProfile,
+} from '@/lib/unified-profile';
 import {
   DEFAULT_EXAM_PROFILE,
   EXAM_PERSONAL_STORAGE,
@@ -139,6 +146,35 @@ export function useBackup({
             importPreview.exam_profile,
             preferImported,
           );
+          const localUnifiedProfile = readStore(
+            UNIFIED_PROFILE_STORAGE,
+            validateUnifiedProfile,
+            DEFAULT_UNIFIED_PROFILE,
+          );
+          const unifiedProfile = mergeUnifiedProfile(
+            localUnifiedProfile,
+            importPreview.unified_profile,
+            preferImported,
+          );
+          let localPresets: RadarPreset[] = [];
+          try {
+            const rawPresets = localStorage.getItem(RADAR_PRESETS_STORAGE);
+            if (rawPresets) {
+              const parsed = JSON.parse(rawPresets);
+              if (Array.isArray(parsed)) localPresets = parsed as RadarPreset[];
+            }
+          } catch {
+            localPresets = [];
+          }
+          const radarPresets = mergeRadarPresets(
+            localPresets,
+            importPreview.radar_presets,
+            preferImported,
+          );
+          const localActivePreset = localStorage.getItem(RADAR_ACTIVE_PRESET_STORAGE);
+          const activePreset = !preferImported && localActivePreset && radarPresets?.some((p) => p.id === localActivePreset)
+            ? localActivePreset
+            : importPreview.active_preset;
           const nextValidated = validateBackup({
             ...importPreview,
             records,
@@ -146,6 +182,9 @@ export function useBackup({
             employer_records: employers,
             exam_records: examRecords,
             exam_profile: examProfile,
+            unified_profile: unifiedProfile,
+            radar_presets: radarPresets,
+            active_preset: activePreset,
           });
           writeBackup(nextValidated, localStorage);
           return nextValidated;

@@ -24,10 +24,13 @@ import collect as c
 from bs4 import BeautifulSoup
 from city_registry import PROVINCE_CITIES, cities_in_text
 from parse_exam_positions import (
+    NON_POSITION_ATT_TITLE_RE,
+    POSITION_ATT_TITLE_RE,
     clean_exam_attachments,
     clean_exam_title,
     enrich_exam_record,
     infer_notice_role,
+    is_position_table_attachment,
     normalize_exam_attachment_url,
     parse_exam_attachment_bytes,
     parse_exam_excel_bytes,
@@ -1137,30 +1140,6 @@ def load_hydrated_existing_jobs(public_dir: Path, live_site: str = 'https://site
                             jobs_by_id[jid].update(detail_rec)
 
     return list(jobs_by_id.values())
-
-
-POSITION_ATT_TITLE_RE = re.compile(r'岗位|职位|计划|汇总|需求|一览|简章附表|招聘名额', re.I)
-NON_POSITION_ATT_TITLE_RE = re.compile(
-    r'报名登记表|报名表|推荐表|政审表|考察表|体检表|审批表|身份认定表|诚信承诺书|同意报考|专业目录|报考指南|操作说明|笔试大纲|考试大纲',
-    re.I,
-)
-
-
-def is_position_table_attachment(att: Dict[str, Any]) -> bool:
-    title = str(att.get('title') or '').strip()
-    url = str(att.get('url') or '').strip()
-    if not url or not title:
-        return False
-    if NON_POSITION_ATT_TITLE_RE.search(title) and not re.search(
-        r'(?:岗位|职位|计划|需求)(?:汇总|一览|统计|信息|目录)?表',
-        title,
-    ):
-        return False
-    if POSITION_ATT_TITLE_RE.search(title):
-        return True
-    if title in ('官方附件', '附件', '附件1', '附件2') and re.search(r'\.(?:xlsx?|pdf|docx?|zip)(?:\?|$)', url, re.I):
-        return True
-    return False
 
 
 def _exam_series_stem(title: str) -> str:

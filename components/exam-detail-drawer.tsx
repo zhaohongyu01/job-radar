@@ -80,7 +80,17 @@ export function ExamDetailDrawer({
   onNotify,
 }: ExamDetailDrawerProps) {
   const [posQuery, setPosQuery] = useState('');
-  const [onlyMatchedPos, setOnlyMatchedPos] = useState(false);
+  const [onlyMatchedOverride, setOnlyMatchedOverride] = useState<{
+    base: boolean;
+    value: boolean;
+  } | null>(null);
+  const onlyMatchedPos =
+    onlyMatchedOverride && onlyMatchedOverride.base === profile.onlyMatchProfile
+      ? onlyMatchedOverride.value
+      : profile.onlyMatchProfile;
+  const setOnlyMatchedPos = (next: boolean) => {
+    setOnlyMatchedOverride({ base: profile.onlyMatchProfile, value: next });
+  };
 
   const currentIndex = useMemo(
     () => (exam ? exams.findIndex((item) => item.id === exam.id) : -1),
@@ -91,7 +101,10 @@ export function ExamDetailDrawer({
     <Sheet
       open={Boolean(exam)}
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) {
+          setOnlyMatchedOverride(null);
+          onClose();
+        }
       }}
     >
       <SheetContent side="right" showCloseButton={false} className="exw-sheet-content">
@@ -211,7 +224,7 @@ function DrawerContent({
   const savedPosIds = personal?.savedPositionIds || [];
   const positions = exam.positions ?? resolvedEntry?.positions ?? [];
   const profileActive = isExamProfileActive(profile);
-  const onlyMatched = onlyMatchedPos || profile.onlyMatchProfile;
+  const onlyMatched = onlyMatchedPos;
   const applyHref = exam.registration_url || exam.source_url;
   const attachments = exam.attachments ?? resolvedEntry?.attachments ?? [];
   const evidence = exam.schedule.raw_evidence || [];

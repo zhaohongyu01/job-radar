@@ -2247,5 +2247,30 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(official_merged[0]['source_name'], '海信集团 · 校园招聘')
         self.assertEqual(official_merged[0]['application_url'], 'https://hisense.zhiye.com/apply/1')
 
+    def test_structured_api_empty_list_returns_ok_and_complete_inventory(self):
+        zhiye_src = next(s for s in c.SOURCES if s['id'] == 'tsingtao-campus')
+        with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Data': [], 'Count': 0}):
+            items, total = c.zhiye_jobs_list(zhiye_src, 1)
+            self.assertEqual(items, [])
+            self.assertEqual(total, 0)
+
+        with patch.object(c, 'fetch', return_value=json.dumps({'status': 1, 'data': {'list': [], 'total': 0}})):
+            h_items, h_total = c.haier_jobs_list(1)
+            self.assertEqual(h_items, [])
+            self.assertEqual(h_total, 0)
+
+        with TemporaryDirectory() as temp:
+            args = SimpleNamespace(
+                data_dir=temp, public_dir=temp, sources='tsingtao-campus',
+                pages=1, days=30, refresh_hours=0, nankai_area=0, target_city='', offerjack_pages=1,
+            )
+            with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Data': [], 'Count': 0}):
+                code = c.run(args)
+            self.assertEqual(code, 0)
+            snapshot = json.loads((Path(temp) / 'jobs.json').read_text(encoding='utf8'))
+            self.assertEqual(snapshot['sources'][0]['status'], 'ok')
+            self.assertEqual(snapshot['sources'][0]['errors'], [])
+            self.assertIs(snapshot['sources'][0].get('inventory_complete'), True)
+
 
 if __name__=='__main__': unittest.main()

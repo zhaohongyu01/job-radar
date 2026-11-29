@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBackup, validateBackup, writeBackup, PERSONAL_STORAGE } from '../lib/personal-backup.ts';
+import {
+  createBackup,
+  mergeRadarPresets,
+  mergeUnifiedProfile,
+  validateBackup,
+  writeBackup,
+  PERSONAL_STORAGE,
+} from '../lib/personal-backup.ts';
 import { EVENT_PERSONAL_STORAGE } from '../lib/agenda.ts';
 import { personalConflicts, mergePersonalRecords } from '../lib/personal-records.ts';
 import { EXAM_PERSONAL_STORAGE, EXAM_PROFILE_STORAGE, DEFAULT_EXAM_PROFILE } from '../lib/exams.ts';
@@ -62,4 +69,49 @@ await test('importing v4 legacy backup succeeds and preserves existing exam pers
 await test('invalid exam_records in v5 backup are rejected', () => {
   assert.throws(() => validateBackup({ version: 5, records: {}, exam_records: { 'exam-01': { status: 'xx' } } }), /报考进度不正确/);
   assert.throws(() => validateBackup({ version: 5, records: {}, exam_records: { 'exam-01': { notes: 'x'.repeat(2001) } } }), /考编备注过长/);
+});
+
+await test('mergeRadarPresets and mergeUnifiedProfile preserve local data when preferImported is false', () => {
+  const localPresets = [
+    { id: 'p-1', name: '本地济南', filters: { city: '济南' }, createdAt: '2026-10-01T00:00:00Z' },
+    { id: 'p-local', name: '仅本地', filters: { city: '青岛' }, createdAt: '2026-10-02T00:00:00Z' },
+  ];
+  const importedPresets = [
+    { id: 'p-1', name: '备份济南', filters: { city: '烟台' }, createdAt: '2026-10-03T00:00:00Z' },
+    { id: 'p-imp', name: '仅备份', filters: { city: '潍坊' }, createdAt: '2026-10-04T00:00:00Z' },
+  ];
+  const keepLocal = mergeRadarPresets(localPresets, importedPresets, false) ?? [];
+  assert.equal(keepLocal.length, 3);
+  assert.equal(keepLocal.find((p) => p.id === 'p-1')?.name, '本地济南');
+  assert.ok(keepLocal.some((p) => p.id === 'p-local'));
+  assert.ok(keepLocal.some((p) => p.id === 'p-imp'));
+
+  const preferBackup = mergeRadarPresets(localPresets, importedPresets, true) ?? [];
+  assert.equal(preferBackup.find((p) => p.id === 'p-1')?.name, '备份济南');
+
+  const localProfile = {
+    cities: ['济南'],
+    education: '硕士' as const,
+    majorCategory: '',
+    majorQuery: '',
+    gradIdentity: '当年应届' as const,
+    updatedAt: '2026-10-05T00:00:00Z',
+  };
+  const importedProfile = {
+    cities: ['青岛'],
+    education: '本科' as const,
+    majorCategory: '计算机类',
+    majorQuery: '计算机',
+    gradIdentity: '在职/社会人员' as const,
+    updatedAt: '2026-10-06T00:00:00Z',
+  };
+  const mergedLocalFirst = mergeUnifiedProfile(localProfile, importedProfile, false);
+  assert.deepEqual(mergedLocalFirst?.cities, ['济南']);
+  assert.equal(mergedLocalFirst?.education, '硕士');
+  assert.equal(mergedLocalFirst?.majorQuery, '计算机');
+  assert.equal(mergedLocalFirst?.gradIdentity, '当年应届');
+
+  const mergedImportedFirst = mergeUnifiedProfile(localProfile, importedProfile, true);
+  assert.deepEqual(mergedImportedFirst?.cities, ['青岛']);
+  assert.equal(mergedImportedFirst?.education, '本科');
 });

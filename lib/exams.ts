@@ -809,6 +809,7 @@ export const EXAM_STAGE_OPTIONS: [string, string][] = [
 export const OPEN_REGISTRATION_STAGES: readonly ExamStage[] = [
   'registering',
   'closing_soon',
+  'upcoming',
   'rolling',
 ];
 
@@ -824,10 +825,20 @@ export function isFollowUpNoticeRole(role: ExamAnnouncement['notice_role']): boo
 }
 
 export function isExamOpenForRegistration(
-  exam: Pick<ExamAnnouncement, 'stage' | 'notice_role'>,
+  exam: Pick<ExamAnnouncement, 'stage' | 'notice_role'> & { published_at?: string | null },
+  today?: string,
 ): boolean {
   if (isFollowUpNoticeRole(exam.notice_role)) return false;
-  return OPEN_REGISTRATION_STAGES.includes(exam.stage);
+  if (OPEN_REGISTRATION_STAGES.includes(exam.stage)) return true;
+  if (exam.stage === 'unknown' && exam.notice_role === '招考简章' && exam.published_at) {
+    const refToday =
+      today || new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const ageDays = computeDaysLeft(refToday, exam.published_at);
+    if (ageDays !== null && ageDays >= -1 && ageDays <= 21) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function deriveStageFromSchedule(s: ExamSchedule, today: string): ExamStage | null {
@@ -837,6 +848,12 @@ function deriveStageFromSchedule(s: ExamSchedule, today: string): ExamStage | nu
   if (s.reg_start && today < s.reg_start) return 'upcoming';
   if (s.reg_end) {
     if (today <= s.reg_end) return dayDiff(s.reg_end, today) <= 3 ? 'closing_soon' : 'registering';
+    if ((s.payment_end && today <= s.payment_end) || (s.audit_end && today <= s.audit_end)) return 'payment_confirm';
+    if ((s.written_exam_date && today <= s.written_exam_date) || (s.admit_card_start && today <= s.admit_card_start)) return 'admit_exam';
+    if (s.interview_date && today <= s.interview_date) return 'interview_review';
+    return 'ended';
+  }
+  if (s.payment_end || s.audit_end || s.admit_card_start || s.written_exam_date || s.interview_date) {
     if ((s.payment_end && today <= s.payment_end) || (s.audit_end && today <= s.audit_end)) return 'payment_confirm';
     if ((s.written_exam_date && today <= s.written_exam_date) || (s.admit_card_start && today <= s.admit_card_start)) return 'admit_exam';
     if (s.interview_date && today <= s.interview_date) return 'interview_review';
@@ -894,6 +911,7 @@ export function filterExams(
   filters: ExamFilters,
   profile: ExamUserProfile,
   personal: ExamPersonalStore,
+  today?: string,
 ): ExamAnnouncement[] {
   const queryTerms = tokenizeQuery(filters.query);
 
@@ -933,7 +951,7 @@ export function filterExams(
     // Stage filter
     if (filters.stage !== '全部') {
       if (filters.stage === '可报名/进行中') {
-        if (!isExamOpenForRegistration(exam)) return false;
+        if (!isExamOpenForRegistration(exam, today)) return false;
       } else if (
         filters.stage === '正在报名' &&
         (isFollowUpNoticeRole(exam.notice_role) || !['registering', 'closing_soon'].includes(exam.stage))
@@ -1064,8 +1082,15 @@ export function flattenAndFilterExamPositions(
   exams: ExamAnnouncement[],
   filters: ExamFilters,
   profile: ExamUserProfile,
+  today?: string,
 ): FlattenedExamPosition[] {
-  const filteredExams = filterExams(exams, { ...filters, view: 'announcements' }, { ...profile, onlyMatchProfile: false }, {});
+  const filteredExams = filterExams(
+    exams,
+    { ...filters, view: 'announcements' },
+    { ...profile, onlyMatchProfile: false },
+    {},
+    today,
+  );
   const queryTerms = tokenizeQuery(filters.query);
   const selectedCities = filters.cities.filter((c) => c && c !== '全部');
 
@@ -1106,6 +1131,17 @@ export function flattenAndFilterExamPositions(
         eligibility,
       });
     }
+  }
+  if (filters.sort === 'headcount' || (filters.sort as string) === 'headcount_desc') {
+    rows.sort((a, b) => {
+      const aCount = a.recruit_count ?? -1;
+      const bCount = b.recruit_count ?? -1;
+      if (bCount !== aCount) return bCount - aCount;
+      const aExamHc = a.exam.total_headcount ?? 0;
+      const bExamHc = b.exam.total_headcount ?? 0;
+      if (bExamHc !== aExamHc) return bExamHc - aExamHc;
+      return (b.exam.published_at || '').localeCompare(a.exam.published_at || '');
+    });
   }
   return rows;
 }

@@ -63,6 +63,8 @@ export function ReputationPanel({ profile }: { profile: EmployerProfile }) {
     return true;
   }), [entity, activeKind, activeRange, city, role, department, includeUnknown, now]);
   const summary = useMemo(() => entity ? summarizeReputationEntity(entity, now, filtered) : summarizeReputation([], now), [entity, filtered, now]);
+  const hasAnyDimensionScore = Object.values(summary.dimensions).some((d) => d.score !== null);
+  const isUnscoredEmpty = summary.score == null && !hasAnyDimensionScore;
   const cities = [...new Set(entity?.records.flatMap(row => row.city ? [row.city] : []) || [])].sort();
   if (!match || !item) return <div className="reputation-panel">
     <div className="employer-section-head"><h3>外部口碑</h3><span className="employer-neutral">评价不足 · 暂无综合分</span></div>
@@ -101,35 +103,103 @@ export function ReputationPanel({ profile }: { profile: EmployerProfile }) {
           <label className="check-row"><input type="checkbox" checked={includeUnknown} onChange={event => setIncludeUnknown(event.target.checked)} />保留未写明地点、岗位或部门的内容</label>
         </div></details>
         <p className="small muted">{activeRange === 'all' ? '当前展示全部历史，旧内容不计近期评分。' : '当前展示近一年。'} {activeKind === 'unconfirmed' ? '企业归属待核对，以下内容不作为本企业员工评价或评分依据。' : ''}当前 {filtered.length} 条；地点来自原文工作地点，未使用作者IP所在地或企业总部推断。</p>
-        <div className="reputation-score">
-          <strong>{summary.score == null ? '评价不足 · 暂无综合分' : `体验倾向参考 ${summary.score}/5`}</strong>
-          <div className="reputation-dimensions">{Object.entries(REPUTATION_DIMENSIONS).map(([key, dimension]) => {
-            const score = summary.dimensions[key as keyof typeof summary.dimensions];
-            return <span key={key}>{dimension.label}：{score.score == null ? '样本不足' : `${score.score}/5`} <small>({score.contributors}个账号)</small></span>;
-          })}</div>
-          <details><summary>参考分如何计算</summary><p>仅采用近一年员工体验中的明确正向或顾虑表述；面经、求助、传闻和推广不打工作体验分。每个维度至少10个去重账号，至少3个维度有分才生成综合参考，缺失不记零分。</p>
-            <p>规则把正向/顾虑映射为5/1分，混合意见取均值，并以5份中性先验平滑小样本。维度权重为薪酬30%、工时30%、成长25%、管理15%；可评分维度重新归一。来源超过7天未成功读取会停用分数。它不是平台官方评分，也不是企业信用结论。</p></details>
-        </div>
-        {filtered.some(row => row.attribution !== 'uncertain' && row.signals.length) && <div className="reputation-themes" aria-label="原文体验主题归纳"><strong>原文主题归纳</strong>
-          <p className="small muted">以下按当前筛选归纳原帖提及，不代表本站核验结论；可点击原文查看上下文。</p>
-          {Object.entries(REPUTATION_DIMENSIONS).map(([key, dimension]) => {
-            const positives = filtered.filter(row => row.kind === 'experience' && row.attribution !== 'uncertain' && row.signals.some(signal => signal.dimension === key && signal.polarity > 0));
-            const concerns = filtered.filter(row => row.kind === 'experience' && row.attribution !== 'uncertain' && row.signals.some(signal => signal.dimension === key && signal.polarity < 0));
-            if (!positives.length && !concerns.length) return null;
-            return <p key={key}>{dimension.label}：{positives.length > 0 && <a href={positives[0].url} target="_blank" rel="noopener noreferrer">{positives.length}条正向提及 ↗</a>}
-              {positives.length > 0 && concerns.length > 0 && ' · '}{concerns.length > 0 && <a href={concerns[0].url} target="_blank" rel="noopener noreferrer">{concerns.length}条顾虑提及 ↗</a>}</p>;
-          })}
-        </div>}
-        {!filtered.length && <p>当前条件没有内容。{activeRange !== 'all' && <button className="text-btn" onClick={() => setRange('all')}>查看全部历史内容</button>}</p>}
-        <div className="reputation-evidence">{filtered.slice(0, 40).map(row => <article key={row.id}>
-          <div className="employer-section-head"><strong>{row.attribution === 'uncertain' ? '企业归属待核对' : kindLabels[row.kind]}</strong><time>{day(row.published_at)}</time></div>
-          <a href={row.url} target="_blank" rel="noopener noreferrer">{row.title} ↗</a>
-          <p>{row.excerpt}</p>
-          <p className="small muted">{row.city || '工作城市未写明'}{row.role && ` · ${row.role}`}{row.department && ` · ${row.department}`}</p>
-          {(row.attribution === 'uncertain' ? [] : row.signals).map((signal, i) => <p className={`reputation-signal ${signal.polarity > 0 ? 'is-positive' : 'is-concern'}`} key={i}>
-            {signal.polarity > 0 ? '正向提及' : '顾虑提及'} · {REPUTATION_DIMENSIONS[signal.dimension].label}：“{signal.quote}”</p>)}
-        </article>)}</div>
-        {filtered.length > 40 && <p className="small muted">已显示前40条，可缩小筛选或查看来源。</p>}
+        {(() => {
+          const dimensionRows = (
+            <div className="reputation-dimensions">
+              {Object.entries(REPUTATION_DIMENSIONS).map(([key, dimension]) => {
+                const score = summary.dimensions[key as keyof typeof summary.dimensions];
+                return (
+                  <span key={key}>
+                    {dimension.label}：{score.score == null ? '样本不足' : `${score.score}/5`}{' '}
+                    <small>({score.contributors}个账号)</small>
+                  </span>
+                );
+              })}
+            </div>
+          );
+          const scoreBlock = (
+            <div className="reputation-score">
+              <strong>{summary.score == null ? '评价不足 · 暂无综合分' : `体验倾向参考 ${summary.score}/5`}</strong>
+              {isUnscoredEmpty ? (
+                <details>
+                  <summary>查看各维度样本与参考分计算规则</summary>
+                  {dimensionRows}
+                  <p>仅采用近一年员工体验中的明确正向或顾虑表述；面经、求助、传闻和推广不打工作体验分。每个维度至少10个去重账号，至少3个维度有分才生成综合参考，缺失不记零分。</p>
+                  <p>规则把正向/顾虑映射为5/1分，混合意见取均值，并以5份中性先验平滑小样本。维度权重为薪酬30%、工时30%、成长25%、管理15%；可评分维度重新归一。来源超过7天未成功读取会停用分数。它不是平台官方评分，也不是企业信用结论。</p>
+                </details>
+              ) : (
+                <>
+                  {dimensionRows}
+                  <details>
+                    <summary>参考分如何计算</summary>
+                    <p>仅采用近一年员工体验中的明确正向或顾虑表述；面经、求助、传闻和推广不打工作体验分。每个维度至少10个去重账号，至少3个维度有分才生成综合参考，缺失不记零分。</p>
+                    <p>规则把正向/顾虑映射为5/1分，混合意见取均值，并以5份中性先验平滑小样本。维度权重为薪酬30%、工时30%、成长25%、管理15%；可评分维度重新归一。来源超过7天未成功读取会停用分数。它不是平台官方评分，也不是企业信用结论。</p>
+                  </details>
+                </>
+              )}
+            </div>
+          );
+          const themesBlock = filtered.some(row => row.attribution !== 'uncertain' && row.signals.length) ? (
+            <div className="reputation-themes" aria-label="原文体验主题归纳">
+              <strong>原文主题归纳</strong>
+              <p className="small muted">以下按当前筛选归纳原帖提及，不代表本站核验结论；可点击原文查看上下文。</p>
+              {Object.entries(REPUTATION_DIMENSIONS).map(([key, dimension]) => {
+                const positives = filtered.filter(row => row.kind === 'experience' && row.attribution !== 'uncertain' && row.signals.some(signal => signal.dimension === key && signal.polarity > 0));
+                const concerns = filtered.filter(row => row.kind === 'experience' && row.attribution !== 'uncertain' && row.signals.some(signal => signal.dimension === key && signal.polarity < 0));
+                if (!positives.length && !concerns.length) return null;
+                return (
+                  <p key={key}>
+                    {dimension.label}：{positives.length > 0 && <a href={positives[0].url} target="_blank" rel="noopener noreferrer">{positives.length}条正向提及 ↗</a>}
+                    {positives.length > 0 && concerns.length > 0 && ' · '}
+                    {concerns.length > 0 && <a href={concerns[0].url} target="_blank" rel="noopener noreferrer">{concerns.length}条顾虑提及 ↗</a>}
+                  </p>
+                );
+              })}
+            </div>
+          ) : null;
+          const evidenceBlock = (
+            <>
+              {!filtered.length && (
+                <p>
+                  当前条件没有内容。
+                  {activeRange !== 'all' && <button className="text-btn" onClick={() => setRange('all')}>查看全部历史内容</button>}
+                </p>
+              )}
+              <div className="reputation-evidence">
+                {filtered.slice(0, 40).map(row => (
+                  <article key={row.id}>
+                    <div className="employer-section-head">
+                      <strong>{row.attribution === 'uncertain' ? '企业归属待核对' : kindLabels[row.kind]}</strong>
+                      <time>{day(row.published_at)}</time>
+                    </div>
+                    <a href={row.url} target="_blank" rel="noopener noreferrer">{row.title} ↗</a>
+                    <p>{row.excerpt}</p>
+                    <p className="small muted">{row.city || '工作城市未写明'}{row.role && ` · ${row.role}`}{row.department && ` · ${row.department}`}</p>
+                    {(row.attribution === 'uncertain' ? [] : row.signals).map((signal, i) => (
+                      <p className={`reputation-signal ${signal.polarity > 0 ? 'is-positive' : 'is-concern'}`} key={i}>
+                        {signal.polarity > 0 ? '正向提及' : '顾虑提及'} · {REPUTATION_DIMENSIONS[signal.dimension].label}：“{signal.quote}”
+                      </p>
+                    ))}
+                  </article>
+                ))}
+              </div>
+              {filtered.length > 40 && <p className="small muted">已显示前40条，可缩小筛选或查看来源。</p>}
+            </>
+          );
+          return isUnscoredEmpty ? (
+            <>
+              {themesBlock}
+              {evidenceBlock}
+              {scoreBlock}
+            </>
+          ) : (
+            <>
+              {scoreBlock}
+              {themesBlock}
+              {evidenceBlock}
+            </>
+          );
+        })()}
       </>}
     <a className="quiet-link" href={item.source_url} target="_blank" rel="noopener noreferrer">查看{REPUTATION_PROVIDERS[item.provider].label}企业原页 ↗</a>
   </div>;

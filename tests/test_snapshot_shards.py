@@ -65,6 +65,31 @@ class SnapshotShardsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '25 MiB'):
                     stage_public.stage(root / 'public', root / 'dist')
 
+    def test_export_snapshot_prunes_stale_job_assets_only(self):
+        state = fixture()
+        with TemporaryDirectory() as tmp:
+            public = Path(tmp) / 'public'
+            c.export_snapshot(state, public)
+            first_disk = ci.read_json(public / 'jobs.json')
+            first_assets = assets.asset_paths(first_disk)
+            unmanaged = public / 'job-assets' / 'custom-note.json'
+            unmanaged.write_text('{"keep":true}', encoding='utf-8')
+
+            only_id = next(iter(state['jobs']))
+            state['jobs'][only_id] = dict(state['jobs'][only_id], title='更新后标题-触发新分片哈希')
+            c.export_snapshot(state, public)
+            second_disk = ci.read_json(public / 'jobs.json')
+            second_assets = assets.asset_paths(second_disk)
+
+            stale = first_assets - second_assets
+            self.assertTrue(stale)
+            for rel in stale:
+                self.assertFalse((public / rel.lstrip('/')).exists(), f'stale asset not pruned: {rel}')
+            for rel in second_assets:
+                self.assertTrue((public / rel.lstrip('/')).exists(), f'active asset missing: {rel}')
+            self.assertTrue(unmanaged.exists())
+            ci._snapshot_checks(second_disk, public)
+
 
 if __name__ == '__main__':
     unittest.main()

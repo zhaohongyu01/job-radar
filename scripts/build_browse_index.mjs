@@ -1,5 +1,5 @@
 // No npm packages or network requests: uses the exact frontend domain logic.
-import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, realpathSync, readdirSync, lstatSync, unlinkSync } from 'node:fs';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -10,6 +10,7 @@ import { compareJobsByNewest } from '../lib/jobs.ts';
 const hash = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const limit = 25 * 1024 * 1024;
 const assetPattern = /^\/job-assets\/(?:index|search)-([a-f0-9]{20})\.json$/;
+const managedAssetPattern = /^\/job-assets\/(?:detail-[0-9a-f]{2}|search|index|coverage)-[0-9a-f]{20}\.json$/;
 const within = (root, path) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../'); };
 
 export function splitRows(rows, firstBudget = 4 * 1024 * 1024) {
@@ -88,6 +89,25 @@ export function buildBrowseIndex(directory) {
   // index/detail/search paths and collection timestamps remain unchanged.
   atomic('jobs.json', bytes);
   atomic('snapshot-manifest.json', JSON.stringify({ ...manifest, index_sha256: hash(bytes) }));
+  const referenced = new Set([
+    ...Object.values(next.detail_shards || {}),
+    next.search_url,
+    ...(next.index_shards || []),
+    ...(next.search_shards || []),
+    next.coverage_url,
+    ...(next.browse_index?.shards || []),
+    ...(next.browse_index?.search_shards || []),
+  ].filter((path) => typeof path === 'string'));
+  const assetsDir = realpathSync(resolve(root, 'job-assets'));
+  if (within(root, assetsDir)) {
+    for (const name of readdirSync(assetsDir)) {
+      const rel = `/job-assets/${name}`;
+      if (!managedAssetPattern.test(rel) || referenced.has(rel)) continue;
+      const candidate = resolve(assetsDir, name);
+      if (lstatSync(candidate).isSymbolicLink()) continue;
+      if (within(assetsDir, realpathSync(candidate))) unlinkSync(candidate);
+    }
+  }
   return { canonical_records: rows.length, browsing_records: jobs.length, shards: shards.length,
     seconds: Number(((performance.now() - started) / 1000).toFixed(3)), network_requests: 0 };
 }

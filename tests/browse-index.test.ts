@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -113,6 +113,30 @@ await test('builder retains canonical assets and history, preserves full search 
     buildBrowseIndex(root);
     assert.deepEqual(readFileSync(join(root, 'jobs.json')), first);
     assert.equal(JSON.parse(readFileSync(join(root, 'snapshot-manifest.json'), 'utf8')).index_sha256, sha(first));
+  } finally { cleanup(root); }
+});
+
+await test('builder prunes stale generated shards while preserving canonical assets and unmanaged files', () => {
+  const { root, original } = fixtureDirectory();
+  try {
+    const staleIndex = join(root, 'job-assets', 'index-deadbeefdeadbeefdead.json');
+    const staleSearch = join(root, 'job-assets', 'search-1234567890abcdef1234.json');
+    const unmanaged = join(root, 'job-assets', 'custom.json');
+    writeFileSync(staleIndex, '{"jobs":[]}');
+    writeFileSync(staleSearch, '{"jobs":{}}');
+    writeFileSync(unmanaged, '{"keep":true}');
+
+    buildBrowseIndex(root);
+
+    const metadata = JSON.parse(readFileSync(join(root, 'jobs.json'), 'utf8')) as Snapshot;
+    assert.equal(existsSync(staleIndex), false);
+    assert.equal(existsSync(staleSearch), false);
+    assert.equal(existsSync(unmanaged), true);
+    assert.equal(existsSync(join(root, original.index_shards[0])), true);
+    assert.equal(existsSync(join(root, original.search_url)), true);
+    for (const rel of [...metadata.browse_index!.shards, ...metadata.browse_index!.search_shards]) {
+      assert.equal(existsSync(join(root, rel)), true);
+    }
   } finally { cleanup(root); }
 });
 

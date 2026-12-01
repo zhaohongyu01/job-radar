@@ -3435,7 +3435,7 @@ def schedule_enabled():
 
 def export_snapshot(state, public_dir, days=180, changes=None):
     """Publish the index last; immutable assets cannot mix across refreshes."""
-    from snapshot_assets import chunks, MAX_ASSET_BYTES, FIRST_INDEX_BYTES
+    from snapshot_assets import chunks, MAX_ASSET_BYTES, FIRST_INDEX_BYTES, prune_unused_job_assets
     try:
         from build_radar_sqlite import shanghai_day as sqlite_shanghai_day, sort_jobs_by_newest
     except ImportError:
@@ -3493,6 +3493,7 @@ def export_snapshot(state, public_dir, days=180, changes=None):
         'raw_records': len(eligible),
         'index_sha256': hashlib.sha256((public_dir/'jobs.json').read_bytes()).hexdigest(),
     }, pretty=False)
+    prune_unused_job_assets(public_dir, disk_snapshot)
     return snapshot
 
 

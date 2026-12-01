@@ -1,5 +1,6 @@
 """Shared immutable snapshot paths and bounded JSON chunks."""
 import json
+from pathlib import Path
 import re
 
 ASSET = re.compile(r'/job-assets/(?:detail-[0-9a-f]{2}|search|index|coverage)-([0-9a-f]{20})\.json')
@@ -17,6 +18,26 @@ def asset_paths(snapshot):
             *snapshot.get('index_shards', []), *snapshot.get('search_shards', []),
             *browse.get('shards', []), *browse.get('search_shards', []),
             *([snapshot['coverage_url']] if snapshot.get('coverage_url') else [])}
+
+
+def prune_unused_job_assets(public_dir, snapshot):
+    """Remove generated job-assets shards no longer referenced by the published snapshot."""
+    root = Path(public_dir).resolve()
+    assets_dir = (root / 'job-assets').resolve()
+    if not assets_dir.is_dir() or not assets_dir.is_relative_to(root):
+        return 0
+    referenced = asset_paths(snapshot)
+    removed = 0
+    for old in assets_dir.glob('*.json'):
+        if old.is_symlink():
+            continue
+        if not old.resolve().is_relative_to(assets_dir):
+            continue
+        rel = '/job-assets/' + old.name
+        if ASSET.fullmatch(rel) and rel not in referenced:
+            old.unlink(missing_ok=True)
+            removed += 1
+    return removed
 
 
 def exam_asset_paths(exam_snapshot):

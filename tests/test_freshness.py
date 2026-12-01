@@ -415,6 +415,147 @@ class FreshnessTests(unittest.TestCase):
             self.assertEqual(state['sources'][sid]['patrol_page'], 8)
             self.assertEqual([p['url'] for p in state['pending'][sid]], ['https://example.test/old/99'])
 
+    def test_prioritize_details_promotes_near_deadlines_and_demotes_expired_positions(self):
+        now = dt.datetime(2026, 12, 1, 12, tzinfo=c.TZ)
+        expired_old = {
+            'url': 'https://example.test/pos/expired',
+            'published_at': '2026-10-01',
+            'detail_queued_at': '2026-11-20T12:00:00+08:00',
+            'structured': {'endtime': '2026-11-28'},
+        }
+        urgent_3d = {
+            'url': 'https://example.test/pos/urgent-3d',
+            'published_at': '2026-11-15',
+            'detail_queued_at': '2026-11-25T12:00:00+08:00',
+            'structured': {'endtime': '2026-12-04'},
+        }
+        urgent_10d = {
+            'url': 'https://example.test/pos/urgent-10d',
+            'published_at': '2026-11-20',
+            'detail_queued_at': '2026-12-01T10:00:00+08:00',
+            'structured': {'endtime': '2026-12-11'},
+        }
+        far_new = [
+            {
+                'url': f'https://example.test/pos/far-{i}',
+                'published_at': '2026-12-01',
+                'detail_queued_at': '2026-12-01T11:00:00+08:00',
+                'structured': {'endtime': '2027-04-30'},
+            }
+            for i in range(4)
+        ]
+        old_active = {
+            'url': 'https://example.test/pos/old-active',
+            'published_at': '2026-10-15',
+            'detail_queued_at': '2026-11-22T12:00:00+08:00',
+            'structured': {'endtime': '2027-02-28'},
+        }
+        scheduled = prioritize_details(
+            [expired_old, far_new[0], old_active, urgent_10d, far_new[1], far_new[2], urgent_3d, far_new[3]],
+            {},
+            now,
+        )
+        # Soonest near-deadline items run first, then newest active items,
+        # slot #5 is guaranteed for overdue active recovery, and expired is last.
+        self.assertEqual(scheduled[0]['url'], urgent_3d['url'])
+        self.assertEqual(scheduled[1]['url'], urgent_10d['url'])
+        self.assertEqual(scheduled[4]['url'], old_active['url'])
+        self.assertEqual(scheduled[-1]['url'], expired_old['url'])
+
+    def test_heavy_positions_backlog_caps_list_to_page_one_and_skips_expired_unverified(self):
+        with TemporaryDirectory() as tmp:
+            now_dt = dt.datetime.now(c.TZ)
+            now = now_dt.isoformat(timespec='seconds')
+            today = now_dt.date().isoformat()
+            past_end = (now_dt.date() - dt.timedelta(days=5)).isoformat()
+            future_end = (now_dt.date() + dt.timedelta(days=30)).isoformat()
+            sid = 'jobsdufe-positions'
+            # Seed 45 due pending items: 40 expired unverified + 5 active unverified
+            pending = [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/old-exp-{i}',
+                    'title': f'过期企业{i} · 岗位',
+                    'published_at': past_end,
+                    'kind': '具体岗位',
+                    'structured': {'companyName': f'过期企业{i}', 'jobsort2': '岗位', 'endtime': past_end},
+                    'detail_queued_at': (now_dt - dt.timedelta(days=10)).isoformat(timespec='seconds'),
+                }
+                for i in range(40)
+            ] + [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/act-{i}',
+                    'title': f'活跃企业{i} · 工程师',
+                    'published_at': today,
+                    'kind': '具体岗位',
+                    'structured': {'companyName': f'活跃企业{i}', 'jobsort2': '工程师', 'endtime': future_end},
+                    'detail_queued_at': (now_dt - dt.timedelta(days=2)).isoformat(timespec='seconds'),
+                }
+                for i in range(5)
+            ]
+            c.atomic_json(
+                Path(tmp) / 'state.json',
+                {
+                    'jobs': {},
+                    'sources': {
+                        sid: {
+                            'id': sid,
+                            'resume_page': 14,
+                            'patrol_page': 2,
+                            'total_items': 1200,
+                            'list_complete': False,
+                        }
+                    },
+                    'pending': {sid: pending},
+                    'last_run_at': now,
+                },
+            )
+            page_calls = []
+            detail_calls = []
+
+            def fake_list(src, pg):
+                page_calls.append(pg)
+                return ([{
+                    'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/fresh-1',
+                    'title': '最新企业 · 研发工程师',
+                    'published_at': today,
+                    'kind': '具体岗位',
+                    'structured': {'companyName': '最新企业', 'jobsort2': '研发工程师', 'endtime': future_end},
+                }], 60)
+
+            def fake_fetch(url, **kwargs):
+                detail_calls.append(url)
+                return (
+                    '<div id="zoom"><p>单位名称：测试企业</p><p>工作地点：山东省济南市</p>'
+                    '<p>学历要求：本科及以上</p><p>岗位职责：负责核心系统研发与测试工作。</p></div>'
+                )
+
+            args = SimpleNamespace(
+                data_dir=tmp,
+                public_dir=tmp,
+                sources=sid,
+                pages=2,
+                days=30,
+                refresh_hours=72,
+                nankai_area=0,
+                target_city='',
+                offerjack_pages=1,
+                probe_budget=0,
+                state_only=True,
+                head_only=False,
+                deep_scan=False,
+            )
+            with patch.object(c, 'sdei_list', side_effect=fake_list), patch.object(c, 'fetch', side_effect=fake_fetch):
+                c.run(args)
+
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            # Capped to page 1 (newest) without advancing resume_page=14
+            self.assertEqual(page_calls, [1])
+            self.assertEqual(state['sources'][sid]['resume_page'], 14)
+            # Only 1 fresh + 5 active items fetched; all 40 expired unverified skipped with 0 HTTP requests!
+            self.assertEqual(len(detail_calls), 6)
+            self.assertTrue(all('old-exp-' not in u for u in detail_calls))
+            self.assertEqual(state['sources'][sid]['pending_details'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -30,6 +30,7 @@ export interface RadarJobsQuerySuccess {
   page: number;
   pageSize: number;
   jobs: Job[];
+  upcoming_talks?: Job[];
   facets: RadarJobFacets | null;
 }
 

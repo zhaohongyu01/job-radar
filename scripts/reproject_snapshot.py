@@ -59,7 +59,7 @@ def reproject(output_dir, report_path, *, state_path=None, public_dir=None):
             continue
         after = public_record(before)
         fields = {}
-        for field in ('cities', 'location_evidence', 'talk_event'):
+        for field in ('cities', 'location_evidence', 'talk_event', 'deadline', 'deadline_evidence', 'application_url'):
             if before.get(field) != after.get(field):
                 fields[field] = {'before': before.get(field), 'after': after.get(field)}
         if fields:

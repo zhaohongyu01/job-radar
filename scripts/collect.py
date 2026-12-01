@@ -1381,16 +1381,39 @@ def domestic_status(location_evidence, cities):
     return 'unknown'
 
 
+_LABELLED_HEADING_RE = re.compile(
+    r'^(?:[*★☆•·]\s*|(?:[一二三四五六七八九十\d]+[、.．)）]|[（(][一二三四五六七八九十\d]+[）)]|[【\[])\s*)?'
+    r'(?:报名时间|报名截止(?:时间|日期)?|投递截止(?:时间)?|网申截止(?:时间)?|报名日期|招聘截止日期|截止时间|应聘网址|报名网址|投递网址|网申地址|招聘官网|简历投递邮箱|投递邮箱|应聘邮箱)'
+    r'[】\]）)]*[：: ]*$'
+)
+_LABELLED_VALUE_RE = re.compile(
+    r'^(?:(?:即日起|自|截止(?:至|于|时间)?|截至)?\s*20\d{2}[年./-]|https?://|[A-Za-z0-9._%+-]+@)'
+)
+
+
 def labelled_lines(text):
     """Join a label with the next value, never cross another named field."""
     lines=[line.strip() for line in text.splitlines() if line.strip()]
     for index,line in enumerate(lines):
-        # University announcement tables frequently put labels and values on separate lines.
-        if re.fullmatch(r'(?:报名时间|报名截止(?:时间|日期)?|投递截止(?:时间)?|网申截止(?:时间)?|报名日期|招聘截止日期|截止时间|应聘网址|报名网址|投递网址|网申地址|招聘官网|简历投递邮箱|投递邮箱|应聘邮箱)[：: ]*',line):
+        # University announcement tables and numbered headings frequently put labels and values on separate lines.
+        if _LABELLED_HEADING_RE.fullmatch(line):
             following=lines[index+1] if index+1<len(lines) else ''
-            if re.match(r'(?:20\d{2}[年./-]|https?://|[A-Za-z0-9._%+-]+@)',following):
+            if _LABELLED_VALUE_RE.match(following):
                 line+='：'+following
         yield line
+
+
+def _build_deadline_iso(year_i, month_i, day_i, h, mi):
+    """Convert parsed date/time tokens to Asia/Shanghai ISO timestamp, supporting explicit 24:00 end-of-day."""
+    if h is not None:
+        hour_i = int(h)
+        minute_i = int(mi or 0)
+        if hour_i == 24:
+            if minute_i != 0:
+                return None, None
+            return dt.datetime(year_i, month_i, day_i, 23, 59, 59, tzinfo=TZ).isoformat(), 'minute'
+        return dt.datetime(year_i, month_i, day_i, hour_i, minute_i, 0, tzinfo=TZ).isoformat(), 'minute'
+    return dt.datetime(year_i, month_i, day_i, 23, 59, 59, tzinfo=TZ).isoformat(), 'day'
 
 
 def deadline_candidates(text):
@@ -1398,17 +1421,35 @@ def deadline_candidates(text):
     for line in labelled_lines(text):
         if not re.search(r'报名时间|报名截止|报名有效期|投递截止|网申截止|报名日期|招聘截止日期|截止时间',line):
             continue
-        dates = list(re.finditer(r'(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',line[:240]))
+        snippet = line[:360]
+        exam_cut = re.search(r'[，,；;。]\s*(?:笔试|面试|资格(?:初审|审查|复审)|体检|考察|录用)(?:时间|日期|安排)', snippet)
+        if exam_cut:
+            snippet = snippet[:exam_cut.start()]
+        dates = list(re.finditer(r'(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',snippet))
         if not dates:
             continue
         m = dates[-1]
-        # A single start date without an end marker is not a deadline.
-        if len(dates)==1 and not re.search(r'截止|至|以前|之前',line[:m.end()+10]):
-            continue
         y,mo,d,h,mi = m.groups()
+        year_i, month_i, day_i = int(y), int(mo), int(d)
+        # Support abbreviated range end without repeated year, e.g. "2026年12月1日至12月27日24:00"
+        tail = snippet[m.end():]
+        range_end = re.match(
+            r'\s*(?:至|到|—|－|-|~|～)\s*(\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',
+            tail,
+        )
+        if range_end:
+            end_mo, end_d, end_h, end_mi = range_end.groups()
+            end_mo_i, end_d_i = int(end_mo), int(end_d)
+            end_year_i = year_i + 1 if end_mo_i < month_i else year_i
+            year_i, month_i, day_i, h, mi = end_year_i, end_mo_i, end_d_i, end_h, end_mi
+        elif len(dates)==1 and not re.search(r'截止|截至|至|以前|之前|前结束',snippet[:m.end()+10]):
+            # A single start date without an end marker is not a deadline.
+            continue
         try:
-            value=dt.datetime(int(y),int(mo),int(d),int(h or 23),int(mi or (0 if h else 59)),0 if h else 59,tzinfo=TZ).isoformat()
-            candidates.append((value,line[:240], 'minute' if h else 'day'))
+            value, precision = _build_deadline_iso(year_i, month_i, day_i, h, mi)
+            if not value:
+                continue
+            candidates.append((value, snippet[:240], precision))
         except ValueError:
             continue
     return candidates
@@ -1491,6 +1532,61 @@ def company_matches_announcement(company, title, text):
     return False
 
 
+def _extract_verified_link_application_urls(row, text):
+    """Promote an unambiguous application portal link from row['links'] while rejecting homepages, attachments, third-party reposts, and past-cohort URLs."""
+    links = row.get('links') or []
+    if not links:
+        return []
+    if row.get('source_id') in {'wondercv', 'offerjack'} or row.get('provenance') == '第三方线索':
+        return []
+    source_url = str(row.get('source_url') or '')
+    source_host = urllib.parse.urlsplit(source_url).netloc.lower()
+    cohorts = sorted(
+        set(
+            extract_graduation_years(f"{row.get('title') or ''}\n{text or ''}")
+            + [str(y) for y in (row.get('graduation_years') or []) if re.fullmatch(r'20\d{2}', str(y))]
+        )
+    )
+    min_cohort = int(cohorts[0]) if cohorts else None
+    candidates = []
+    for lk in links:
+        if not isinstance(lk, dict):
+            continue
+        raw_url = str(lk.get('url') or '').strip()
+        link_title = str(lk.get('title') or '').strip()
+        if not raw_url or not link_title:
+            continue
+        if not re.search(r'网申|报名入口|报名网站|招聘网站|招聘官网|投递|应聘|在线报名|网上报名|招聘系统|报名系统', link_title):
+            continue
+        url = safe_url(raw_url, source_url, True)
+        if not url:
+            continue
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.netloc.lower()
+        path = parsed.path or ''
+        if not host or (source_host and host == source_host):
+            continue
+        if re.search(r'\.(?:pdf|docx?|xlsx?|zip|rar|7z|png|jpe?g|gif|webp)$', path, re.I):
+            continue
+        is_dedicated_ats = bool(
+            re.search(
+                r'(?:^|\.)(?:campus|zhaopin|career|careers|join|hr|recruit|job|jobs|hotjob|zhiye|mokahr|51job|liepin|iguopin|wecruit|xiaoyuan)\.',
+                host,
+                re.I,
+            )
+        )
+        if path in ('', '/') and not parsed.query and not parsed.fragment and not is_dedicated_ats:
+            continue
+        # Reject past-cohort portal links (e.g. tjyh_2026 on a 2027 campus recruitment announcement).
+        if min_cohort is not None:
+            url_years = [int(y) for y in re.findall(r'(?<!\d)(202\d|2030)(?!\d)', f'{path}?{parsed.query}')]
+            if url_years and max(url_years) < min_cohort:
+                continue
+        if url not in candidates:
+            candidates.append(url)
+    return candidates
+
+
 def refine_facts(job):
     """Repair facts using explicit announcement evidence; retain source and collection history."""
     row=dict(job)
@@ -1566,6 +1662,10 @@ def refine_facts(job):
     # Several distinct application paths require the original announcement to disambiguate.
     if len(set(application))==1:
         row['application_url']=application[0]
+    elif not row.get('application_url'):
+        link_apps = _extract_verified_link_application_urls(row, text)
+        if len(link_apps) == 1:
+            row['application_url'] = link_apps[0]
     row['emails']=list(dict.fromkeys(emails))
     return row
 
@@ -3640,6 +3740,21 @@ def run(args):
                     page_budget = 5  # this week plus four; empty weeks do not end the calendar
             if source.get('channel') == 'talks':
                 page_budget = min(page_budget, 5 if source.get('adapter') == 'sdu_talks' else 2)
+            # When a positions source already carries a heavy due detail backlog
+            # (>=40), cap backfill list pagination to page 1 so we keep newest
+            # postings fresh while spending the bounded source budget draining
+            # existing details instead of piling +20 older rows every run.
+            due_positions_backlog = (
+                sum(
+                    1 for q in queues.get(source['id'], [])
+                    if not args.refresh_hours or retry_due(q, dt.datetime.now(TZ))
+                )
+                if source.get('channel') == 'positions' and not head_only and not is_deep_scan
+                else 0
+            )
+            drain_positions_backlog = due_positions_backlog >= 40
+            if drain_positions_backlog:
+                page_budget = 1
             offerjack_city_index=0
             offerjack_page=1
             offerjack_limited=False
@@ -3682,6 +3797,8 @@ def run(args):
             for slot in range(1,page_budget+1):
                 if head_only:
                     page = slot
+                elif drain_positions_backlog:
+                    page = 1
                 elif resumable:
                     if slot == 1:
                         if page_budget > 1:
@@ -3695,7 +3812,7 @@ def run(args):
                         page = cursor + (slot - 2 if page_budget > 1 else 0)
                 else:
                     page = slot
-                if resumable and not head_only and not is_history_complete:
+                if resumable and not head_only and not drain_positions_backlog and not is_history_complete:
                     status['resume_page'] = resume_page if page == 1 else page
                 try:
                     if is_offerjack:
@@ -3829,7 +3946,7 @@ def run(args):
                     list_complete = False
                     status['coverage'] = '已读学校首页公开活动窗口；不是完整日历，窗口外安排尚未取得'
                     break
-                if head_only:
+                if head_only or drain_positions_backlog:
                     checkpoint_status = dict(status)
                     for field in PAGINATION_FIELDS:
                         if field in prior_source:
@@ -3838,7 +3955,7 @@ def run(args):
                     backlog.update({i['url']: i for i in items})
                     atomic_json(data_dir/'checkpoint.json', {'run_at':now, 'source':checkpoint_status,
                         'pending':list(backlog.values()), 'inventory_complete':False, 'inventory_ids':[]})
-                if resumable and not head_only:
+                if resumable and not head_only and not drain_positions_backlog:
                     if not is_history_complete:
                         if page == 1 and exact_page_count:
                             resume_page = min(resume_page, max(2, total))
@@ -3944,9 +4061,12 @@ def run(args):
                     break
             else:
                 list_complete = False
-                status['coverage']=(f'已读取前 {page_budget} 页；官网仍有在架岗位未读取'
-                                    if is_active_listing_source else
-                                    f'最近 {page_budget} 页；仍有更早公告未读取')
+                if drain_positions_backlog:
+                    status['coverage'] = f'优先消化积压详情（待采 {due_positions_backlog} 条），本轮仅刷新首屏并集中补齐详情'
+                else:
+                    status['coverage']=(f'已读取前 {page_budget} 页；官网仍有在架岗位未读取'
+                                        if is_active_listing_source else
+                                        f'最近 {page_budget} 页；仍有更早公告未读取')
                 if resumable and not head_only and source.get('channel') == 'talks':
                     next_page = status.get('patrol_page') if is_history_complete else status.get('resume_page')
                     status['coverage'] = f'本轮读取 {status["pages"]} 页；下轮继续第 {next_page or 2} 页，尚未完成本轮列表巡查'
@@ -3960,7 +4080,13 @@ def run(args):
                     if status.get('patrol_page', 2) > total:
                         status['patrol_page'] = 2
             status['list_complete'] = list_complete
-            if resumable and not head_only:
+            if drain_positions_backlog:
+                for field in PAGINATION_FIELDS:
+                    if field in prior_source:
+                        status[field] = prior_source[field]
+                status['list_complete'] = False
+                status['early_exit_safe'] = False
+            elif resumable and not head_only:
                 status['early_exit_safe'] = list_complete and not resumed_tail
                 if list_complete:
                     status['resume_page'] = 1
@@ -4018,6 +4144,14 @@ def run(args):
                         continue  # retain calendar history; do not spend detail budget on ended talks
                     if re.search(r'已取消|已停办|取消宣讲', item.get('title', '')):
                         continue
+                if source.get('channel') == 'positions' and item_id(item) not in previous['jobs']:
+                    end_raw = str(
+                        (item.get('structured') or {}).get('endtime')
+                        or (item.get('structured') or {}).get('endTime')
+                        or ''
+                    ).strip().replace('/', '-')[:10]
+                    if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', end_raw) and end_raw < now[:10]:
+                        continue  # do not spend detail budget on already-expired unverified positions
                 if args.refresh_hours and not retry_due(item, dt.datetime.now(TZ)):
                     deferred_details.append(item)
                     continue
@@ -4280,7 +4414,13 @@ def run(args):
             # Keep at most two futures in flight.  Submitting all 99 detail
             # tasks at once would make a later circuit breaker ineffective:
             # queued futures would still wait for their network timeouts.
-            detail_workers = 1 if source['id'] == 'nankai' else 2
+            # SDEI positions/talks share one strict host-wide 3.0–4.5s pace
+            # window, so a second worker adds zero throughput while burning its
+            # own request budget waiting inside pace() during retries.
+            detail_workers = 1 if (
+                source['id'] == 'nankai'
+                or (source.get('adapter') == 'sdei' and source.get('channel') in {'positions', 'talks'})
+            ) else 2
             pool=ThreadPoolExecutor(max_workers=detail_workers)
             pending={}
             next_index=0

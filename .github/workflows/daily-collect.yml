@@ -283,8 +283,9 @@ jobs:
         run: python scripts/audit_freshness.py --public-dir public --output data/freshness-report.json
 
       - name: Preserve freshest Civil Service Exams snapshot
-        if: ${{ !inputs.deploy_only }}
-        run: python scripts/exams_guard.py --public-dir public --site https://sites-project.job-radar.workers.dev --require-fresh
+        env:
+          TARGET_PUB: ${{ inputs.deploy_only && 'data/live-public' || 'public' }}
+        run: python scripts/exams_guard.py --public-dir "$TARGET_PUB" --site https://sites-project.job-radar.workers.dev --require-fresh
 
       - name: Save Collector State
         if: ${{ always() && steps.merge.outcome == 'success' && hashFiles('data/state.json') != '' }}

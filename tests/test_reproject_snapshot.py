@@ -41,6 +41,30 @@ class ReprojectTests(unittest.TestCase):
             report = reproject(root / 'output', root / 'report.json', state_path=root / 'state.json')
             self.assertTrue(report['history_preserved'])
 
+    def test_reproject_backfills_24_hour_deadline_without_mutating_history_and_is_idempotent(self):
+        state = fixture()
+        job = next(iter(state['jobs'].values()))
+        job['deadline'] = None
+        job['deadline_evidence'] = None
+        job['deadline_precision'] = None
+        job['body'] = '五、报名截止时间\n2026年12月27日24:00\n六、报名要求\n在线报名。'
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            atomic_json(root / 'state.json', state)
+            first = reproject(root / 'one', root / 'one-report.json', state_path=root / 'state.json')
+            second = reproject(root / 'two', root / 'two-report.json', public_dir=root / 'one')
+            self.assertTrue(first['history_preserved'])
+            self.assertTrue(second['history_preserved'])
+            self.assertTrue(any('deadline' in c['changes'] for c in first['changes']))
+            self.assertEqual(second['changes'], [])
+            from ci_collect import snapshot_state
+            from offline_snapshot import read_public
+            validated, load = read_public(root / 'one')
+            restored = snapshot_state(validated, load)
+            row = next(j for j in restored['jobs'].values() if j['id'] == job['id'])
+            self.assertEqual(row['deadline'], '2026-12-27T23:59:59+08:00')
+            self.assertEqual((root / 'one/jobs.json').read_bytes(), (root / 'two/jobs.json').read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()

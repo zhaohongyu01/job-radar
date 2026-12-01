@@ -277,7 +277,12 @@ try {
     rows: [jobA, event], viewport: { width, height: 900 },
   }, async ({ page }) => {
     await complete(page);
-    if (width === 390) await page.locator('.plan-mobile > summary').click();
+    if (width === 390) {
+      const trigger = page.locator('.agenda-trigger');
+      const box = await trigger.boundingBox();
+      assert.ok(box && box.y < 420, `Expected mobile schedule trigger in upper first screen, got y=${box?.y}`);
+      await trigger.click();
+    }
     const rail = page.locator('aside[aria-label="宣讲日程安排"]:visible');
     await rail.locator('.agenda-event strong').waitFor();
     assert.equal(await rail.locator('.agenda-more').getAttribute('open'), null);

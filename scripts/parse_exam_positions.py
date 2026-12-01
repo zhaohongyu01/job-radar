@@ -39,6 +39,7 @@ except ImportError:
 
 try:
     from parse_positions import (
+        FITZ_LOCK,
         clean_cell,
         split_majors,
         _table_to_grid,
@@ -48,6 +49,7 @@ try:
     )
 except ImportError:
     from scripts.parse_positions import (
+        FITZ_LOCK,
         clean_cell,
         split_majors,
         _table_to_grid,
@@ -828,42 +830,44 @@ def parse_exam_pdf_bytes(
         doc = None
         last_header_rows: List[List[str]] = []
         try:
-            doc = fitz.open(stream=file_bytes, filetype='pdf')
-            for page_idx in range(min(len(doc), 15)):
-                page = doc[page_idx]
-                try:
-                    tables = page.find_tables()
-                    if tables and tables.tables:
-                        for t in tables.tables:
-                            grid = [[clean_exam_cell(c) for c in r] for r in t.extract()]
-                            if not grid:
-                                continue
-                            detected = _detect_exam_table_header(grid)
-                            effective_grid = grid
-                            if detected is not None:
-                                _, start_r, depth, _, _ = detected
-                                last_header_rows = grid[start_r:start_r + depth]
-                            elif last_header_rows and len(grid[0]) == len(last_header_rows[-1]):
-                                effective_grid = last_header_rows + grid
-                            parsed = parse_exam_table_grid(
-                                effective_grid,
-                                exam_id=exam_id,
-                                default_bianzhi=default_bianzhi,
-                                default_city=default_city,
-                                default_employer=default_employer,
-                            )
-                            for p in parsed:
-                                p['source_file'] = filename or f'第{page_idx + 1}页'
-                                p['source'] = 'attachment'
-                            rows.extend(parsed)
-                except Exception:
-                    pass
+            with FITZ_LOCK:
+                doc = fitz.open(stream=file_bytes, filetype='pdf')
+                for page_idx in range(min(len(doc), 15)):
+                    page = doc[page_idx]
+                    try:
+                        tables = page.find_tables()
+                        if tables and tables.tables:
+                            for t in tables.tables:
+                                grid = [[clean_exam_cell(c) for c in r] for r in t.extract()]
+                                if not grid:
+                                    continue
+                                detected = _detect_exam_table_header(grid)
+                                effective_grid = grid
+                                if detected is not None:
+                                    _, start_r, depth, _, _ = detected
+                                    last_header_rows = grid[start_r:start_r + depth]
+                                elif last_header_rows and len(grid[0]) == len(last_header_rows[-1]):
+                                    effective_grid = last_header_rows + grid
+                                parsed = parse_exam_table_grid(
+                                    effective_grid,
+                                    exam_id=exam_id,
+                                    default_bianzhi=default_bianzhi,
+                                    default_city=default_city,
+                                    default_employer=default_employer,
+                                )
+                                for p in parsed:
+                                    p['source_file'] = filename or f'第{page_idx + 1}页'
+                                    p['source'] = 'attachment'
+                                rows.extend(parsed)
+                    except Exception:
+                        pass
         except Exception:
             pass
         finally:
             try:
                 if doc is not None:
-                    doc.close()
+                    with FITZ_LOCK:
+                        doc.close()
             except Exception:
                 pass
     if rows:
@@ -1112,7 +1116,8 @@ JUNK_ATTACHMENT_URL_RE = re.compile(
 )
 POSITION_ATT_TITLE_RE = re.compile(r'岗位|职位|计划|汇总|需求|一览|简章附表|招聘名额', re.I)
 NON_POSITION_ATT_TITLE_RE = re.compile(
-    r'报名登记表|报名表|推荐表|政审表|考察表|体检表|审批表|身份认定表|诚信承诺书|同意报考|专业目录|报考指南|操作说明|笔试大纲|考试大纲',
+    r'报名登记表|报名表|推荐表|政审表|考察表|体检表|审批表|身份认定表|诚信承诺书|同意报考|'
+    r'专业目录|报考指南|操作说明|笔试大纲|考试大纲|网站网址一览表|网址一览表|技能测试要求|测试要求|应聘须知|证明模板',
     re.I,
 )
 

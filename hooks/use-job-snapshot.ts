@@ -9,7 +9,7 @@ import {
   writeCachedSnapshotJobs,
 } from '@/lib/snapshot-idb';
 import type { RadarJobFacets, RadarJobsQueryResponse } from '@/lib/server/radar-db';
-import type { Snapshot } from '@/lib/jobs';
+import type { Job, Snapshot } from '@/lib/jobs';
 import type { CoverageReport } from '@/lib/city-coverage';
 
 export interface UseJobSnapshotOptions {
@@ -20,6 +20,7 @@ export interface UseJobSnapshotOptions {
 export interface UseJobSnapshotResult {
   data: Snapshot | null;
   previewData: Snapshot | null;
+  previewTalks: Job[];
   loading: boolean;
   error: string;
   progress: { loaded: number; total: number } | null;
@@ -59,6 +60,7 @@ export function useJobSnapshot({
 }: UseJobSnapshotOptions = {}): UseJobSnapshotResult {
   const [data, setData] = useState<Snapshot | null>(null);
   const [previewData, setPreviewData] = useState<Snapshot | null>(null);
+  const [previewTalks, setPreviewTalks] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
@@ -91,6 +93,7 @@ export function useJobSnapshot({
     setError('');
     setProgress(null);
     setPreviewData(null);
+    setPreviewTalks([]);
     if (!dataRef.current) activateSnapshot(null);
     try {
       const edgeQueryPromise: Promise<RadarJobsQueryResponse | null> = !dataRef.current
@@ -104,6 +107,9 @@ export function useJobSnapshot({
         if (resolvedJson && edgeRes.generated_at !== resolvedJson.generated_at) return;
         earlyEdgeGen = edgeRes.generated_at;
         if (edgeRes.facets) setServerFacets(edgeRes.facets);
+        if (Array.isArray(edgeRes.upcoming_talks) && edgeRes.upcoming_talks.length > 0) {
+          setPreviewTalks(edgeRes.upcoming_talks);
+        }
         if (!previewActivated && edgeRes.jobs.length > 0) {
           const base: Snapshot = resolvedJson ?? {
             schema_version: 3,
@@ -138,6 +144,7 @@ export function useJobSnapshot({
       if (earlyEdgeGen && earlyEdgeGen !== json.generated_at) {
         setServerFacets(null);
         setPreviewData(null);
+        setPreviewTalks([]);
         previewActivated = false;
       } else if (previewActivated) {
         activateSnapshot(json);
@@ -181,12 +188,14 @@ export function useJobSnapshot({
       setDataOrigin(origin);
       setData(json);
       setPreviewData(null);
+      setPreviewTalks([]);
       if (json.partial && json.partial_total) {
         onPartial?.(json.jobs.length, json.partial_total);
       }
     } catch (e) {
       if (!current()) return;
       setPreviewData(null);
+      setPreviewTalks([]);
       if (previewActivated) activateSnapshot(null);
       setError(e instanceof Error ? e.message : '读取失败');
     } finally {
@@ -237,6 +246,7 @@ export function useJobSnapshot({
   return {
     data,
     previewData,
+    previewTalks,
     loading,
     error,
     progress,

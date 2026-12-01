@@ -7,8 +7,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
+
+# PyMuPDF (fitz) uses non-thread-safe global MuPDF state; serialize all fitz calls across worker threads.
+FITZ_LOCK = threading.Lock()
 
 try:
     import openpyxl
@@ -381,56 +385,65 @@ def parse_pdf_bytes(file_bytes: bytes, filename: str = '', max_pages: Optional[i
     """Parse PDF bytes (using PyMuPDF find_tables) into structured positions."""
     if not fitz or not file_bytes:
         return []
+    doc = None
     try:
-        doc = fitz.open(stream=file_bytes, filetype='pdf')
-        results: List[Dict[str, Any]] = []
+        with FITZ_LOCK:
+            doc = fitz.open(stream=file_bytes, filetype='pdf')
+            results: List[Dict[str, Any]] = []
 
-        page_limit = len(doc) if max_pages is None else min(len(doc), max_pages)
-        for page_idx in range(page_limit):
-            page = doc[page_idx]
-            # Try PyMuPDF find_tables
-            try:
-                tables = page.find_tables()
-                if tables and tables.tables:
-                    for t in tables.tables:
-                        grid = t.extract()
-                        parsed = parse_table_grid(grid, source_type='pdf')
+            page_limit = len(doc) if max_pages is None else min(len(doc), max_pages)
+            for page_idx in range(page_limit):
+                page = doc[page_idx]
+                # Try PyMuPDF find_tables
+                try:
+                    tables = page.find_tables()
+                    if tables and tables.tables:
+                        for t in tables.tables:
+                            grid = t.extract()
+                            parsed = parse_table_grid(grid, source_type='pdf')
+                            for p in parsed:
+                                p['source_file'] = filename or f'第{page_idx+1}页'
+                            results.extend(parsed)
+                except Exception:
+                    pass
+
+            # If no vector tables found, fallback to word coordinate layout reconstruction
+            if not results:
+                for page_idx in range(page_limit):
+                    page = doc[page_idx]
+                    words = page.get_text('words')
+                    if len(words) >= 4:
+                        lines_dict: Dict[float, List[Any]] = {}
+                        for w in words:
+                            y = round(w[1] / 6.0) * 6
+                            lines_dict.setdefault(y, []).append(w)
+                        grid = []
+                        for y in sorted(lines_dict.keys()):
+                            row_words = sorted(lines_dict[y], key=lambda x: x[0])
+                            grid.append([clean_cell(w[4]) for w in row_words])
+                        parsed = parse_table_grid(grid, source_type='pdf_layout')
                         for p in parsed:
                             p['source_file'] = filename or f'第{page_idx+1}页'
                         results.extend(parsed)
-            except Exception:
-                pass
 
-        # If no vector tables found, fallback to word coordinate layout reconstruction
-        if not results:
-            for page_idx in range(page_limit):
-                page = doc[page_idx]
-                words = page.get_text('words')
-                if len(words) >= 4:
-                    lines_dict: Dict[float, List[Any]] = {}
-                    for w in words:
-                        y = round(w[1] / 6.0) * 6
-                        lines_dict.setdefault(y, []).append(w)
-                    grid = []
-                    for y in sorted(lines_dict.keys()):
-                        row_words = sorted(lines_dict[y], key=lambda x: x[0])
-                        grid.append([clean_cell(w[4]) for w in row_words])
-                    parsed = parse_table_grid(grid, source_type='pdf_layout')
-                    for p in parsed:
-                        p['source_file'] = filename or f'第{page_idx+1}页'
-                    results.extend(parsed)
+            # Fallback 2: line-by-line tabular parsing
+            if not results:
+                text = '\n'.join(doc[i].get_text() for i in range(page_limit))
+                text_parsed = extract_positions_from_text(text)
+                for p in text_parsed:
+                    p['source_file'] = filename or 'PDF文本'
+                results.extend(text_parsed)
 
-        # Fallback 2: line-by-line tabular parsing
-        if not results:
-            text = '\n'.join(doc[i].get_text() for i in range(page_limit))
-            text_parsed = extract_positions_from_text(text)
-            for p in text_parsed:
-                p['source_file'] = filename or 'PDF文本'
-            results.extend(text_parsed)
-
-        return deduplicate_positions(results)
+            return deduplicate_positions(results)
     except Exception:
         return []
+    finally:
+        if doc is not None:
+            try:
+                with FITZ_LOCK:
+                    doc.close()
+            except Exception:
+                pass
 
 
 def extract_positions_from_text(text: str, max_rows: Optional[int] = None) -> List[Dict[str, Any]]:

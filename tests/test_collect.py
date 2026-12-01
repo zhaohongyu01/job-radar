@@ -2272,5 +2272,79 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(snapshot['sources'][0]['errors'], [])
             self.assertIs(snapshot['sources'][0].get('inventory_complete'), True)
 
+    def test_numbered_heading_24_hour_deadline_and_conservative_link_promotion(self):
+        # 1. Exact Tianjin Bank sample: numbered heading + next-line 24:00 + stale past-cohort link tjyh_2026
+        tj_body = (
+            '天津银行2027校园招聘公告\n'
+            '五、报名截止时间\n'
+            '2026年12月27日24:00\n'
+            '六、报名要求\n'
+            '本次招聘采取网上报名方式，报名者请在报名时间内登录“天津银行2027校园招聘网站”进行网申。\n'
+        )
+        tj_refined = c.refine_facts({
+            'id': 'bf4f6321ca6da3fda169',
+            'title': '天津银行2027校园招聘',
+            'company': '天津银行股份有限公司',
+            'source_id': 'ldu-announcements',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/ldu/jiuye/zhaopingg/detail/27852',
+            'graduation_years': ['2027'],
+            'body': tj_body,
+            'links': [{'title': '“天津银行2027校园招聘网站”', 'url': 'https://campus.51job.com/tjyh_2026'}],
+        })
+        self.assertEqual(tj_refined['deadline'], '2026-12-27T23:59:59+08:00')
+        self.assertIn('2026年12月27日24:00', tj_refined['deadline_evidence'])
+        self.assertEqual(tj_refined['deadline_precision'], 'minute')
+        # Past-cohort URL (tjyh_2026 for 2027 campaign) must NOT be silently promoted as primary application_url
+        self.assertIsNone(tj_refined.get('application_url'))
+
+        # 2. Same-line 24:00, abbreviated range, cross-year 24:00, illegal 24:30, start-date-only, exam date guard
+        self.assertEqual(c.deadline('报名截止时间：2026年12月27日24:00')[0], '2026-12-27T23:59:59+08:00')
+        self.assertEqual(c.deadline('报名时间：2026年12月1日9:00至12月27日24:00')[0], '2026-12-27T23:59:59+08:00')
+        self.assertEqual(c.deadline('报名截止时间：2026年12月31日24:00')[0], '2026-12-31T23:59:59+08:00')
+        self.assertEqual(c.deadline('报名时间：2026年12月20日至1月15日24:00')[0], '2027-01-15T23:59:59+08:00')
+        self.assertIsNone(c.deadline('报名截止时间：2026年12月27日24:30')[0])
+        self.assertIsNone(c.deadline('报名时间：2026年12月1日开始')[0])
+        self.assertEqual(
+            c.deadline('报名截止时间：2026年12月10日17:00，笔试时间：2026年12月20日9:00')[0],
+            '2026-12-10T17:00:00+08:00',
+        )
+
+        # 3. Valid matching-cohort link promotes cleanly; bare non-ATS homepage, third-party & multi-link do not
+        valid_link_job = c.refine_facts({
+            'id': 'valid-link-1',
+            'title': '示例银行2027校园招聘',
+            'company': '示例银行',
+            'source_id': 'jobsdufe-announcements',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/detail/1',
+            'graduation_years': ['2027'],
+            'body': '请登录在线网申系统报名。',
+            'links': [{'title': '示例银行2027校招网申入口', 'url': 'https://campus.examplebank.com/2027/apply'}],
+        })
+        self.assertEqual(valid_link_job['application_url'], 'https://campus.examplebank.com/2027/apply')
+
+        third_party_job = c.refine_facts({
+            'id': 'tp-1',
+            'title': '示例银行2027校园招聘',
+            'company': '示例银行',
+            'source_id': 'offerjack',
+            'source_url': 'https://offerjack.example/1',
+            'graduation_years': ['2027'],
+            'body': '请在线报名。',
+            'links': [{'title': '2027校招网申入口', 'url': 'https://campus.examplebank.com/2027/apply'}],
+        })
+        self.assertIsNone(third_party_job.get('application_url'))
+
+        bare_home_job = c.refine_facts({
+            'id': 'home-1',
+            'title': '示例制造2027校园招聘',
+            'company': '示例制造',
+            'source_id': 'jobsdufe-announcements',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/detail/2',
+            'graduation_years': ['2027'],
+            'body': '请访问招聘官网报名。',
+            'links': [{'title': '公司招聘官网', 'url': 'https://www.examplemfg.com/'}],
+        })
+        self.assertIsNone(bare_home_job.get('application_url'))
+
 
 if __name__=='__main__': unittest.main()

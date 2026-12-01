@@ -1043,10 +1043,13 @@ button.chip:hover {
 .search-field input::placeholder {
   color: var(--ink-4);
 }
-.filters-trigger {
+.filters-trigger,
+.agenda-trigger {
   display: none;
   height: 54px;
   border-radius: var(--r-lg);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .filters-trigger-badge {
   display: inline-grid;
@@ -2126,9 +2129,6 @@ button.chip:hover {
   position: sticky;
   top: calc(var(--header-h) + 28px);
 }
-.plan-mobile {
-  display: none;
-}
 .plan-rail {
   display: grid;
   gap: 16px;
@@ -2321,47 +2321,8 @@ button.chip:hover {
   .plan-desktop {
     display: none;
   }
-  .plan-mobile {
-    display: block;
-    margin-bottom: 16px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--surface);
-  }
-  .plan-mobile > summary {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 16px;
-    font-size: 14px;
-    font-weight: 600;
-    list-style: none;
-    cursor: pointer;
-  }
-  .plan-mobile > summary::-webkit-details-marker {
-    display: none;
-  }
-  .plan-mobile > summary small {
-    margin-left: 10px;
-    color: var(--ink-4);
-    font-size: 12px;
-    font-weight: 400;
-  }
-  .plan-mobile > summary svg {
-    color: var(--ink-4);
-    transition: transform var(--dur) var(--ease);
-  }
-  .plan-mobile[open] > summary svg {
-    transform: rotate(180deg);
-  }
-  .plan-mobile .plan-rail {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 0 12px 12px;
-  }
-  .plan-mobile .plan-privacy {
-    margin-top: 4px;
+  .agenda-trigger {
+    display: inline-flex;
   }
 }
 @media (max-width: 900px) {
@@ -2437,9 +2398,10 @@ button.chip:hover {
   .search-field input {
     font-size: 14px;
   }
-  .filters-trigger {
+  .filters-trigger,
+  .agenda-trigger {
     height: 48px;
-    padding: 0 12px;
+    padding: 0 11px;
   }
   .search-row .kbd {
     display: none;
@@ -2518,9 +2480,6 @@ button.chip:hover {
   .pager-size > span:first-child,
   .pager-range {
     display: none;
-  }
-  .plan-mobile .plan-rail {
-    grid-template-columns: 1fr;
   }
   .toast {
     bottom: 16px;

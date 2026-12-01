@@ -22,10 +22,11 @@ import type { CoverageReport } from '@/lib/city-coverage';
 
 const SYNC = 'job-radar-local-workspace-change';
 
-export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverage, indexReady = true, onCollapse }: {
+export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverage, indexReady = true, isPreview = false, onCollapse }: {
   jobs: Job[]; personal: Personal; city: string; now: number; ready?: boolean;
   onDetail: (job: Job) => void; onView?: (view: Filters['view']) => void; coverage?: CoverageReport | null;
   indexReady?: boolean;
+  isPreview?: boolean;
   onCollapse?: () => void;
 }) {
   const [filters, setFilters] = useState<AgendaFilters>(() => defaultAgenda(city));
@@ -183,9 +184,10 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
           }}>清除附加筛选</button></div>}
         </div>
         {!!changes.length && <output className="plan-caption">已收藏的 {changes.length} 场活动发生改期、换地点或取消，请核对。</output>}
+        {isPreview && <output className="plan-caption">已先加载近期校园日程，完整索引同步后自动补全其余场次。</output>}
         {notice && <output className="plan-caption">{notice}</output>}
         <p className="plan-caption">{filters.city === '全部城市' ? '全部城市包含地点待确认活动；可按学校筛选。' : agendaCoverageMessage(coverage?.cities[filters.city], now)}</p>
-        {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>当前条件下暂无已收录日程。地点待确认场次可切换“全部城市”并按学校找。</span></div> :
+        {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>{isPreview ? '近期日程预览中暂未命中当前筛选，完整索引同步后将自动更新。' : '当前条件下暂无已收录日程。地点待确认场次可切换“全部城市”并按学校找。'}</span></div> :
           <ol id={agendaId} className={`agenda${allTalks ? ' is-expanded' : ''}`}>
             {displayed.map(({ job, event }) => <li key={event.id}>
               <div className="agenda-date"><span>{Number(event.date.slice(5, 7))}月</span><strong>{event.date.slice(8)}</strong></div>

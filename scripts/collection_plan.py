@@ -69,8 +69,22 @@ def defer_detail(item, now, error=None):
     item['detail_retry_after'] = (now + dt.timedelta(hours=hours)).isoformat(timespec='seconds')
 
 
+def _item_deadline_date(item):
+    raw = (
+        item.get('deadline')
+        or (item.get('structured') or {}).get('endtime')
+        or (item.get('structured') or {}).get('endTime')
+        or ''
+    )
+    text = str(raw).strip().replace('/', '-')[:10]
+    return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
+
+
 def prioritize_details(items, jobs, now=None):
     now = now or dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    today = now.date().isoformat()
+    urgent_cutoff = (now.date() + dt.timedelta(days=14)).isoformat()
+
     def key(item):
         old = jobs.get(item.get('target_id') or '', {})
         if not old:
@@ -79,19 +93,32 @@ def prioritize_details(items, jobs, now=None):
                         and not old.get('classification_note', '').startswith('仅核实'))
         digits = re.sub(r'[^0-9]', '', str(item.get('published_at') or ''))[:8]
         event_date = str((item.get('structured') or {}).get('fairDate') or '').replace('/', '-')[:10]
-        today = now.date().isoformat()
         is_event = bool(re.fullmatch(r'20\d{2}-\d{2}-\d{2}', event_date))
         past_event = is_event and event_date < today
-        date_order = int(event_date.replace('-', '')) if is_event and not past_event else -int(digits or '0')
-        return (past_event, verified, int(item.get('detail_failures') or 0), date_order)
+        deadline_date = '' if is_event else _item_deadline_date(item)
+        past_deadline = bool(deadline_date and deadline_date < today)
+        is_ended = past_event or past_deadline
+        failures = int(item.get('detail_failures') or 0)
+        urgent_deadline = bool(
+            not is_ended and not is_event and not verified and failures == 0
+            and deadline_date and today <= deadline_date <= urgent_cutoff
+        )
+        if is_event and not past_event:
+            date_order = int(event_date.replace('-', ''))
+        elif urgent_deadline:
+            date_order = int(deadline_date.replace('-', ''))
+        else:
+            date_order = -int(digits or '0')
+        return (is_ended, verified, failures, not urgent_deadline, date_order)
 
     ordered = sorted(items, key=key)
     # Reserve one in five admissions for old unverified discoveries. Otherwise
     # a busy latest-page feed can starve thousands of due details forever.
-    # No additional requests/budget; ended talks remain last.
+    # No additional requests/budget; ended talks and expired positions remain last.
     recovery, primary, ended = [], [], []
     for item in ordered:
-        if key(item)[0]:
+        rank = key(item)
+        if rank[0]:
             ended.append(item)
             continue
         try:
@@ -99,7 +126,8 @@ def prioritize_details(items, jobs, now=None):
             overdue = now - queued >= dt.timedelta(days=1)
         except (ValueError, TypeError):
             overdue = False
-        if overdue and not key(item)[1] and not (item.get('structured') or {}).get('fairDate'):
+        is_urgent = not rank[3]
+        if overdue and not rank[1] and not is_urgent and not (item.get('structured') or {}).get('fairDate'):
             recovery.append(item)
         else:
             primary.append(item)

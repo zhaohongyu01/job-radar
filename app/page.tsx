@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   SlidersHorizontal,
+  CalendarDays,
   Clock3,
   X,
   ChevronDown,
@@ -93,6 +94,7 @@ function HomeContent() {
   const [ready, setReady] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [mobileAgendaOpen, setMobileAgendaOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [splitView, setSplitView] = useState(false);
   const [splitFullOpen, setSplitFullOpen] = useState(false);
@@ -220,6 +222,7 @@ function HomeContent() {
   const {
     data,
     previewData,
+    previewTalks,
     loading,
     error,
     progress: progressiveProgress,
@@ -318,6 +321,9 @@ function HomeContent() {
       ),
     [data?.jobs],
   );
+  const agendaJobs = data ? allJobs : previewTalks;
+  const agendaIndexReady = Boolean(data) || previewTalks.length > 0;
+  const agendaIsPreview = !data && previewTalks.length > 0;
   const employerCatalogReady = !!data;
   useEffect(() => {
     registerEmployerCatalog({
@@ -822,6 +828,16 @@ function HomeContent() {
                     <span className="filters-trigger-badge">{activeFilterCount}</span>
                   )}
                 </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary agenda-trigger"
+                  onClick={() => setMobileAgendaOpen(true)}
+                  aria-label="打开校园日程"
+                  title="查看宣讲会与校园活动日程"
+                >
+                  <CalendarDays size={16} />
+                  <span>日程</span>
+                </button>
               </div>
             </div>
 
@@ -1038,14 +1054,6 @@ function HomeContent() {
               <ResultsPagination page={currentPage} pageSize={pageSize} total={groups.length} grouped={groupCompanies} position="bottom" onPageChange={changePage} onPageSizeChange={changePageSize} />
             )}
 
-            <details className="plan-mobile">
-              <summary>
-                <span>校园日程<small>宣讲会与校园活动</small></span>
-                <ChevronDown size={16} />
-              </summary>
-              <ActionRail indexReady={!!data} coverage={coverage} jobs={allJobs} personal={personal} city={filters.city} now={now} ready={ready && !!data} onDetail={(job) => void openDetail(job)} onView={openView} />
-            </details>
-
             <details className="help-fold">
               <summary>
                 <Info size={14} />
@@ -1094,13 +1102,14 @@ function HomeContent() {
               />
             ) : !agendaCollapsed ? (
               <ActionRail
-                indexReady={!!data}
+                indexReady={agendaIndexReady}
+                isPreview={agendaIsPreview}
                 coverage={coverage}
-                jobs={allJobs}
+                jobs={agendaJobs}
                 personal={personal}
                 city={filters.city}
                 now={now}
-                ready={ready && !!data}
+                ready={ready && agendaIndexReady}
                 onDetail={(job) => void openDetail(job)}
                 onView={openView}
                 onCollapse={toggleAgendaCollapsed}
@@ -1173,6 +1182,39 @@ function HomeContent() {
             <button type="button" className="btn btn-primary" onClick={() => setMobileFilterOpen(false)}>
               {data && !searchPending ? `查看 ${filtered.length} 条结果` : '查看结果'}
             </button>
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={mobileAgendaOpen} onOpenChange={setMobileAgendaOpen}>
+        <SheetContent side="right" className="mobile-agenda-sheet">
+          <SheetHeader className="detail-header">
+            <SheetTitle>校园日程</SheetTitle>
+            <SheetDescription>
+              宣讲会与校园活动 · 按举办地点筛选
+            </SheetDescription>
+          </SheetHeader>
+          <div className="mobile-agenda-scroll">
+            {mobileAgendaOpen && (
+              <ActionRail
+                indexReady={agendaIndexReady}
+                isPreview={agendaIsPreview}
+                coverage={coverage}
+                jobs={agendaJobs}
+                personal={personal}
+                city={filters.city}
+                now={now}
+                ready={ready && agendaIndexReady}
+                onDetail={(job) => {
+                  setMobileAgendaOpen(false);
+                  void openDetail(job);
+                }}
+                onView={(view) => {
+                  setMobileAgendaOpen(false);
+                  openView(view);
+                }}
+              />
+            )}
           </div>
         </SheetContent>
       </Sheet>

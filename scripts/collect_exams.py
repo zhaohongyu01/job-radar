@@ -31,6 +31,7 @@ from parse_exam_positions import (
     enrich_exam_record,
     infer_notice_role,
     is_position_table_attachment,
+    is_valid_exam_position_name,
     normalize_exam_attachment_url,
     parse_exam_attachment_bytes,
     parse_exam_excel_bytes,
@@ -1242,7 +1243,9 @@ def merge_sibling_position_table_entries(raw_by_url: Dict[str, Dict[str, Any]]) 
         raw_by_url.pop(u, None)
 
 
-ATTACHMENT_PARSER_VERSION = 2
+ATTACHMENT_PARSER_VERSION = 3
+
+_DEGRADED_FRAGMENT_NAMES = {'以上', '硕士及', '本科及', '博士及', '大专及', '及以上', '及以上学历'}
 
 
 def _has_degraded_parsed_positions(item: Dict[str, Any]) -> bool:
@@ -1252,10 +1255,16 @@ def _has_degraded_parsed_positions(item: Dict[str, Any]) -> bool:
     for r in rows:
         if not isinstance(r, dict):
             continue
-        pname = str(r.get('position_name') or '')
-        emp = str(r.get('employer') or '')
-        mraw = str(r.get('major_raw') or '')
-        if pname == '公开招聘岗位' or emp == '用人单位见简章' or (pname and mraw == pname):
+        pname = str(r.get('position_name') or '').strip()
+        emp = str(r.get('employer') or '').strip()
+        mraw = str(r.get('major_raw') or '').strip()
+        if (
+            pname == '公开招聘岗位'
+            or pname in _DEGRADED_FRAGMENT_NAMES
+            or not is_valid_exam_position_name(pname)
+            or emp == '用人单位见简章'
+            or (pname and mraw == pname)
+        ):
             return True
     return False
 

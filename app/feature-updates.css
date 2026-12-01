@@ -1003,7 +1003,8 @@
   font-size: 14px;
 }
 
-.filters-trigger {
+.filters-trigger,
+.agenda-trigger {
   height: 40px;
   border-radius: 10px;
 }

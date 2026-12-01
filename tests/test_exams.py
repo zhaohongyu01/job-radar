@@ -2411,6 +2411,107 @@ class ExamParserTests(unittest.TestCase):
         )
         self.assertEqual(html_only_brochure["positions_status"], "none")
 
+    def test_dezhou_cross_round_concurrent_pdf_parse_and_repack_preserves_a01_to_a08(self):
+        """Bad 9-row Dezhou seed heals under concurrent PDF workers and survives reload + offline repack + staging."""
+        from scripts.collect_exams import parse_position_attachments_for_items
+
+        exam_id = "8d7aae1d032277666b47"
+        att_url = "https://html.gxjy.sdei.edu.cn/manageredu/userfiles/file/2026/07/03/1783132477078.pdf"
+        fixture_bytes = (Path(__file__).parent / "fixtures" / "exams" / "dezhou_2026_positions.pdf").read_bytes()
+
+        bad_rows = [
+            {"row_id": f"bad-{i}", "exam_id": exam_id, "department": "德州智能技术职业学院", "employer": "德州智能技术职业学院",
+             "position_code": None, "position_name": name, "recruit_count": None, "major_raw": name,
+             "source": "attachment", "source_url": att_url, "source_file": "德州智能技术职业学院2026年公开招聘工作人员岗位计划表"}
+            for i, name in enumerate(["以上", "硕士及", "教师2", "以上", "硕士及", "教师3", "硕士及", "教师5", "以上"])
+        ]
+
+        def make_bad_record(eid: str, src_url: str):
+            return {
+                "id": eid,
+                "title": "德州智能技术职业学院2026年公开招聘工作人员简章",
+                "organizer": "德州智能技术职业学院",
+                "notice_role": "招考简章",
+                "stage": "ended",
+                "schedule": {"reg_start": "2026-07-06", "reg_end": "2026-07-13", "reg_mode": "window"},
+                "source_id": "sdei-exam-dispatch",
+                "source_name": "山东省大学生就业服务平台 · 招聘速递",
+                "source_url": src_url,
+                "published_at": "2026-07-04",
+                "last_verified_at": "2026-11-29T23:05:09+08:00",
+                "positions_status": "parsed",
+                "positions_pending_recheck": True,
+                "excerpt": "德州智能技术职业学院公开招聘工作人员简章",
+                "body": "德州智能技术职业学院2026年公开招聘工作人员简章。报名时间：2026年7月6日至7月13日。",
+                "attachments": [
+                    {"title": "德州智能技术职业学院2026年公开招聘工作人员岗位计划表", "url": att_url, "parse_status": "deferred"},
+                    {"title": "2. 26家招聘单位网站网址一览表.docx", "url": "https://example.gov.cn/urls.docx"},
+                    {"title": "附件3：体育美育教师岗位专业技能测试要求.pdf", "url": "https://example.gov.cn/test.pdf"},
+                ],
+                "links": [],
+                "positions": [dict(r, exam_id=eid) for r in bad_rows],
+            }
+
+        # Non-table helper attachments are never treated as position tables
+        self.assertFalse(is_position_table_attachment({"title": "2. 26家招聘单位网站网址一览表.docx", "url": "https://a.gov.cn/1.docx"}))
+        self.assertFalse(is_position_table_attachment({"title": "附件3：体育美育教师岗位专业技能测试要求.pdf", "url": "https://a.gov.cn/2.pdf"}))
+
+        # 1. Concurrent 6-thread PDF parse stress test (previously crashed PyMuPDF with "not a textpage of this page")
+        concurrent_items = [make_bad_record(exam_id if idx == 0 else f"dezhou-peer-{idx}", f"https://html.gxjy.sdei.edu.cn/html/{idx}.html") for idx in range(6)]
+        with patch("scripts.collect_exams.fetch_bytes_quick", return_value=fixture_bytes):
+            parse_position_attachments_for_items(concurrent_items, max_items=10)
+        for item in concurrent_items:
+            rows = item.get("exam_positions") or []
+            self.assertEqual([r["position_code"] for r in rows], [f"A0{i}" for i in range(1, 9)])
+            self.assertEqual([r["position_name"] for r in rows], [f"教师{i}" for i in range(1, 9)])
+            self.assertEqual([r["recruit_count"] for r in rows], [3, 5, 6, 4, 5, 5, 4, 3])
+            self.assertIsNone(item.get("positions_pending_recheck"))
+
+        # 2. Cross-round: seed bad 9-row snapshot -> repair -> offline re-export twice -> validate positions_by_exam
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_dir = root / "seed"
+            repaired_dir = root / "repaired"
+            repacked_1 = root / "repacked1"
+            repacked_2 = root / "repacked2"
+            seed_dir.mkdir(parents=True)
+            write_exam_snapshot(
+                {
+                    "schema_version": 1,
+                    "generated_at": "2026-12-01T10:54:08+08:00",
+                    "last_success_at": "2026-12-01T10:54:08+08:00",
+                    "total_exams": 1,
+                    "total_positions": 9,
+                    "total_headcount": 35,
+                    "total_exams_with_positions": 1,
+                    "cities": ["德州"],
+                    "exams": [make_bad_record(exam_id, "https://html.gxjy.sdei.edu.cn/html/2026/07/04/207145.html")],
+                    "sources": [],
+                },
+                seed_dir,
+            )
+            with patch("scripts.collect_exams.fetch_bytes_quick", return_value=fixture_bytes):
+                collect_and_export_exams(
+                    public_dir=repaired_dir,
+                    live_crawl=False,
+                    live_site="",
+                    seed_dir=seed_dir,
+                    reparse_exam_ids={exam_id},
+                )
+            collect_and_export_exams(public_dir=repacked_1, live_crawl=False, live_site="", seed_dir=repaired_dir)
+            collect_and_export_exams(public_dir=repacked_2, live_crawl=False, live_site="", seed_dir=repacked_1)
+
+            snap = json.loads((repacked_2 / "exams.json").read_text(encoding="utf-8"))
+            pos_payload = json.loads((repacked_2 / snap["positions_url"].lstrip("/")).read_text(encoding="utf-8"))
+            dz_rows = pos_payload["positions_by_exam"][exam_id]
+            self.assertEqual([r["position_code"] for r in dz_rows], [f"A0{i}" for i in range(1, 9)])
+            self.assertEqual([r["position_name"] for r in dz_rows], [f"教师{i}" for i in range(1, 9)])
+            self.assertEqual([r["recruit_count"] for r in dz_rows], [3, 5, 6, 4, 5, 5, 4, 3])
+            self.assertEqual(sum(r["recruit_count"] for r in dz_rows), 35)
+            self.assertEqual(snap["exams"][0]["stage"], "ended")
+            self.assertEqual(snap["exams"][0]["parsed_position_count"], 8)
+            self.assertNotIn("positions_pending_recheck", snap["exams"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

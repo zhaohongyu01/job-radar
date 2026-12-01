@@ -18,6 +18,8 @@ NATIONWIDE_RE = re.compile(r'全国|各地|多地|不限地点|省内各地|全�
 FIRST_SCREEN_PAGE_SIZE = 60
 FIRST_SCREEN_SEED_CITIES = ('济南', '青岛')
 FIRST_SCREEN_CITY_SEED_LIMIT = 15
+UPCOMING_TALKS_WINDOW_DAYS = 14
+UPCOMING_TALKS_LIMIT = 120
 _DATE_ONLY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _POS_READY_RE = re.compile(r'就绪|首次提取|缩减|减少')
 _ROLLING_DL_RE = re.compile(
@@ -352,6 +354,26 @@ def _slim_job_for_row(job: Dict[str, Any]) -> Dict[str, Any]:
     return slim
 
 
+def _earliest_upcoming_talk_date(job: Dict[str, Any], today_iso: str, horizon_iso: str) -> Optional[str]:
+    if str(job.get('listing_status') or '') == 'withdrawn':
+        return None
+    events = job.get('talk_events')
+    if not isinstance(events, list) or not events:
+        single = job.get('talk_event')
+        events = [single] if isinstance(single, dict) else []
+    earliest: Optional[str] = None
+    for ev in events:
+        if not isinstance(ev, dict) or ev.get('status') == 'cancelled':
+            continue
+        date_str = str(ev.get('date') or '').strip()[:10]
+        if not _DATE_ONLY_RE.match(date_str):
+            continue
+        if today_iso <= date_str <= horizon_iso:
+            if earliest is None or date_str < earliest:
+                earliest = date_str
+    return earliest
+
+
 def build_radar_sqlite(
     public_dir: Path,
     output_sqlite: Optional[Path] = None,
@@ -371,6 +393,10 @@ def build_radar_sqlite(
         include_search=need_sqlite,
     )
     snap_day = shanghai_day(snapshot.get('generated_at')) or dt.datetime.now(TZ).date().isoformat()
+    try:
+        talks_horizon_day = (dt.date.fromisoformat(snap_day) + dt.timedelta(days=UPCOMING_TALKS_WINDOW_DAYS)).isoformat()
+    except ValueError:
+        talks_horizon_day = (dt.datetime.now(TZ).date() + dt.timedelta(days=UPCOMING_TALKS_WINDOW_DAYS)).isoformat()
     snap_ms = _parse_iso_ms(snapshot.get('generated_at'))
     if snap_ms is None:
         snap_ms = int(dt.datetime.now(TZ).timestamp() * 1000)
@@ -388,6 +414,8 @@ def build_radar_sqlite(
     global_first_screen_jobs: List[Dict[str, Any]] = []
     city_seed_jobs: Dict[str, List[Dict[str, Any]]] = {c: [] for c in FIRST_SCREEN_SEED_CITIES}
     first_screen_jobs: List[Dict[str, Any]] = []
+    upcoming_talk_candidates: List[tuple[str, str, Dict[str, Any]]] = []
+    slim_jobs_by_id: Dict[str, Dict[str, Any]] = {}
     active_jobs_count = 0
     total_jobs_seen = 0
 
@@ -409,6 +437,11 @@ def build_radar_sqlite(
         listing_status = str(job.get('listing_status') or 'active')
 
         slim_job: Optional[Dict[str, Any]] = None
+        if write_first_screen:
+            upcoming_date = _earliest_upcoming_talk_date(job, snap_day, talks_horizon_day)
+            if upcoming_date:
+                slim_job = _slim_job_for_row(job)
+                upcoming_talk_candidates.append((upcoming_date, jid, slim_job))
         if not is_job_expired_or_excluded(job, snap_ms):
             active_jobs_count += 1
             for c_name in cities:
@@ -420,13 +453,16 @@ def build_radar_sqlite(
             edu_counts[education] += 1
             kind_counts[kind] += 1
             if len(global_first_screen_jobs) < FIRST_SCREEN_PAGE_SIZE:
-                slim_job = _slim_job_for_row(job)
+                if slim_job is None:
+                    slim_job = _slim_job_for_row(job)
                 global_first_screen_jobs.append(slim_job)
             for seed_city in FIRST_SCREEN_SEED_CITIES:
                 if seed_city in cities and len(city_seed_jobs[seed_city]) < FIRST_SCREEN_CITY_SEED_LIMIT:
                     if slim_job is None:
                         slim_job = _slim_job_for_row(job)
                     city_seed_jobs[seed_city].append(slim_job)
+        if write_first_screen and not job.get('talk_attached_to'):
+            slim_jobs_by_id[jid] = slim_job if slim_job is not None else job
 
         if not need_sqlite:
             continue
@@ -527,6 +563,21 @@ def build_radar_sqlite(
 
     first_screen_bytes = 0
     if write_first_screen:
+        upcoming_talk_candidates.sort(key=lambda item: (item[0], item[1]))
+        upcoming_talks_jobs: List[Dict[str, Any]] = []
+        upcoming_seen: set[str] = set()
+        for _, cid, candidate in upcoming_talk_candidates[:UPCOMING_TALKS_LIMIT]:
+            if cid not in upcoming_seen:
+                upcoming_seen.add(cid)
+                upcoming_talks_jobs.append(candidate)
+            parent_id = str(candidate.get('talk_attached_to') or '').strip()
+            if parent_id and parent_id not in upcoming_seen and parent_id in slim_jobs_by_id:
+                parent_row = slim_jobs_by_id[parent_id]
+                upcoming_seen.add(parent_id)
+                upcoming_talks_jobs.append(
+                    _slim_job_for_row(parent_row) if parent_row is not None else parent_row
+                )
+
         first_screen_payload = {
             'ok': True,
             'engine': 'static-edge',
@@ -535,6 +586,7 @@ def build_radar_sqlite(
             'page': 1,
             'pageSize': FIRST_SCREEN_PAGE_SIZE,
             'jobs': first_screen_jobs,
+            'upcoming_talks': upcoming_talks_jobs,
             'facets': facets_payload,
         }
         raw_first = json.dumps(first_screen_payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')

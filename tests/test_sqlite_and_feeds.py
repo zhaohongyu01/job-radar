@@ -500,6 +500,113 @@ class SqliteAndFeedsTests(unittest.TestCase):
             self.assertEqual(sum(1 for j in fs['jobs'] if '青岛' in j.get('cities', [])), 15)
             self.assertNotIn('overseas-peru', ids)
 
+    def test_first_screen_embeds_upcoming_talks_window_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pub = Path(tmp) / 'public'
+            (pub / 'job-assets').mkdir(parents=True, exist_ok=True)
+            rows = [
+                {
+                    'id': 'parent-job',
+                    'title': '山东大学专场招聘公告',
+                    'company': '海尔集团',
+                    'cities': ['济南'],
+                    'kind': '综合招聘公告',
+                    'types': ['校招'],
+                    'published_at': '2026-11-11',
+                    'listing_status': 'active',
+                },
+                {
+                    'id': 'talk-soon',
+                    'title': '海尔集团山东大学宣讲会',
+                    'company': '海尔集团',
+                    'cities': ['济南'],
+                    'kind': '宣讲会',
+                    'types': ['校招'],
+                    'published_at': '2026-11-11',
+                    'listing_status': 'active',
+                    'talk_attached_to': 'parent-job',
+                    'talk_event': {
+                        'id': 'ev-soon',
+                        'date': '2026-11-15',
+                        'start_time': '14:00',
+                        'school': '山东大学',
+                        'city': '济南',
+                        'venue': '中心校区就业中心',
+                        'url': 'https://example.test/ev-soon',
+                        'status': 'scheduled',
+                    },
+                },
+                {
+                    'id': 'talk-cancelled',
+                    'title': '取消宣讲会',
+                    'company': '示例企业A',
+                    'cities': ['济南'],
+                    'kind': '宣讲会',
+                    'published_at': '2026-11-11',
+                    'listing_status': 'active',
+                    'talk_event': {
+                        'id': 'ev-cancel',
+                        'date': '2026-11-14',
+                        'school': '山东大学',
+                        'city': '济南',
+                        'status': 'cancelled',
+                    },
+                },
+                {
+                    'id': 'talk-past',
+                    'title': '已结束宣讲会',
+                    'company': '示例企业B',
+                    'cities': ['济南'],
+                    'kind': '宣讲会',
+                    'published_at': '2026-11-01',
+                    'listing_status': 'active',
+                    'talk_event': {
+                        'id': 'ev-past',
+                        'date': '2026-11-05',
+                        'school': '山东大学',
+                        'city': '济南',
+                        'status': 'scheduled',
+                    },
+                },
+                {
+                    'id': 'talk-far',
+                    'title': '远期宣讲会',
+                    'company': '示例企业C',
+                    'cities': ['济南'],
+                    'kind': '宣讲会',
+                    'published_at': '2026-11-11',
+                    'listing_status': 'active',
+                    'talk_event': {
+                        'id': 'ev-far',
+                        'date': '2026-12-20',
+                        'school': '山东大学',
+                        'city': '济南',
+                        'status': 'scheduled',
+                    },
+                },
+            ]
+            (pub / 'job-assets' / 'browse-000.json').write_text(
+                json.dumps({'jobs': rows}, ensure_ascii=False), encoding='utf-8'
+            )
+            (pub / 'jobs.json').write_text(
+                json.dumps(
+                    {
+                        'generated_at': '2026-11-11T12:00:00+08:00',
+                        'browse_index': {'shards': ['/job-assets/browse-000.json'], 'search_shards': []},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding='utf-8',
+            )
+            build_radar_sqlite(pub, output_sqlite=None, first_screen_only=True)
+            fs = json.loads((pub / 'first-screen.json').read_text(encoding='utf-8'))
+            talk_ids = [j['id'] for j in fs.get('upcoming_talks', [])]
+            self.assertIn('talk-soon', talk_ids)
+            self.assertIn('parent-job', talk_ids)
+            self.assertNotIn('talk-cancelled', talk_ids)
+            self.assertNotIn('talk-past', talk_ids)
+            self.assertNotIn('talk-far', talk_ids)
+
 
 if __name__ == '__main__':
     unittest.main()

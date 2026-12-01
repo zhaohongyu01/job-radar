@@ -80,6 +80,28 @@ def stage(public, dist):
                 or hashlib.sha256(source.read_bytes()).hexdigest()[:20] != match[1]
             ):
                 raise ValueError('Exam asset is missing or corrupt: ' + path)
+        if exam_snapshot.get('positions_url'):
+            pos_src = public / str(exam_snapshot['positions_url']).lstrip('/')
+            pos_payload = json.loads(pos_src.read_text(encoding='utf-8'))
+            pos_by_exam = pos_payload.get('positions_by_exam') if isinstance(pos_payload, dict) else None
+            if not isinstance(pos_payload, dict) or pos_payload.get('schema_version') != 1 or not isinstance(pos_by_exam, dict):
+                raise ValueError('Invalid exam positions asset payload')
+            exam_list = exam_snapshot.get('exams') if isinstance(exam_snapshot.get('exams'), list) else []
+            exam_ids = {str(e.get('id') or '') for e in exam_list if isinstance(e, dict) and e.get('id')}
+            total_pos_actual = 0
+            for eid, rows in pos_by_exam.items():
+                if str(eid) not in exam_ids or not isinstance(rows, list):
+                    raise ValueError(f'Exam positions_by_exam mismatch for exam_id: {eid}')
+                for row in rows:
+                    if not isinstance(row, dict) or ('exam_id' in row and str(row.get('exam_id') or '') != str(eid)):
+                        raise ValueError(f'Corrupt position row in exam {eid}')
+                total_pos_actual += len(rows)
+            for e in exam_list:
+                eid = str(e.get('id') or '')
+                if 'parsed_position_count' in e and e.get('parsed_position_count') != len(pos_by_exam.get(eid) or []):
+                    raise ValueError(f'parsed_position_count mismatch during staging for exam {eid}')
+            if 'total_positions' in exam_snapshot and exam_snapshot.get('total_positions') != total_pos_actual:
+                raise ValueError('total_positions mismatch during staging')
         exam_assets = destination/'exam-assets'
         exam_assets.mkdir(parents=True, exist_ok=True)
         for pattern in ('detail-*.json', 'positions-*.json'):

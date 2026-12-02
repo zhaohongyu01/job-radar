@@ -670,12 +670,14 @@ def collect(args):
         deep_scan=is_deep_scan
     )
     schools_with_new_announcements = set()
+    explicit_runner = (os.environ.get('JOB_RADAR_RUNNER') or '').strip().lower()
+    current_runner = explicit_runner or 'cloud'
     host_blocked_until: dict[str, str] = {}
     for s_id, s_info in baseline.get('sources', {}).items():
         b_until = s_info.get('blocked_until')
         if b_until:
             s_def = next((s for s in SOURCES if s['id'] == s_id), None)
-            if s_def:
+            if s_def and collector.block_applies_to_runner(s_info, s_def, explicit_runner):
                 s_host = urllib.parse.urlsplit(s_def['url']).netloc
                 if s_host not in host_blocked_until or b_until > host_blocked_until[s_host]:
                     host_blocked_until[s_host] = b_until
@@ -739,7 +741,8 @@ def collect(args):
         if identifier in state['pending']:
             prior['pending'][identifier] = state['pending'][identifier]
         prior_source = prior.get('sources', {}).get(identifier, {})
-        candidates = [t for t in (prior_source.get('blocked_until'), host_blocked_until.get(host)) if t]
+        own_block = prior_source.get('blocked_until') if collector.block_applies_to_runner(prior_source, definition, explicit_runner) else None
+        candidates = [t for t in (own_block, host_blocked_until.get(host)) if t]
         prior_blocked = max(candidates) if candidates else None
         if prior_blocked:
             try:
@@ -749,7 +752,8 @@ def collect(args):
                         definition, status='blocked', last_attempt_at=now,
                         coverage=f'上游安全策略拦截(HTTP 403/420)；持续冷却至 {prior_blocked[:19]}，保留历史记录',
                         last_success_at=prior_source.get('last_success_at'),
-                        blocked_until=prior_blocked
+                        blocked_until=prior_blocked,
+                        blocked_runner=current_runner,
                     )
                     if 'total_items' in prior_source:
                         status['total_items'] = prior_source['total_items']
@@ -840,6 +844,7 @@ def collect(args):
             )
             if is_host_blocked:
                 status['blocked_until'] = (dt.datetime.now(TZ) + dt.timedelta(hours=4)).isoformat(timespec='seconds')
+                status['blocked_runner'] = current_runner
                 host_blocked_until[host] = status['blocked_until']
             if not head_only and not is_host_blocked and identifier in completed_heads:
                 status = dict(prior_source, backfill_status='deferred', backfill_note=reason)

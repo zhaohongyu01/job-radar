@@ -630,6 +630,45 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(st['pending_details'], 2)
             self.assertEqual(st['oldest_pending_at'], '2026-11-25T08:00:00+08:00')
 
+    def test_ci_collect_nas_ignores_stale_cloud_cooldown_on_scu_talks(self):
+        import os
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            future_blocked = (dt.datetime.now(ci.TZ) + dt.timedelta(hours=3)).isoformat(timespec='seconds')
+            now = dt.datetime.now(ci.TZ).isoformat(timespec='seconds')
+            ci.atomic_json(directory / 'state.json', {
+                'jobs': {},
+                'sources': {
+                    'scu-talks': {
+                        'id': 'scu-talks',
+                        'status': 'blocked',
+                        'blocked_until': future_blocked,
+                    },
+                },
+                'pending': {},
+                'last_run_at': now,
+            })
+            called = []
+
+            def fake_run_source(source, prior, args, budget):
+                called.append(source['id'])
+                return {
+                    'jobs': {},
+                    'sources': {source['id']: dict(source, status='ok', pages=1, parsed=0, cached=0, errors=[], list_complete=True, last_attempt_at=now, last_success_at=now)},
+                    'pending': {source['id']: []},
+                    'last_run_at': now,
+                }
+
+            args = SimpleNamespace(
+                data_dir=directory, sources='scu-talks', source_pack='',
+                freshness_first=True, shard_budget=300, source_budget=30, deep_scan=False,
+            )
+            with patch.dict(os.environ, {'JOB_RADAR_RUNNER': 'nas'}), patch.object(ci, 'run_source', side_effect=fake_run_source):
+                ci.collect(args)
+            self.assertEqual(called, ['scu-talks'])
+            saved = ci.read_json(directory / 'state.json')
+            self.assertEqual(saved['sources']['scu-talks']['status'], 'ok')
+
 
 if __name__ == '__main__':
     unittest.main()

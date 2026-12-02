@@ -3600,6 +3600,18 @@ def schedule_enabled():
     return value.strip().lower() in {'1','true','yes','on'}
 
 
+def block_applies_to_runner(s_info, s_def, explicit_runner=None):
+    """Return True when a recorded host cooldown belongs to the current runner egress."""
+    if explicit_runner is None:
+        explicit_runner = (os.environ.get('JOB_RADAR_RUNNER') or '').strip().lower()
+    if not explicit_runner:
+        return True
+    prior_runner = (s_info.get('blocked_runner') or '').strip().lower()
+    if not prior_runner:
+        prior_runner = 'nas' if (s_def and s_def.get('adapter') == 'sdei') else 'cloud'
+    return prior_runner == explicit_runner
+
+
 def _attach_queue_stats(status, prior_pending_urls, final_pending, expired_pruned_urls=()):
     final_pending = list(final_pending or [])
     final_pending_urls = {i['url'] for i in final_pending if i.get('url')}
@@ -3753,20 +3765,12 @@ def run(args):
     explicit_runner = (os.environ.get('JOB_RADAR_RUNNER') or '').strip().lower()
     current_runner = explicit_runner or 'cloud'
 
-    def _block_applies_to_runner(s_info, s_def):
-        if not explicit_runner:
-            return True
-        prior_runner = (s_info.get('blocked_runner') or '').strip().lower()
-        if not prior_runner:
-            prior_runner = 'nas' if (s_def and s_def.get('adapter') == 'sdei') else 'cloud'
-        return prior_runner == explicit_runner
-
     host_blocked_until: dict[str, str] = {}
     for s_id, s_info in previous.get('sources', {}).items():
         b_until = s_info.get('blocked_until')
         if b_until:
             s_def = next((s for s in SOURCES if s['id'] == s_id), None)
-            if s_def and _block_applies_to_runner(s_info, s_def):
+            if s_def and block_applies_to_runner(s_info, s_def, explicit_runner):
                 s_host = urllib.parse.urlsplit(s_def['url']).netloc
                 if s_host not in host_blocked_until or b_until > host_blocked_until[s_host]:
                     host_blocked_until[s_host] = b_until
@@ -3789,7 +3793,7 @@ def run(args):
             if field in prior_source:
                 status[field] = prior_source[field]
         host = urllib.parse.urlsplit(source['url']).netloc
-        own_block = prior_source.get('blocked_until') if _block_applies_to_runner(prior_source, source) else None
+        own_block = prior_source.get('blocked_until') if block_applies_to_runner(prior_source, source, explicit_runner) else None
         candidate_blocks = [t for t in (own_block, host_blocked_until.get(host)) if t]
         prior_blocked = max(candidate_blocks) if candidate_blocks else None
         if prior_blocked:

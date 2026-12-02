@@ -259,6 +259,14 @@
       "city": "烟台",
       "evidence_url": "https://grad.qau.edu.cn/content/zhaoshengxinxi/26304172082e451d9f0a154e4dd4ba931ea392978b8d",
       "verified_on": "2026-11-25"
+    },
+    {
+      "id": "scu-chengdu-campuses",
+      "school": "四川大学",
+      "venue_pattern": "望江校区|华西校区|江安校区",
+      "city": "成都",
+      "evidence_url": "https://jy.scu.edu.cn/index/index/employ.html",
+      "verified_on": "2026-12-01"
     }
   ]
 }

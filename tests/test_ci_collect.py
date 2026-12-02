@@ -598,6 +598,39 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(ujn_status['errors'], [])
 
 
+    def test_recover_source_records_queue_deltas_and_oldest_pending(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            sid = 'jobsdufe-positions'
+            source = next(s for s in ci.SOURCES if s['id'] == sid)
+            prior_pending = [
+                {'url': 'https://example.test/p/1', 'title': '岗位1', 'detail_queued_at': '2026-11-20T08:00:00+08:00'},
+                {'url': 'https://example.test/p/2', 'title': '岗位2', 'detail_queued_at': '2026-11-25T08:00:00+08:00'},
+            ]
+            checkpoint_pending = prior_pending + [
+                {'url': 'https://example.test/p/3', 'title': '岗位3', 'detail_queued_at': '2026-12-01T08:00:00+08:00'},
+            ]
+            ci.atomic_json(directory / 'checkpoint.json', {
+                'run_at': '2026-12-01T10:00:00+08:00',
+                'source': dict(source, pages=1),
+                'pending': checkpoint_pending,
+            })
+            done_job = {'id': 'j1', 'source_id': sid, 'source_url': 'https://example.test/p/1', 'title': '岗位1'}
+            (directory / 'progress.jsonl').write_text(
+                json.dumps({'url': 'https://example.test/p/1', 'job': done_job, 'verified': True}, ensure_ascii=False) + '\n',
+                encoding='utf-8',
+            )
+            prior = {'jobs': {}, 'sources': {}, 'pending': {sid: prior_pending}, 'last_run_at': '2026-12-01T09:00:00+08:00'}
+            ci.atomic_json(directory / 'state.json', prior)
+            recovered = ci.recover_source(directory, source, prior, '2026-12-01T10:00:00+08:00', -1, True)
+            st = recovered['sources'][sid]
+            self.assertEqual(st['pending_before'], 2)
+            self.assertEqual(st['pending_added'], 1)
+            self.assertEqual(st['pending_drained'], 1)
+            self.assertEqual(st['pending_details'], 2)
+            self.assertEqual(st['oldest_pending_at'], '2026-11-25T08:00:00+08:00')
+
+
 if __name__ == '__main__':
     unittest.main()
 

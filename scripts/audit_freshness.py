@@ -70,6 +70,11 @@ def audit(snapshot, now=None):
         sources.append({'id': source['id'], 'name': source.get('name', source['id']),
             'status': source.get('status', 'unknown'), 'last_list_read_at': stamp, 'age_hours': age,
             'pending_details': source.get('pending_details', 0),
+            'pending_before': source.get('pending_before'),
+            'pending_added': source.get('pending_added'),
+            'pending_completed': source.get('pending_completed'),
+            'pending_expired_pruned': source.get('pending_expired_pruned'),
+            'pending_drained': source.get('pending_drained'),
             'oldest_pending_at': source.get('oldest_pending_at'), 'pending_age_unknown': source.get('pending_age_unknown'),
             'coverage': source.get('coverage', ''),
             'error': (source.get('errors') or [{}])[0].get('reason', '')})

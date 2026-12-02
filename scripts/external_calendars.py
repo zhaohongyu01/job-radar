@@ -293,3 +293,128 @@ def tongji_calendar(payload, base):
                 'fairEndTime': end[11:16] if end and end[:10] == start[:10] else None,
                 'schoolName': '同济大学', 'fairAddress': venue}})
     return items, max(1, total)
+
+
+SCU_CALENDAR_ORIGIN = 'https://jy.scu.edu.cn'
+
+
+def check_scu_robots(fetch, source, user_agent='*'):
+    """Verify Sichuan University career portal robots.txt before reading public talk pages."""
+    if source.get('id') != 'scu-talks' or urlsplit(source['url']).hostname != 'jy.scu.edu.cn':
+        raise ValueError('Unverified SCU calendar source')
+    try:
+        text = fetch(SCU_CALENDAR_ORIGIN + '/robots.txt', timeout=6, retries=0)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    if 'user-agent' not in text.lower() or '<html' in text.lower():
+        raise ValueError('SCU calendar robots unavailable')
+    robot = urllib.robotparser.RobotFileParser()
+    robot.parse(text.splitlines())
+    for url in (
+        SCU_CALENDAR_ORIGIN + '/index/index/employ.html?type=1',
+        SCU_CALENDAR_ORIGIN + '/index/index/employ.html?type=3',
+    ):
+        if not robot.can_fetch(user_agent, url):
+            raise PermissionError('SCU calendar robots denies collection')
+    return robot
+
+
+def scu_calendar(html, source, mode='offline'):
+    """Parse Sichuan University's official upcoming campus talk HTML list.
+
+    Requires the verified #mycontent / .asan-page_con list container and table
+    header row (举办日期 + 单位名称) before accepting a zero-item response, so
+    structural portal changes fail closed instead of looking like an empty week.
+    """
+    if source.get('id') != 'scu-talks' or urlsplit(source['url']).hostname != 'jy.scu.edu.cn':
+        raise ValueError('Unverified SCU calendar source')
+    if mode not in {'offline', 'online'}:
+        raise ValueError(f'Unsupported SCU calendar mode: {mode}')
+    soup = BeautifulSoup(html, 'html.parser')
+    container = soup.select_one('#mycontent') or soup.select_one('.asan-page_con')
+    if container is None:
+        raise ValueError('SCU public calendar list container missing or changed')
+
+    list_ul = container.select_one('ul')
+    container_text = container.get_text(' ', strip=True)
+    explicit_empty = bool(re.search(r'暂无(?:相关)?(?:宣讲|信息|数据|记录)|没有找到|共\s*0\s*条', container_text))
+    if list_ul is None:
+        if explicit_empty:
+            return [], 1
+        raise ValueError('SCU public calendar list structure missing or changed')
+
+    rows = list_ul.find_all('li', recursive=False)
+    header_found = False
+    data_rows = []
+    for li in rows:
+        li_text = li.get_text(' ', strip=True)
+        if not li_text:
+            continue
+        if '举办日期' in li_text and '单位名称' in li_text:
+            header_found = True
+            continue
+        if re.search(r'暂无(?:相关)?(?:宣讲|信息|数据|记录)|没有找到|共\s*0\s*条', li_text):
+            explicit_empty = True
+            continue
+        data_rows.append(li)
+
+    if not header_found and not explicit_empty:
+        raise ValueError('SCU public calendar table header missing or changed')
+
+    items = []
+    seen_urls = set()
+    for li in data_rows:
+        link = li.select_one('a[href*="/index/index/employdetail.html"]')
+        if not link:
+            raise ValueError('SCU calendar row missing detail link; structure may have changed')
+        href = (link.get('href') or '').strip()
+        if not re.fullmatch(r'/index/index/employdetail\.html\?data=[A-Za-z0-9_=-]{8,256}', href):
+            raise ValueError('SCU calendar detail link changed')
+        full_url = urljoin(SCU_CALENDAR_ORIGIN, href)
+        if full_url in seen_urls:
+            continue
+        title = link.get_text(' ', strip=True)
+        spans = [s.get_text(' ', strip=True) for s in li.select('span.list1_time')]
+        if not title or not spans:
+            raise ValueError('SCU calendar row missing title or schedule')
+        schedule_raw = spans[0]
+        m = re.fullmatch(
+            r'(20\d{2}-\d{2}-\d{2})(?:[【\[]\s*(\d{2}:\d{2})(?::\d{2})?\s*-\s*(\d{2}:\d{2})(?::\d{2})?\s*[】\]])?',
+            schedule_raw,
+        )
+        if not m:
+            raise ValueError(f'SCU calendar schedule format changed: {schedule_raw}')
+        date_str, start_t, end_t = m.group(1), m.group(2), m.group(3)
+        dt.date.fromisoformat(date_str)
+        if start_t and end_t:
+            if dt.time.fromisoformat(end_t) < dt.time.fromisoformat(start_t):
+                raise ValueError('SCU calendar reversed times')
+        venue_raw = spans[1] if len(spans) >= 2 else ''
+        if mode == 'online':
+            venue = '线上宣讲 · ' + (venue_raw or '四川大学线上宣讲')
+        else:
+            venue = venue_raw or '四川大学（具体场地待核实）'
+        seen_urls.add(full_url)
+        items.append({
+            'url': full_url,
+            'title': title,
+            'published_at': None,
+            'kind': '宣讲会',
+            'calendar_only': True,
+            'structured': {
+                'fairDate': date_str,
+                'fairStartTime': start_t,
+                'fairEndTime': end_t,
+                'schoolName': source['school_name'],
+                'fairAddress': venue,
+            },
+        })
+
+    pages = [
+        int(m.group(1))
+        for a in soup.select('a[href*="page="]')
+        if (m := re.search(r'[?&]page=(\d+)', a.get('href') or ''))
+    ]
+    return items, max(pages) if pages else 1

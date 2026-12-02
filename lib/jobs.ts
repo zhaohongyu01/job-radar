@@ -2543,3 +2543,87 @@ export function resetFilters(
   }
   return next;
 }
+
+export function formatShanghaiDate(value: string | null | undefined, time = false): string {
+  if (!value) return '尚无成功记录';
+  const trimmed = value.trim();
+  const isEndOfDay24 = time && /T23:59:59(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/.test(trimmed);
+  const formatted = new Date(
+    trimmed.length === 10 ? trimmed + 'T00:00:00+08:00' : trimmed,
+  ).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    ...(time ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}),
+  });
+  return isEndOfDay24 ? formatted.replace(/23:59$/, '24:00') : formatted;
+}
+
+export function formatDeadlineDisplay(
+  value: string | null | undefined,
+  precision?: string | null,
+  compact = false,
+): string {
+  if (!value) return '尚无成功记录';
+  if (precision !== 'minute') {
+    return formatShanghaiDate(value, false);
+  }
+  const trimmed = value.trim();
+  const isEndOfDay24 = /T23:59:59(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/.test(trimmed);
+  const dt = new Date(trimmed.length === 10 ? trimmed + 'T00:00:00+08:00' : trimmed);
+  if (Number.isNaN(dt.getTime())) {
+    return formatShanghaiDate(value, false);
+  }
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(dt);
+  const byType = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hhmm = isEndOfDay24 ? '24:00' : `${byType.hour}:${byType.minute}`;
+  if (compact) {
+    return `${byType.month}月${byType.day}日 ${hhmm}`;
+  }
+  return `${byType.year}年${byType.month}月${byType.day}日 ${hhmm}`;
+}
+
+const RECRUIT_PORTAL_HOST_RE =
+  /(?:^|\.)(?:campus|zhaopin|career|careers|join|hr|recruit|job|jobs|hotjob|zhiye|mokahr|51job|liepin|iguopin|wecruit|xiaoyuan)\./i;
+const RECRUIT_LINK_LABEL_RE = /网申|报名入口|报名网站|招聘网站|招聘官网|投递|应聘|在线报名|网上报名|招聘系统|报名系统|校招/;
+
+export function isPastCohortRecruitmentLink(
+  rawUrl: string | null | undefined,
+  label?: string | null,
+  graduationYears?: (string | number)[] | null,
+  title?: string | null,
+): boolean {
+  if (!rawUrl) return false;
+  const cohorts = new Set<number>();
+  for (const y of graduationYears ?? []) {
+    const n = Number(y);
+    if (n >= 2020 && n <= 2035) cohorts.add(n);
+  }
+  const titleMatches = (title ?? '').matchAll(/(202\d|2030)\s*(?:届|屆|年?(?:度)?(?:春季|秋季|校园|校招))/g);
+  for (const m of titleMatches) cohorts.add(Number(m[1]));
+  if (cohorts.size === 0) return false;
+  const minCohort = Math.min(...cohorts);
+  let host = '';
+  let pathAndQuery = '';
+  try {
+    const parsed = new URL(rawUrl);
+    host = parsed.hostname.toLowerCase();
+    pathAndQuery = `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return false;
+  }
+  if (!RECRUIT_PORTAL_HOST_RE.test(host) && !RECRUIT_LINK_LABEL_RE.test(label ?? '')) {
+    return false;
+  }
+  const urlYears = [...pathAndQuery.matchAll(/(?<!\d)(202\d|2030)(?!\d)/g)].map((m) => Number(m[1]));
+  return urlYears.length > 0 && Math.max(...urlYears) < minCohort;
+}

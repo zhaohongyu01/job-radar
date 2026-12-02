@@ -10,6 +10,9 @@ import {
   deadlineChangeKind,
   defaultFilters,
   effectiveNewestDate,
+  formatDeadlineDisplay,
+  formatShanghaiDate,
+  isPastCohortRecruitmentLink,
   isSubstantiveReopenChange,
   isTodayOpportunity,
   mergeDuplicateOpportunities,
@@ -296,4 +299,46 @@ void test('BYSJY rolling +365d deadline, position shrinkage, and stub backfill d
   const merged = mergeDuplicateOpportunities([parentNoPub, lateRepost]);
   assert.equal(merged.length, 1);
   assert.equal(merged[0].published_at, '2026-09-05');
+});
+
+void test('formatShanghaiDate renders 23:59:59 end-of-day deadlines as 24:00 without date drift', () => {
+  assert.equal(formatShanghaiDate('2026-12-27T23:59:59+08:00', false), '2026/12/27');
+  assert.equal(formatShanghaiDate('2026-12-27T23:59:59+08:00', true), '2026/12/27 24:00');
+  assert.equal(formatShanghaiDate('2026-12-27T23:59:00+08:00', true), '2026/12/27 23:59');
+  assert.equal(formatShanghaiDate('2026-12-27T17:30:00+08:00', true), '2026/12/27 17:30');
+  assert.equal(formatDeadlineDisplay('2026-12-27T23:59:59+08:00', 'minute', true), '12月27日 24:00');
+  assert.equal(formatDeadlineDisplay('2026-12-27T23:59:59+08:00', 'minute', false), '2026年12月27日 24:00');
+  assert.equal(formatDeadlineDisplay('2026-12-27T17:30:00+08:00', 'minute', true), '12月27日 17:30');
+  assert.equal(formatDeadlineDisplay('2026-12-27', 'day', true), '2026/12/27');
+  assert.equal(formatDeadlineDisplay('2026-12-27', 'day', false), '2026/12/27');
+});
+
+void test('isPastCohortRecruitmentLink filters misleading previous-year portal links while preserving current cohort portals', () => {
+  assert.equal(
+    isPastCohortRecruitmentLink(
+      'https://campus.51job.com/tjyh_2026',
+      '“天津银行2027校园招聘网站”',
+      ['2027'],
+      '天津银行2027校园招聘',
+    ),
+    true,
+  );
+  assert.equal(
+    isPastCohortRecruitmentLink(
+      'https://bankoftianjin.zhaopin.com/',
+      '“天津银行2027校园招聘网站”',
+      ['2027'],
+      '天津银行2027校园招聘',
+    ),
+    false,
+  );
+  assert.equal(
+    isPastCohortRecruitmentLink(
+      'https://campus.example.com/2027/apply',
+      '2027校招网申入口',
+      ['2027'],
+      '示例集团2027校园招聘',
+    ),
+    false,
+  );
 });

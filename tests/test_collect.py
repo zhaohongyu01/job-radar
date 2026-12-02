@@ -2294,8 +2294,9 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(tj_refined['deadline'], '2026-12-27T23:59:59+08:00')
         self.assertIn('2026年12月27日24:00', tj_refined['deadline_evidence'])
         self.assertEqual(tj_refined['deadline_precision'], 'minute')
-        # Past-cohort URL (tjyh_2026 for 2027 campaign) must NOT be silently promoted as primary application_url
+        # Past-cohort URL (tjyh_2026 for 2027 campaign) must NOT be promoted AND must be stripped from links
         self.assertIsNone(tj_refined.get('application_url'))
+        self.assertEqual(tj_refined.get('links'), [])
 
         # 2. Same-line 24:00, abbreviated range, cross-year 24:00, illegal 24:30, start-date-only, exam date guard
         self.assertEqual(c.deadline('报名截止时间：2026年12月27日24:00')[0], '2026-12-27T23:59:59+08:00')
@@ -2345,6 +2346,69 @@ class CollectionTests(unittest.TestCase):
             'links': [{'title': '公司招聘官网', 'url': 'https://www.examplemfg.com/'}],
         })
         self.assertIsNone(bare_home_job.get('application_url'))
+
+    def test_bankoftianjin_official_source_backfills_application_url_and_strips_past_cohort_link(self):
+        source = next(s for s in c.SOURCES if s['id'] == 'bankoftianjin-recruitment')
+        self.assertIn('bankoftianjin-recruitment', c.SOURCE_PACKS['finance'])
+        list_html = """
+        <html><body><ul>
+          <li><a href="/tianjincareer/zpgg/2026112311415120006/index.html">天津银行2027校园招聘公告</a><span>2026-11-23</span></li>
+          <li><a href="/tianjincareer/zpgg/2026112011000000001/index.html">天津银行2027校园招聘拟录用名单公示</a><span>2026-11-20</span></li>
+        </ul></body></html>
+        """
+        items, pages = c.official_bank_list(list_html, source['url'], source)
+        self.assertEqual(pages, 1)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['url'], 'https://www.bankoftianjin.com/tianjincareer/zpgg/2026112311415120006/index.html')
+        self.assertEqual(items[0]['published_at'], '2026-11-23')
+        with self.assertRaises(ValueError):
+            c.official_bank_list('<html><body><ul></ul></body></html>', source['url'], source)
+
+        detail_html = """
+        <html><body>
+          <div class="datail_con">
+            <p>天津银行2027校园招聘公告</p>
+            <p>一、招聘机构及工作地点：济南、天津、北京、成都。</p>
+            <p>五、报名截止时间</p>
+            <p>2026年12月27日24:00</p>
+            <p>六、报名要求</p>
+            <p>请登录<a href="https://bankoftianjin.zhaopin.com/">“天津银行2027校园招聘网站”</a>进行网申。</p>
+          </div>
+        </body></html>
+        """
+        official_job = c.parse_detail(detail_html, items[0], source)
+        official_job['first_seen_at'] = '2026-12-02T10:00:00+08:00'
+        self.assertEqual(official_job['application_url'], 'https://bankoftianjin.zhaopin.com/')
+        self.assertEqual(official_job['deadline'], '2026-12-27T23:59:59+08:00')
+        self.assertEqual(official_job['deadline_precision'], 'minute')
+
+        ldu_cached = c.public_record({
+            'id': 'bf4f6321ca6da3fda169',
+            'title': '天津银行2027校园招聘',
+            'company': '天津银行股份有限公司',
+            'source_id': 'ldu-announcements',
+            'source_name': '鲁东大学 · 招聘公告',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/ldu/jiuye/zhaopingg/detail/27852',
+            'kind': '招聘公告',
+            'types': ['校招'],
+            'graduation_years': ['2027'],
+            'cities': ['济南'],
+            'location_evidence': ['工作地点：济南'],
+            'published_at': '2026-11-24',
+            'first_seen_at': '2026-11-24T10:00:00+08:00',
+            'last_verified_at': '2026-12-01T10:00:00+08:00',
+            'body': '天津银行2027校园招聘公告\n五、报名截止时间\n2026年12月27日24:00\n六、报名要求\n请登录“天津银行2027校园招聘网站”报名。',
+            'links': [{'title': '“天津银行2027校园招聘网站”', 'url': 'https://campus.51job.com/tjyh_2026'}],
+        })
+        merged = c.deduplicate([ldu_cached, c.public_record(official_job)])
+        self.assertEqual(len(merged), 1)
+        row = merged[0]
+        self.assertEqual(row['id'], 'bf4f6321ca6da3fda169')
+        self.assertEqual(row['application_url'], 'https://bankoftianjin.zhaopin.com/')
+        self.assertEqual(row['deadline'], '2026-12-27T23:59:59+08:00')
+        self.assertEqual(row['deadline_precision'], 'minute')
+        self.assertFalse(any('tjyh_2026' in (lk.get('url') or '') for lk in row.get('links') or []))
+        self.assertTrue(any('bankoftianjin.zhaopin.com' in (lk.get('url') or '') for lk in row.get('links') or []))
 
 
 if __name__=='__main__': unittest.main()

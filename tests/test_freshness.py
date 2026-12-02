@@ -2,6 +2,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -555,6 +556,111 @@ class FreshnessTests(unittest.TestCase):
             self.assertEqual(len(detail_calls), 6)
             self.assertTrue(all('old-exp-' not in u for u in detail_calls))
             self.assertEqual(state['sources'][sid]['pending_details'], 0)
+            self.assertEqual(state['sources'][sid]['pending_before'], 45)
+            self.assertEqual(state['sources'][sid]['pending_added'], 0)
+            self.assertEqual(state['sources'][sid]['pending_completed'], 5)
+            self.assertEqual(state['sources'][sid]['pending_expired_pruned'], 40)
+            self.assertEqual(state['sources'][sid]['pending_drained'], 45)
+            self.assertIsNone(state['sources'][sid]['oldest_pending_at'])
+
+    def test_blocked_and_deferred_sources_preserve_actual_pending_queue_counts(self):
+        import ci_collect
+        with TemporaryDirectory() as tmp:
+            now_dt = dt.datetime.now(c.TZ)
+            now = now_dt.isoformat(timespec='seconds')
+            future_blocked = (now_dt + dt.timedelta(hours=3)).isoformat(timespec='seconds')
+            sid_blocked = 'nankai'
+            sid_deferred = 'qust-announcements'
+            oldest_blocked = '2026-11-18T08:00:00+08:00'
+            oldest_deferred = '2026-11-20T09:00:00+08:00'
+            pending_map = {
+                sid_blocked: [
+                    {'url': 'https://career.nankai.edu.cn/correcruit/content/id/1.html', 'detail_queued_at': oldest_blocked},
+                    {'url': 'https://career.nankai.edu.cn/correcruit/content/id/2.html', 'detail_queued_at': '2026-11-25T10:00:00+08:00'},
+                ],
+                sid_deferred: [
+                    {'url': 'https://school.gxjy.sdei.edu.cn/qust/detail/1', 'detail_queued_at': oldest_deferred},
+                ],
+            }
+            c.atomic_json(
+                Path(tmp) / 'state.json',
+                {
+                    'jobs': {},
+                    'sources': {
+                        sid_blocked: {'id': sid_blocked, 'status': 'blocked', 'blocked_until': future_blocked},
+                        sid_deferred: {'id': sid_deferred, 'status': 'ok', 'last_success_at': now},
+                    },
+                    'pending': pending_map,
+                    'last_run_at': now,
+                },
+            )
+            # Pick a rotation group that excludes qust (qust is in group 2 -> choose group 1)
+            args = SimpleNamespace(
+                data_dir=tmp,
+                public_dir=tmp,
+                sources=f'{sid_blocked},{sid_deferred}',
+                pages=1,
+                days=30,
+                refresh_hours=72,
+                nankai_area=0,
+                target_city='',
+                offerjack_pages=1,
+                probe_budget=0,
+                state_only=False,
+                head_only=False,
+                deep_scan=False,
+                sdei_group=1,
+            )
+            with patch.object(c, 'fetch', side_effect=AssertionError('unexpected network')), \
+                 patch.object(c, 'sdei_list', side_effect=AssertionError('unexpected list')):
+                self.assertEqual(c.run(args), 0)
+
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(state['sources'][sid_blocked]['status'], 'blocked')
+            self.assertEqual(state['sources'][sid_blocked]['pending_details'], 2)
+            self.assertEqual(state['sources'][sid_blocked]['oldest_pending_at'], oldest_blocked)
+            self.assertEqual(state['sources'][sid_deferred]['status'], 'deferred')
+            self.assertEqual(state['sources'][sid_deferred]['pending_details'], 1)
+            self.assertEqual(state['sources'][sid_deferred]['oldest_pending_at'], oldest_deferred)
+
+            snapshot = json.loads((Path(tmp) / 'jobs.json').read_text(encoding='utf-8'))
+            report = audit(snapshot, now_dt)
+            self.assertEqual(report['pending_details'], 3)
+            by_id = {s['id']: s for s in report['sources']}
+            self.assertEqual(by_id[sid_blocked]['pending_details'], 2)
+            self.assertEqual(by_id[sid_blocked]['oldest_pending_at'], oldest_blocked)
+            self.assertEqual(by_id[sid_deferred]['pending_details'], 1)
+
+            # Verify zero-out round is still reported in ci_collect.write_report
+            report_path = Path(tmp) / 'summary.md'
+            with patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(report_path)}):
+                ci_collect.write_report(
+                    Path(tmp),
+                    0,
+                    {
+                        'sources': {
+                            sid_blocked: {
+                                'id': sid_blocked,
+                                'name': '山财大具体岗位',
+                                'status': 'ok',
+                                'pending_before': 45,
+                                'pending_added': 0,
+                                'pending_completed': 5,
+                                'pending_expired_pruned': 40,
+                                'pending_details': 0,
+                                'oldest_pending_at': None,
+                                'coverage': 'ok',
+                            }
+                        },
+                        'jobs': {},
+                        'last_run_at': now,
+                    },
+                )
+            summary_md = report_path.read_text(encoding='utf-8')
+            self.assertIn('山财大具体岗位', summary_md)
+            self.assertIn('成功补齐 -5', summary_md)
+            self.assertIn('过期移除 -40', summary_md)
+            self.assertIn('剩余 0', summary_md)
 
 
 if __name__ == '__main__':

@@ -22,11 +22,13 @@ import type { CoverageReport } from '@/lib/city-coverage';
 
 const SYNC = 'job-radar-local-workspace-change';
 
-export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverage, indexReady = true, isPreview = false, onCollapse }: {
+export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverage, indexReady = true, isPreview = false, isPartial = false, onRetry, onCollapse }: {
   jobs: Job[]; personal: Personal; city: string; now: number; ready?: boolean;
   onDetail: (job: Job) => void; onView?: (view: Filters['view']) => void; coverage?: CoverageReport | null;
   indexReady?: boolean;
   isPreview?: boolean;
+  isPartial?: boolean;
+  onRetry?: () => void;
   onCollapse?: () => void;
 }) {
   const [filters, setFilters] = useState<AgendaFilters>(() => defaultAgenda(city));
@@ -185,6 +187,17 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
         </div>
         {!!changes.length && <output className="plan-caption">已收藏的 {changes.length} 场活动发生改期、换地点或取消，请核对。</output>}
         {isPreview && <output className="plan-caption">已先加载近期校园日程，完整索引同步后自动补全其余场次。</output>}
+        {isPartial && (
+          <output className="plan-caption">
+            部分索引分片加载失败，当前日程可能不完整，日历导出已暂禁。
+            {onRetry && (
+              <>
+                {' '}
+                <button type="button" className="text-btn" onClick={onRetry}>重试同步</button>
+              </>
+            )}
+          </output>
+        )}
         {notice && <output className="plan-caption">{notice}</output>}
         <p className="plan-caption">{filters.city === '全部城市' ? '全部城市包含地点待确认活动；可按学校筛选。' : agendaCoverageMessage(coverage?.cities[filters.city], now)}</p>
         {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>{isPreview ? '近期日程预览中暂未命中当前筛选，完整索引同步后将自动更新。' : '当前条件下暂无已收录日程。地点待确认场次可切换“全部城市”并按学校找。'}</span></div> :
@@ -205,7 +218,22 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
             </li>)}
           </ol>}
         {talks.length > 4 && <button className="plan-link" aria-expanded={allTalks} aria-controls={agendaId} onClick={() => setAllTalks(!allTalks)}>{allTalks ? '收起（前 4 场）' : `查看全部 ${talks.length} 场`}</button>}
-        <button className="plan-link" disabled={!talks.length} onClick={exportSelected}><Download size={14} />导出当前日程到日历</button>
+        <button
+          type="button"
+          className="plan-link"
+          disabled={!talks.length || isPreview || isPartial}
+          title={
+            isPartial
+              ? '部分索引加载失败，请重试同步完整日程后再导出'
+              : isPreview
+                ? '完整索引同步完成后即可导出全部日程'
+                : undefined
+          }
+          onClick={exportSelected}
+        >
+          <Download size={14} />
+          {isPartial ? '索引未完整，重试后可导出' : isPreview ? '完整日程同步后可导出' : '导出当前日程到日历'}
+        </button>
         <p className="plan-caption">文件导入后不会自动同步改期。宣讲城市不等于工作城市，出发前核对原公告。</p>
       </section>
       <p className="plan-privacy">收藏和投递跟进保存在当前浏览器；换设备前请导出备份。</p>

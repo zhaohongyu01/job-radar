@@ -299,6 +299,21 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
             lines.extend(['', f"{source['name']}：最近最新页巡检 {source.get('head_scan_at', '时间未记录')}，"
                           f"{source['head_scan_pages']} 页、该巡检解析 {source.get('head_scan_parsed', 0)} 条；"
                           f"历史回补状态 {source.get('backfill_status', '尚未执行')}。"])
+        if (source.get('pending_details', 0) > 0 or source.get('pending_before', 0) > 0) and (
+            source.get('pending_added') is not None
+            or source.get('pending_drained') is not None
+            or source.get('pending_completed') is not None
+            or source.get('oldest_pending_at')
+        ):
+            completed = source.get('pending_completed')
+            expired_pruned = source.get('pending_expired_pruned', 0)
+            if completed is None:
+                completed = max(0, int(source.get('pending_drained') or 0) - int(expired_pruned or 0))
+            lines.append(
+                f"- {source['name']} 队列变化：入队前 {source.get('pending_before', 0)}，"
+                f"本轮新增 +{source.get('pending_added', 0)} / 成功补齐 -{completed} / 过期移除 -{expired_pruned}，"
+                f"剩余 {source.get('pending_details', 0)}，最老待采 {source.get('oldest_pending_at') or '无'}。"
+            )
         if source.get('errors'):
             lines.extend(['', f"### {source['name']}", source.get('coverage', '')])
             for issue in source['errors'][:3]:
@@ -560,9 +575,23 @@ def recover_source(directory, definition, prior, started, code, timed_out):
     status = dict(checkpoint.get('source') or definition)
     reason = '来源达到总时间预算；已恢复采集进度，剩余详情下次继续' if timed_out else f'来源进程异常退出（{code}）；已恢复采集进度'
     calendar_saved = any(job.get('event_verification') == 'official_list' for job in incoming.values())
+    prior_pending_urls = {
+        i['url'] for i in prior.get('pending', {}).get(definition['id'], []) if i.get('url')
+    }
+    final_pending_urls = {i['url'] for i in pending if i.get('url')}
+    drained_total = len(prior_pending_urls - final_pending_urls)
+    pending_ages = [i.get('detail_queued_at') for i in pending if i.get('detail_queued_at')]
     status.update(last_attempt_at=started, status='partial' if verified or terminal or calendar_saved else 'failed',
                   last_success_at=prior.get('sources', {}).get(definition['id'], {}).get('last_success_at'),
-                  parsed=len(verified), pending_details=len(pending), coverage=reason)
+                  parsed=len(verified), pending_details=len(pending),
+                  pending_before=len(prior_pending_urls),
+                  pending_added=len(final_pending_urls - prior_pending_urls),
+                  pending_completed=drained_total,
+                  pending_expired_pruned=0,
+                  pending_drained=drained_total,
+                  oldest_pending_at=min(pending_ages, default=None),
+                  pending_age_unknown=len(pending) - len(pending_ages),
+                  coverage=reason)
     status['detail_expired'] = max(status.get('detail_expired', 0), len(terminal))
     status.setdefault('errors', []).append({'url':definition['url'], 'reason':reason})
     return {'jobs':jobs, 'sources':{definition['id']:status}, 'pending':{definition['id']:pending}, 'last_run_at':now}
@@ -653,10 +682,23 @@ def collect(args):
 
     def make_idle_source_status(definition, status, last_attempt_at, coverage,
                                 last_success_at=None, errors=None, **extra):
+        queued = state.get('pending', {}).get(definition['id'])
+        if queued is None:
+            queued = baseline.get('pending', {}).get(definition['id'], [])
+        queued_list = list(queued or [])
+        queued_ages = [i.get('detail_queued_at') for i in queued_list if i.get('detail_queued_at')]
         base = dict(definition, status=status, last_attempt_at=last_attempt_at,
                     last_success_at=last_success_at,
                     pages=0, discovered=0, parsed=0, cached=0, probed=0,
                     detail_attempted=0, detail_failed=0, detail_skipped=0,
+                    pending_details=len(queued_list),
+                    pending_before=len(queued_list),
+                    pending_added=0,
+                    pending_completed=0,
+                    pending_expired_pruned=0,
+                    pending_drained=0,
+                    oldest_pending_at=min(queued_ages, default=None),
+                    pending_age_unknown=len(queued_list) - len(queued_ages),
                     errors=errors if errors is not None else [], coverage=coverage)
         base.update(extra)
         for field in collector.PAGINATION_FIELDS:

@@ -103,6 +103,8 @@ def pace(url):
         interval = random.uniform(3.0, 4.5)
     elif host == 'career.nankai.edu.cn':
         interval = random.uniform(1.0, 1.5)
+    elif host == 'jy.scu.edu.cn':
+        interval = random.uniform(1.5, 2.5)
     elif host.endswith('.gov.cn'):
         interval = random.uniform(1.8, 2.8)
     else:

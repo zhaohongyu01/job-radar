@@ -40,6 +40,8 @@ import {
   cardJobTitle,
   sanitizeDisplayExcerpt,
   chinaDayStart,
+  formatDeadlineDisplay,
+  formatShanghaiDate,
 } from '@/lib/jobs';
 import type { Job, Personal, PersonalRecord, Filters } from '@/lib/jobs';
 import { HighlightText } from '@/components/highlight-text';
@@ -61,16 +63,7 @@ export function cleanExcerpt(excerpt: string | null | undefined): string {
 }
 
 export function formatDate(value: string | null | undefined, time = false) {
-  if (!value) return '尚无成功记录';
-  return new Date(
-    value.length === 10 ? value + 'T00:00:00+08:00' : value,
-  ).toLocaleString('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    ...(time ? { hour: '2-digit', minute: '2-digit' } : {}),
-  });
+  return formatShanghaiDate(value, time);
 }
 
 export function OutLink({
@@ -459,7 +452,7 @@ function JobCardInner({
             {job.deadline ? (
               <span>
                 <strong>{expired ? '已截止' : countdown?.text || '公告截止'}</strong>
-                <span className="opp-deadline-date"> · {formatDate(job.deadline, false)}</span>
+                <span className="opp-deadline-date"> · {formatDeadlineDisplay(job.deadline, job.deadline_precision, true)}</span>
               </span>
             ) : (
               <span>截止日期待核实</span>

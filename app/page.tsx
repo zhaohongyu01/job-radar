@@ -324,6 +324,7 @@ function HomeContent() {
   const agendaJobs = data ? allJobs : previewTalks;
   const agendaIndexReady = Boolean(data) || previewTalks.length > 0;
   const agendaIsPreview = !data && previewTalks.length > 0;
+  const agendaIsPartial = Boolean(data?.partial);
   const employerCatalogReady = !!data;
   useEffect(() => {
     registerEmployerCatalog({
@@ -1104,6 +1105,8 @@ function HomeContent() {
               <ActionRail
                 indexReady={agendaIndexReady}
                 isPreview={agendaIsPreview}
+                isPartial={agendaIsPartial}
+                onRetry={() => void refresh()}
                 coverage={coverage}
                 jobs={agendaJobs}
                 personal={personal}
@@ -1199,6 +1202,8 @@ function HomeContent() {
               <ActionRail
                 indexReady={agendaIndexReady}
                 isPreview={agendaIsPreview}
+                isPartial={agendaIsPartial}
+                onRetry={() => void refresh()}
                 coverage={coverage}
                 jobs={agendaJobs}
                 personal={personal}

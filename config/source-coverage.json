@@ -721,6 +721,15 @@
       "connected": true
     },
     {
+      "source_id": "bankoftianjin-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true,
+      "verified_on": "2026-12-02"
+    },
+    {
       "source_id": "taiping-campus",
       "channel": "announcements",
       "school": null,
@@ -842,6 +851,17 @@
       "scope": "school_feed",
       "connected": true,
       "verified_on": "2026-11-02"
+    },
+    {
+      "source_id": "scu-talks",
+      "channel": "calendar",
+      "school": "四川大学",
+      "cities": [
+        "成都"
+      ],
+      "scope": "school_feed",
+      "connected": true,
+      "verified_on": "2026-12-01"
     },
     {
       "source_id": "upc-talks-public",

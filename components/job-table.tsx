@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import {
   publicationText,
   externalUrl,
+  formatDeadlineDisplay,
   getDeadlineCountdown,
   isExpired,
   isUnread,
@@ -20,7 +21,6 @@ import type { JobGroup } from '@/lib/grouping';
 import { extractSalary } from '@/lib/salary-display';
 import { talkDateLabel, talkEventsForCity } from '@/lib/talk-events';
 import { EmployerEntry } from '@/components/employer-workspace';
-import { formatDate } from '@/components/job-card';
 
 const TABLE_CHILD_BATCH = 20;
 
@@ -154,7 +154,7 @@ export function JobTable({
                     ? `⏳ ${countdown.text}`
                     : '公告截止'}
               </span>
-              <p>{formatDate(job.deadline, false)}</p>
+              <p>{formatDeadlineDisplay(job.deadline, job.deadline_precision, false)}</p>
             </>
           ) : (
             '未明确，需核对'

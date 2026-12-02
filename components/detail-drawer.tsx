@@ -35,7 +35,9 @@ import {
   publicationText,
   generateJobTimeline,
   getLifecycleStage,
+  formatDeadlineDisplay,
   getDeadlineCountdown,
+  isPastCohortRecruitmentLink,
   isExpired,
   isUnread,
   personalFor,
@@ -342,7 +344,7 @@ export function DetailDrawer({
       const expired = isExpired(selected, now);
       const cd = getDeadlineCountdown(selected.deadline, now);
       return {
-        text: formatDate(selected.deadline, false),
+        text: formatDeadlineDisplay(selected.deadline, selected.deadline_precision, false),
         badge: expired ? '已截止' : cd?.text || null,
         muted: false,
       };
@@ -373,6 +375,20 @@ export function DetailDrawer({
         (m) => !(m.label === '薪资参考' && displaySalary && m.value === displaySalary),
       ),
     [structuredBody, displaySalary],
+  );
+
+  const visibleLinks = useMemo(
+    () =>
+      (selected?.links ?? []).filter(
+        (link) =>
+          !isPastCohortRecruitmentLink(
+            link.url,
+            link.title,
+            selected?.graduation_years,
+            selected?.title,
+          ),
+      ),
+    [selected],
   );
 
   const visibleCities = useMemo(() => {
@@ -784,7 +800,7 @@ export function DetailDrawer({
 
                   {((selected.attachments ?? []).length > 0 ||
                     selected.qr_attachment ||
-                    (selected.links ?? []).length > 0) && (
+                    visibleLinks.length > 0) && (
                     <section className="detail-attachments-card" aria-label="附件与相关链接">
                       {((selected.attachments ?? []).length > 0 || selected.qr_attachment) && (
                         <>
@@ -829,10 +845,10 @@ export function DetailDrawer({
                         </>
                       )}
 
-                      {(selected.links ?? []).length > 0 && (
+                      {visibleLinks.length > 0 && (
                         <>
                           <h3 className="detail-card-title">公告中的其他链接</h3>
-                          {(selected.links ?? []).map((a, i) => (
+                          {visibleLinks.map((a, i) => (
                             <div className="attachment" key={i}>
                               <OutLink url={a.url}>{a.title}</OutLink>
                             </div>

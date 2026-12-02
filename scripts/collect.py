@@ -27,7 +27,7 @@ from bs4 import BeautifulSoup
 from collector_runtime import bounded_read, bounded_request, pace, remaining, retry_request
 from city_registry import (CITIES, PROVINCE_CITIES, CODE_CITY, cities_in_text,
                            work_cities, resolve_event_city, resolve_event_school, collection_cities)
-from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, check_jysd_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots
+from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, check_jysd_robots, scu_calendar, check_scu_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots
 from opportunity_facts import employment_type, availability_evidence
 from employer_identity import employer_identity
 
@@ -151,6 +151,9 @@ SOURCES.append({'id': 'tongji-talks', 'name': '同济大学 · 宣讲日历',
 SOURCES.append({'id': 'hdu-talks', 'name': '杭州电子科技大学 · 宣讲日历',
     'url': 'https://job.hdu.edu.cn/teachin', 'school_name': '杭州电子科技大学',
     'adapter': 'jysd_talks', 'channel': 'talks'})
+SOURCES.append({'id': 'scu-talks', 'name': '四川大学 · 官方宣讲日历',
+    'url': 'https://jy.scu.edu.cn/index/index/employ.html?type=1', 'school_name': '四川大学',
+    'adapter': 'scu_talks', 'channel': 'talks', 'allow_empty_pages': True})
 for identifier, school, url in [
     ('upc-talks-public', '中国石油大学（华东）', 'https://career.upc.edu.cn/career/index'),
     ('sjtu-campus-events', '上海交通大学', 'https://www.job.sjtu.edu.cn/career/index'),
@@ -261,6 +264,11 @@ SOURCES.extend([
      'url': 'https://www.psbc.com/cn/gyyc/rczp/shzp/', 'adapter': 'official_bank',
      'institution': '中国邮政储蓄银行', 'bank_type': 'psbc', 'default_type': '社招',
      'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['银行 / 金融'],
+     'trust': '官方原始来源', 'source_family': '银行官方招聘'},
+    {'id': 'bankoftianjin-recruitment', 'name': '天津银行 · 官方招聘公告',
+     'url': 'https://www.bankoftianjin.com/tianjincareer/zpgg/index.html', 'adapter': 'official_bank',
+     'institution': '天津银行', 'bank_type': 'bankoftianjin', 'scope': '全国',
+     'recruitment_types': ['校招', '社招'], 'sectors': ['银行 / 金融'],
      'trust': '官方原始来源', 'source_family': '银行官方招聘'},
     {'id': 'taiping-campus', 'name': '中国太平保险集团 · 校园招聘',
      'url': 'https://cntp.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
@@ -400,7 +408,7 @@ for _source in SOURCES:
 _sdei_source_ids = [s['id'] for s in SOURCES if s.get('adapter') == 'sdei']
 SOURCE_PACKS = {
     'regional-official': ['jinan', 'hrss', 'jinan-employment', 'gzw', 'qdhrss', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
-    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events', 'upc'],
+    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'scu-talks', 'upc-talks-public', 'sjtu-campus-events', 'upc'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details.
     # Ownership is exclusive; compact NAS baselines include its pending queue.
     'universities-b': _sdei_source_ids + ['nankai'],
@@ -1000,19 +1008,28 @@ def bysjy_jobs_list(source, page, page_size=20):
 
 
 def official_bank_list(html, base, source):
-    """Parse the public announcement list used by BOC and PSBC.
+    """Parse the public announcement list used by BOC, PSBC, and Bank of Tianjin.
 
-    Both sites expose dated article links in a stable ``YYYYMM/tYYYYMMDD``
-    path.  Filtering that path prevents navigation links and non-recruitment
+    BOC/PSBC expose dated article links in ``YYYYMM/tYYYYMMDD`` paths, while
+    Bank of Tianjin exposes dated directory links under ``/tianjincareer/zpgg/YYYYMMDD.../index.html``.
+    Filtering those paths prevents navigation links and non-recruitment
     corporate notices from entering the job index.
     """
     root = Tree(html).root
     items = []
     seen = set()
+    bank_type = source.get('bank_type')
     for anchor in root.find('a'):
         href = anchor.attrs.get('href', '')
-        if not re.search(r'/(20\d{4})/t20\d{6,}_?\d*\.html(?:$|[?#])', href, re.I):
-            continue
+        path_date = None
+        if bank_type == 'bankoftianjin':
+            path_date = re.search(r'(?:/tianjincareer/zpgg/|\.?/)(20\d{2})(\d{2})(\d{2})\d+/index\.html(?:$|[?#])', href, re.I)
+            if not path_date:
+                continue
+        else:
+            if not re.search(r'/(20\d{4})/t20\d{6,}_?\d*\.html(?:$|[?#])', href, re.I):
+                continue
+            path_date = re.search(r'/t(20\d{2})(\d{2})(\d{2})', href)
         title = clean(anchor.attrs.get('title') or anchor.text())
         if not title or not re.search(r'招聘|人才|校园|实习|社会|博士后', title):
             continue
@@ -1028,14 +1045,14 @@ def official_bank_list(html, base, source):
         parent_text = parent.text() if parent else anchor.text()
         date_match = re.search(r'20\d{2}[-./年]\d{1,2}[-./月]\d{1,2}', parent_text)
         published = re.sub(r'[./年]', '-', date_match[0]).replace('月', '-').replace('日', '') if date_match else None
-        if not published:
-            path_date = re.search(r'/t(20\d{2})(\d{2})(\d{2})', href)
-            if path_date:
-                published = f'{path_date[1]}-{path_date[2]}-{path_date[3]}'
+        if not published and path_date:
+            published = f'{path_date[1]}-{path_date[2]}-{path_date[3]}'
         items.append({'url': url, 'title': title, 'published_at': published, 'kind': '招聘公告'})
 
-    if source.get('bank_type') == 'psbc' and not items:
+    if bank_type == 'psbc' and not items:
         raise ValueError('邮储官网当前招聘栏目返回空列表，无法确认公告是否齐全；保留历史记录，需核对银行官方招聘入口')
+    if bank_type == 'bankoftianjin' and not items:
+        raise ValueError('天津银行官网招聘栏目返回空列表，无法确认公告是否齐全；保留历史记录，需核对银行官方招聘入口')
     page_match = re.search(r'createPageHTML\(\s*(\d+)\s*,', html, re.I)
     if not page_match:
         page_match = re.search(r'countPage\s*=\s*(\d+)', html, re.I)
@@ -1532,6 +1549,40 @@ def company_matches_announcement(company, title, text):
     return False
 
 
+_RECRUIT_PORTAL_HOST_RE = re.compile(
+    r'(?:^|\.)(?:campus|zhaopin|career|careers|join|hr|recruit|job|jobs|hotjob|zhiye|mokahr|51job|liepin|iguopin|wecruit|xiaoyuan)\.',
+    re.I,
+)
+_RECRUIT_LINK_LABEL_RE = re.compile(
+    r'网申|报名入口|报名网站|招聘网站|招聘官网|投递|应聘|在线报名|网上报名|招聘系统|报名系统|校招'
+)
+
+
+def _job_min_cohort(row, text=''):
+    cohorts = sorted(
+        set(
+            extract_graduation_years(f"{row.get('title') or ''}\n{text or ''}")
+            + [str(y) for y in (row.get('graduation_years') or []) if re.fullmatch(r'20\d{2}', str(y))]
+        )
+    )
+    return int(cohorts[0]) if cohorts else None
+
+
+def _is_past_cohort_recruitment_url(url, link_title, min_cohort):
+    """Return True when a recruitment/ATS portal URL encodes an earlier cohort year than min_cohort (e.g. tjyh_2026 on a 2027 campaign)."""
+    if min_cohort is None or not url:
+        return False
+    parsed = urllib.parse.urlsplit(str(url))
+    host = (parsed.netloc or '').lower()
+    if not host:
+        return False
+    if not (_RECRUIT_PORTAL_HOST_RE.search(host) or _RECRUIT_LINK_LABEL_RE.search(str(link_title or ''))):
+        return False
+    path_and_query = f'{parsed.path or ""}?{parsed.query or ""}'
+    url_years = [int(y) for y in re.findall(r'(?<!\d)(202\d|2030)(?!\d)', path_and_query)]
+    return bool(url_years and max(url_years) < min_cohort)
+
+
 def _extract_verified_link_application_urls(row, text):
     """Promote an unambiguous application portal link from row['links'] while rejecting homepages, attachments, third-party reposts, and past-cohort URLs."""
     links = row.get('links') or []
@@ -1541,13 +1592,7 @@ def _extract_verified_link_application_urls(row, text):
         return []
     source_url = str(row.get('source_url') or '')
     source_host = urllib.parse.urlsplit(source_url).netloc.lower()
-    cohorts = sorted(
-        set(
-            extract_graduation_years(f"{row.get('title') or ''}\n{text or ''}")
-            + [str(y) for y in (row.get('graduation_years') or []) if re.fullmatch(r'20\d{2}', str(y))]
-        )
-    )
-    min_cohort = int(cohorts[0]) if cohorts else None
+    min_cohort = _job_min_cohort(row, text)
     candidates = []
     for lk in links:
         if not isinstance(lk, dict):
@@ -1556,7 +1601,7 @@ def _extract_verified_link_application_urls(row, text):
         link_title = str(lk.get('title') or '').strip()
         if not raw_url or not link_title:
             continue
-        if not re.search(r'网申|报名入口|报名网站|招聘网站|招聘官网|投递|应聘|在线报名|网上报名|招聘系统|报名系统', link_title):
+        if not _RECRUIT_LINK_LABEL_RE.search(link_title):
             continue
         url = safe_url(raw_url, source_url, True)
         if not url:
@@ -1568,20 +1613,11 @@ def _extract_verified_link_application_urls(row, text):
             continue
         if re.search(r'\.(?:pdf|docx?|xlsx?|zip|rar|7z|png|jpe?g|gif|webp)$', path, re.I):
             continue
-        is_dedicated_ats = bool(
-            re.search(
-                r'(?:^|\.)(?:campus|zhaopin|career|careers|join|hr|recruit|job|jobs|hotjob|zhiye|mokahr|51job|liepin|iguopin|wecruit|xiaoyuan)\.',
-                host,
-                re.I,
-            )
-        )
+        is_dedicated_ats = bool(_RECRUIT_PORTAL_HOST_RE.search(host))
         if path in ('', '/') and not parsed.query and not parsed.fragment and not is_dedicated_ats:
             continue
-        # Reject past-cohort portal links (e.g. tjyh_2026 on a 2027 campus recruitment announcement).
-        if min_cohort is not None:
-            url_years = [int(y) for y in re.findall(r'(?<!\d)(202\d|2030)(?!\d)', f'{path}?{parsed.query}')]
-            if url_years and max(url_years) < min_cohort:
-                continue
+        if _is_past_cohort_recruitment_url(url, link_title, min_cohort):
+            continue
         if url not in candidates:
             candidates.append(url)
     return candidates
@@ -1659,8 +1695,17 @@ def refine_facts(job):
             if url: application.append(url)
         if re.search('报名|投递|简历|应聘',line):
             emails.extend(re.findall(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',line))
+    # Filter out misleading past-cohort recruitment portal links (e.g. tjyh_2026 on a 2027 campaign).
+    min_cohort = _job_min_cohort(row, text)
+    if min_cohort is not None and isinstance(row.get('links'), list):
+        row['links'] = [
+            lk for lk in row['links']
+            if not (isinstance(lk, dict) and _is_past_cohort_recruitment_url(lk.get('url'), lk.get('title'), min_cohort))
+        ]
+    if min_cohort is not None and row.get('application_url') and _is_past_cohort_recruitment_url(row['application_url'], row.get('title'), min_cohort):
+        row['application_url'] = None
     # Several distinct application paths require the original announcement to disambiguate.
-    if len(set(application))==1:
+    if len(set(application))==1 and not _is_past_cohort_recruitment_url(application[0], row.get('title'), min_cohort):
         row['application_url']=application[0]
     elif not row.get('application_url'):
         link_apps = _extract_verified_link_application_urls(row, text)
@@ -1963,7 +2008,7 @@ def parse_detail(html, item, source):
         company=''
         published=clean(dates[0].text())[:10] if dates else item.get('published_at')
     elif source.get('adapter')=='official_bank':
-        contents=root.find(cls='trs_editor_view') or root.find(cls='view') or root.find(cls='psbc_contentbox') or root.find(cls='tckMain')
+        contents=root.find(cls='trs_editor_view') or root.find(cls='view') or root.find(cls='psbc_contentbox') or root.find(cls='tckMain') or root.find(cls='datail_con')
         body=contents[0] if contents else root
         title=metas.get('articletitle') or item['title']
         company=source.get('institution','')
@@ -2891,7 +2936,11 @@ def _merge_job_into_parent(parent, job):
     if not parent.get('application_url') and job.get('application_url'):
         parent['application_url'] = job['application_url']
     if job.get('deadline'):
-        if not parent.get('deadline') or job['deadline'] > parent['deadline']:
+        if (
+            not parent.get('deadline')
+            or job['deadline'] > parent['deadline']
+            or (job['deadline'] == parent['deadline'] and not parent.get('deadline_precision') and job.get('deadline_precision'))
+        ):
             parent['deadline'] = job['deadline']
             parent['deadline_evidence'] = job.get('deadline_evidence')
             parent['deadline_precision'] = job.get('deadline_precision')
@@ -2911,6 +2960,16 @@ def _merge_job_into_parent(parent, job):
             if a.get('url') not in att_urls:
                 parent.setdefault('attachments', []).append(a)
                 att_urls.add(a.get('url'))
+    if job.get('links'):
+        parent_min_cohort = _job_min_cohort(parent, parent.get('body', ''))
+        link_urls = {lk.get('url') for lk in parent.get('links', []) if isinstance(lk, dict)}
+        for lk in job['links']:
+            if not isinstance(lk, dict) or not lk.get('url') or lk.get('url') in link_urls:
+                continue
+            if _is_past_cohort_recruitment_url(lk.get('url'), lk.get('title'), parent_min_cohort):
+                continue
+            parent.setdefault('links', []).append(lk)
+            link_urls.add(lk['url'])
     if parent.get('provenance') == '第三方线索' and job.get('provenance') == '公开原始来源':
         parent['source_name'] = job['source_name']
         parent['source_url'] = job['source_url']
@@ -3155,6 +3214,8 @@ def deduplicate(jobs):
             groups[key] = dict(job, duplicate_sources=[], duplicate_ids=[], primary_facts=primary_facts)
             if isinstance(job.get('attachments'), list):
                 groups[key]['attachments'] = list(job['attachments'])
+            if isinstance(job.get('links'), list):
+                groups[key]['links'] = list(job['links'])
         else:
             _merge_job_into_parent(groups[key], job)
 
@@ -3533,6 +3594,41 @@ def schedule_enabled():
     return value.strip().lower() in {'1','true','yes','on'}
 
 
+def _attach_queue_stats(status, prior_pending_urls, final_pending, expired_pruned_urls=()):
+    final_pending = list(final_pending or [])
+    final_pending_urls = {i['url'] for i in final_pending if i.get('url')}
+    drained_urls = prior_pending_urls - final_pending_urls
+    expired_set = set(expired_pruned_urls or ())
+    expired_pruned = len(drained_urls & expired_set)
+    completed = len(drained_urls - expired_set)
+    status['pending_details'] = len(final_pending)
+    status['pending_before'] = len(prior_pending_urls)
+    status['pending_added'] = len(final_pending_urls - prior_pending_urls)
+    status['pending_completed'] = completed
+    status['pending_expired_pruned'] = expired_pruned
+    status['pending_drained'] = len(drained_urls)
+    ages = [i.get('detail_queued_at') for i in final_pending if i.get('detail_queued_at')]
+    status['oldest_pending_at'] = min(ages, default=None)
+    status['pending_age_unknown'] = status['pending_details'] - len(ages)
+
+
+def _sync_source_pending_from_state(source, pending_map):
+    if not isinstance(pending_map, dict):
+        return source
+    sid = source.get('id')
+    if not sid:
+        return source
+    queue = pending_map.get(sid, [])
+    if not isinstance(queue, list):
+        return source
+    row = dict(source)
+    ages = [i.get('detail_queued_at') for i in queue if isinstance(i, dict) and i.get('detail_queued_at')]
+    row['pending_details'] = len(queue)
+    row['oldest_pending_at'] = min(ages, default=None)
+    row['pending_age_unknown'] = len(queue) - len(ages)
+    return row
+
+
 def export_snapshot(state, public_dir, days=180, changes=None):
     """Publish the index last; immutable assets cannot mix across refreshes."""
     from snapshot_assets import chunks, MAX_ASSET_BYTES, FIRST_INDEX_BYTES, prune_unused_job_assets
@@ -3569,7 +3665,7 @@ def export_snapshot(state, public_dir, days=180, changes=None):
               'duplicates_merged':len(eligible)-len(public_jobs),'coverage_days':days,'cities':CITIES,
               'detail_shards':detail_shards,'search_url':search_url,
               'jobs':[public_summary(j) for j in public_jobs],
-              'sources':[public_calendar_source(source) for source in state['sources'].values()],
+              'sources':[public_calendar_source(_sync_source_pending_from_state(source, state.get('pending'))) for source in state['sources'].values()],
               'changes':changes or {},'projection_version':1}
     from city_coverage import build_city_coverage
     snapshot['coverage_url'] = asset('coverage', build_city_coverage(dict(snapshot, jobs=public_jobs)))
@@ -3669,6 +3765,8 @@ def run(args):
         if source['id']=='nankai' and args.nankai_area:
             source['url']=f'https://career.nankai.edu.cn/correcruit/index/sel_area/{args.nankai_area}.html'
         prior_source = previous.get('sources', {}).get(source['id'], {})
+        prior_pending_urls = {i['url'] for i in queues.get(source['id'], []) if i.get('url')}
+        expired_pruned_urls = set()
         status=dict(source,last_attempt_at=now,last_success_at=prior_source.get('last_success_at'),pages=0,discovered=0,parsed=0,cached=0,probed=0,detail_attempted=0,detail_failed=0,detail_skipped=0,errors=[],status='ok',coverage='近期分页，非全量历史')
         for field in PAGINATION_FIELDS:
             if field in prior_source:
@@ -3685,6 +3783,8 @@ def run(args):
                     status['coverage'] = f'上游安全策略拦截(HTTP 403/420)；持续冷却至 {prior_blocked[:19]}，保留历史记录'
                     if 'total_items' in prior_source:
                         status['total_items'] = prior_source['total_items']
+                    status['elapsed_seconds'] = round(time.monotonic() - source_started, 2)
+                    _attach_queue_stats(status, prior_pending_urls, queues.get(source['id'], []))
                     sources[source['id']] = status
                     print(source['id'], 'blocked (cooling down until', prior_blocked[:19] + ')', flush=True)
                     continue
@@ -3713,13 +3813,17 @@ def run(args):
                             status['total_items'] = prior_source['total_items']
                         if 'blocked_until' in prior_source:
                             status['blocked_until'] = prior_source['blocked_until']
+                        status['elapsed_seconds'] = round(time.monotonic() - source_started, 2)
+                        _attach_queue_stats(status, prior_pending_urls, queues.get(source['id'], []))
                         sources[source['id']] = status
                         print(source['id'], 'deferred 0 0', flush=True)
                         continue
         try:
-            api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks'}
+            api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
             if source.get('adapter') == 'jysd_talks':
                 calendar_robots = check_jysd_robots(fetch, source, DEFAULT_USER_AGENT)
+            if source.get('adapter') == 'scu_talks':
+                calendar_robots = check_scu_robots(fetch, source, DEFAULT_USER_AGENT)
             if source.get('adapter') == 'public_home_calendar':
                 check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
             first=fetch(source['url'], **({'timeout': 6, 'retries': 0} if source['id'] in {'nankai', 'sdnu-graduate-talks'} else {})) if source.get('adapter') not in api_adapters else ''
@@ -3762,7 +3866,7 @@ def run(args):
             # Live inventories need a complete single-run view for withdrawal
             # detection; SDU follows opaque next-page links; OfferJack has cities.
             resumable = (source.get('adapter') in {'sdei', 'sdei_news', 'upc', 'jinan_cms', 'official_bank', 'qdhrss', 'wondercv',
-                                                 'nankai_talks', 'pku_talks', 'bysjy_talks', 'bysjy_jobs', 'js91_talks', 'tongji_talks', 'jysd_talks'}
+                                                 'nankai_talks', 'pku_talks', 'bysjy_talks', 'bysjy_jobs', 'js91_talks', 'tongji_talks', 'jysd_talks', 'scu_talks'}
                          or source['id'] in {'nankai', 'jinan'})
             # BYSJY exposes only a look-ahead row, not an exact last-page number.
             # Its first-page "total=2" must never reset a deeper saved cursor.
@@ -3854,6 +3958,51 @@ def run(args):
                         if calendar_robots and not calendar_robots.can_fetch(DEFAULT_USER_AGENT, page_url):
                             raise PermissionError('Calendar robots denies collection')
                         found, total = jysd_calendar(first if page == 1 else fetch(page_url), source)
+                    elif source.get('adapter')=='scu_talks':
+                        scu_base = 'https://jy.scu.edu.cn/index/index/employ.html'
+                        offline_url = f'{scu_base}?type=1' if page == 1 else f'{scu_base}?type=1&page={page}'
+                        online_url = f'{scu_base}?type=3' if page == 1 else f'{scu_base}?type=3&page={page}'
+                        if calendar_robots:
+                            for check_u in (offline_url, online_url):
+                                if not calendar_robots.can_fetch(DEFAULT_USER_AGENT, check_u):
+                                    raise PermissionError('SCU calendar robots denies collection')
+                        off_items, off_total = ([], 1)
+                        on_items, on_total = ([], 1)
+                        side_errors = []
+                        sides_attempted = 0
+                        last_exc = None
+                        if page == 1 or page <= status.get('_scu_offline_total', 1):
+                            sides_attempted += 1
+                            try:
+                                off_items, off_total = scu_calendar(fetch(offline_url, referer=scu_base), source, mode='offline')
+                                if page == 1:
+                                    status['_scu_offline_total'] = off_total
+                            except Exception as exc:
+                                last_exc = exc
+                                side_errors.append({'url': offline_url, 'reason': f'线下列表采集失败：{str(exc)[:180]}'})
+                        if page == 1 or page <= status.get('_scu_online_total', 1):
+                            sides_attempted += 1
+                            try:
+                                on_items, on_total = scu_calendar(fetch(online_url, referer=scu_base), source, mode='online')
+                                if page == 1:
+                                    status['_scu_online_total'] = on_total
+                            except Exception as exc:
+                                last_exc = exc
+                                side_errors.append({'url': online_url, 'reason': f'线上列表采集失败：{str(exc)[:180]}'})
+                        if side_errors and len(side_errors) >= max(1, sides_attempted):
+                            if page == 1:
+                                raise last_exc if last_exc is not None else RuntimeError('; '.join(err['reason'] for err in side_errors))
+                            status['errors'].extend(side_errors)
+                            break
+                        if side_errors:
+                            status['errors'].extend(side_errors)
+                        seen_scu = set()
+                        found = []
+                        for row_item in off_items + on_items:
+                            if row_item['url'] not in seen_scu:
+                                seen_scu.add(row_item['url'])
+                                found.append(row_item)
+                        total = max(status.get('_scu_offline_total', off_total), status.get('_scu_online_total', on_total))
                     elif source.get('adapter')=='public_home_calendar':
                         found, total = public_home_calendar(first, source)
                     elif source.get('adapter')=='bysjy_talks':
@@ -4072,6 +4221,8 @@ def run(args):
                     status['coverage'] = f'本轮读取 {status["pages"]} 页；下轮继续第 {next_page or 2} 页，尚未完成本轮列表巡查'
             if status['errors']:
                 list_complete = False
+                if source.get('adapter') == 'scu_talks':
+                    status['coverage'] = '部分列表采集失败，已保留成功侧场次与历史记录'
                 if is_patrol_due:
                     status['coverage_warning'] = '深页巡查已超72小时目标，且本轮因错误未能完全完成'
             elif is_patrol_due and is_history_complete:
@@ -4151,6 +4302,8 @@ def run(args):
                         or ''
                     ).strip().replace('/', '-')[:10]
                     if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', end_raw) and end_raw < now[:10]:
+                        if item.get('url') in prior_pending_urls:
+                            expired_pruned_urls.add(item['url'])
                         continue  # do not spend detail budget on already-expired unverified positions
                 if args.refresh_hours and not retry_due(item, dt.datetime.now(TZ)):
                     deferred_details.append(item)
@@ -4539,11 +4692,10 @@ def run(args):
             status['total_items'] = prior_source['total_items']
         if status.get('list_complete') is None and 'list_complete' in prior_source:
             status['list_complete'] = prior_source['list_complete']
+        status.pop('_scu_offline_total', None)
+        status.pop('_scu_online_total', None)
         status['elapsed_seconds'] = round(time.monotonic() - source_started, 2)
-        status['pending_details'] = len(queues.get(source['id'], []))
-        ages = [i.get('detail_queued_at') for i in queues.get(source['id'], []) if i.get('detail_queued_at')]
-        status['oldest_pending_at'] = min(ages, default=None)
-        status['pending_age_unknown'] = status['pending_details'] - len(ages)
+        _attach_queue_stats(status, prior_pending_urls, queues.get(source['id'], []), expired_pruned_urls=expired_pruned_urls)
         status['inventory_complete'] = inventory_complete if is_active_listing_source else None
         if source['id']=='nankai' and args.nankai_area:
             status['coverage']=f'省份定向列表（原站区域 {args.nankai_area}）；'+status['coverage']

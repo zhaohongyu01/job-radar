@@ -2385,7 +2385,7 @@ class CollectionTests(unittest.TestCase):
         ldu_cached = c.public_record({
             'id': 'bf4f6321ca6da3fda169',
             'title': '天津银行2027校园招聘',
-            'company': '天津银行股份有限公司',
+            'company': '',
             'source_id': 'ldu-announcements',
             'source_name': '鲁东大学 · 招聘公告',
             'source_url': 'https://school.gxjy.sdei.edu.cn/ldu/jiuye/zhaopingg/detail/27852',
@@ -2400,6 +2400,15 @@ class CollectionTests(unittest.TestCase):
             'body': '天津银行2027校园招聘公告\n五、报名截止时间\n2026年12月27日24:00\n六、报名要求\n请登录“天津银行2027校园招聘网站”报名。',
             'links': [{'title': '“天津银行2027校园招聘网站”', 'url': 'https://campus.51job.com/tjyh_2026'}],
         })
+        self.assertEqual(ldu_cached['company'], '天津银行')
+        generic_notice = c.refine_facts({
+            'id': 'generic-bank-notice',
+            'title': '关于组织商业银行2027校园招聘的通知',
+            'company': '',
+            'source_id': 'ldu-announcements',
+            'body': '请各位同学积极参加商业银行秋季招聘活动。',
+        })
+        self.assertEqual(generic_notice['company'], '')
         merged = c.deduplicate([ldu_cached, c.public_record(official_job)])
         self.assertEqual(len(merged), 1)
         row = merged[0]

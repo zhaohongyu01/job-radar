@@ -408,10 +408,11 @@ for _source in SOURCES:
 _sdei_source_ids = [s['id'] for s in SOURCES if s.get('adapter') == 'sdei']
 SOURCE_PACKS = {
     'regional-official': ['jinan', 'hrss', 'jinan-employment', 'gzw', 'qdhrss', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
-    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'scu-talks', 'upc-talks-public', 'sjtu-campus-events', 'upc'],
-    # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details.
-    # Ownership is exclusive; compact NAS baselines include its pending queue.
-    'universities-b': _sdei_source_ids + ['nankai'],
+    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events', 'upc'],
+    # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details, and
+    # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403 WAF while succeeding
+    # in ~4.5s from China NAS IP. Ownership is exclusive.
+    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     'public-leads': ['wondercv', 'offerjack'],
@@ -1508,7 +1509,7 @@ TITLE_EMPLOYER_PAT = re.compile(
     r'(?:有限责任公司|股份有限公司|有限公司)(?:[\u4e00-\u9fff0-9（）()]{2,24}?(?:分公司|支公司|分行|支行|中心|总厂|厂|研究所|研究院|设计院|分院|医院|学校|经营部|事业部|分所|实验室|局|处|站|部))?'
     r'|(?:集团|总)公司(?:[\u4e00-\u9fff0-9（）()]{2,20}?(?:研究所|研究院|设计院|分公司|医院|中心|厂|院|所))?'
     r'|(?:会计师|律师|税务师)事务所(?:[（(][\u4e00-\u9fff]{2,15}[）)])?(?:[\u4e00-\u9fff]{2,12}分所)?'
-    r'|[\u4e00-\u9fff]{2,24}(?:银行(?:股份有限公司)?(?:[\u4e00-\u9fff]{0,15}(?:分行|支行|总行|中心|信用卡中心|软件中心))?|大学|学院|党校|中学|附属中学分校|学校|医院|研究院|研究所|设计院|设计研究院|科学研究院|科学院|实验室|开发局|就业局|气象局|地震局|水文局|航道局|海事局|管理局|广播电视台|报社|出版社)(?:[（(][\u4e00-\u9fff0-9]{2,20}[）)])?'
+    r'|(?:银行(?:股份有限公司)?(?:[\u4e00-\u9fff]{0,15}(?:分行|支行|总行|中心|信用卡中心|软件中心))?|大学|学院|党校|中学|附属中学分校|学校|医院|研究院|研究所|设计院|设计研究院|科学研究院|科学院|实验室|开发局|就业局|气象局|地震局|水文局|航道局|海事局|管理局|广播电视台|报社|出版社)(?:[（(][\u4e00-\u9fff0-9]{2,20}[）)])?'
     r'))(?=\s|招聘|20\d{2}|校园|社会|春季|秋季|寒假|暑假|高层次|公开|诚聘|选聘|引进|常年|教师|博士|硕士|简章|公告|启事|专场|实习|特别研究助理|[—\-｜|：:]|$)'
 )
 
@@ -1649,7 +1650,12 @@ def refine_facts(job):
     # A legal employer name at the beginning of the recruitment title is also explicit evidence.
     match=TITLE_EMPLOYER_PAT.match(title.strip())
     host_school = (row.get('source_name') or '').split('·')[0].strip()
-    if match and not re.search(r'招聘|简章|公告|启事|双选会|宣讲会|高层次人才|急需紧缺', match[1]) and match[1] != host_school:
+    if (
+        match
+        and not re.search(r'招聘|简章|公告|启事|双选会|宣讲会|高层次人才|急需紧缺', match[1])
+        and not re.match(r'^(?:关于|开展|组织|召开|举办|通知|面向|联合|多家|部分|各|我校|高校|校园|全省|全市|全国|重点|知名|优质|国有|民营|大型|商业|股份制|地方|城市|农村)', match[1])
+        and match[1] != host_school
+    ):
         candidates.add(match[1])
     pass
     # A company introduction may name the legal employer without declaring an
@@ -3744,12 +3750,23 @@ def run(args):
         deep_scan=is_deep_scan
     )
     schools_with_new_announcements = set()
+    explicit_runner = (os.environ.get('JOB_RADAR_RUNNER') or '').strip().lower()
+    current_runner = explicit_runner or 'cloud'
+
+    def _block_applies_to_runner(s_info, s_def):
+        if not explicit_runner:
+            return True
+        prior_runner = (s_info.get('blocked_runner') or '').strip().lower()
+        if not prior_runner:
+            prior_runner = 'nas' if (s_def and s_def.get('adapter') == 'sdei') else 'cloud'
+        return prior_runner == explicit_runner
+
     host_blocked_until: dict[str, str] = {}
     for s_id, s_info in previous.get('sources', {}).items():
         b_until = s_info.get('blocked_until')
         if b_until:
             s_def = next((s for s in SOURCES if s['id'] == s_id), None)
-            if s_def:
+            if s_def and _block_applies_to_runner(s_info, s_def):
                 s_host = urllib.parse.urlsplit(s_def['url']).netloc
                 if s_host not in host_blocked_until or b_until > host_blocked_until[s_host]:
                     host_blocked_until[s_host] = b_until
@@ -3772,7 +3789,8 @@ def run(args):
             if field in prior_source:
                 status[field] = prior_source[field]
         host = urllib.parse.urlsplit(source['url']).netloc
-        candidate_blocks = [t for t in (prior_source.get('blocked_until'), host_blocked_until.get(host)) if t]
+        own_block = prior_source.get('blocked_until') if _block_applies_to_runner(prior_source, source) else None
+        candidate_blocks = [t for t in (own_block, host_blocked_until.get(host)) if t]
         prior_blocked = max(candidate_blocks) if candidate_blocks else None
         if prior_blocked:
             try:
@@ -3780,6 +3798,7 @@ def run(args):
                 if blocked_dt > dt.datetime.now(TZ):
                     status['status'] = 'blocked'
                     status['blocked_until'] = prior_blocked
+                    status['blocked_runner'] = current_runner
                     status['coverage'] = f'上游安全策略拦截(HTTP 403/420)；持续冷却至 {prior_blocked[:19]}，保留历史记录'
                     if 'total_items' in prior_source:
                         status['total_items'] = prior_source['total_items']
@@ -4674,6 +4693,7 @@ def run(args):
                 # Round up so persistence cannot shorten Retry-After by a fraction.
                 blocked_until = (dt.datetime.now(TZ) + dt.timedelta(seconds=cooldown + 1)).isoformat(timespec='seconds')
                 status['blocked_until'] = blocked_until
+                status['blocked_runner'] = current_runner
                 status['coverage'] = f'上游安全策略拦截(HTTP 403/420/429)；进入冷却至 {blocked_until[:19]}，保留历史记录'
                 if host not in host_blocked_until or blocked_until > host_blocked_until[host]:
                     host_blocked_until[host] = blocked_until

@@ -31,12 +31,13 @@ def scan_plan(definitions, priority, freshness_first=False, backfill_priority=No
     heads = [source for pair in zip_longest(announcements, talks) for source in pair if source]
     heads.extend(positions)
     others = [source for source in definitions if source.get('adapter') != 'sdei']
-    # NAS owns Nankai after the measured route comparison. Do not leave it
-    # behind all 54 school head scans where the shard deadline can starve it.
-    nankai = [source for source in others if source['id'] == 'nankai']
-    if nankai:
-        others = [source for source in others if source['id'] != 'nankai']
-        return ([(source, True) for source in heads[:4]] + [(source, False) for source in nankai] +
+    # NAS owns Nankai and SCU (overseas cloud IPs blocked by HTTP 403 WAF).
+    # Do not leave them behind all 54 school head scans where the shard deadline can starve them.
+    early_nas = [source for source in others if source['id'] in {'nankai', 'scu-talks'}]
+    if early_nas:
+        early_ids = {source['id'] for source in early_nas}
+        others = [source for source in others if source['id'] not in early_ids]
+        return ([(source, True) for source in heads[:4]] + [(source, False) for source in early_nas] +
                 [(source, True) for source in heads[4:]] +
                 [(source, False) for source in others + sorted(schools, key=backfill_priority)])
     return [(source, True) for source in heads] + [(source, False) for source in others + sorted(schools, key=backfill_priority)]

@@ -164,6 +164,7 @@ jobs:
         id: collector
         env:
           JOB_RADAR_SCHEDULE_ENABLED: 'true'
+          JOB_RADAR_RUNNER: 'nas'
           NO_PROXY: '*'
         run: |
           export no_proxy="$NO_PROXY"

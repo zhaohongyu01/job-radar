@@ -153,8 +153,12 @@ class ScuCalendarTests(unittest.TestCase):
             self.assertEqual(state['pending']['scu-talks'], [])
             self.assertTrue(state['sources']['scu-talks']['list_complete'])
             self.assertFalse(any('employdetail' in u for u in calls))
-            self.assertIn('scu-talks', c.SOURCE_PACKS['universities-a'])
-            self.assertNotIn('scu-talks', c.SOURCE_PACKS['universities-b'])
+            self.assertIn('scu-talks', c.SOURCE_PACKS['universities-b'])
+            self.assertNotIn('scu-talks', c.SOURCE_PACKS['universities-a'])
+            from collection_plan import scan_plan
+            schools = [{'id': f'school-{i}', 'adapter': 'sdei', 'channel': 'announcements'} for i in range(6)]
+            plan = scan_plan(schools + [SOURCE], lambda s: s['id'], True)
+            self.assertEqual(plan[4], (SOURCE, False))
 
     def test_nav_without_valid_list_container_fails_closed(self):
         broken_list_html = """
@@ -233,6 +237,54 @@ class ScuCalendarTests(unittest.TestCase):
             self.assertEqual(src['status'], 'partial')
             self.assertFalse(src['list_complete'])
             self.assertTrue(any('线上列表采集失败' in e.get('reason', '') for e in src['errors']))
+
+    def test_nas_runner_ignores_stale_cloud_waf_cooldown_on_scu_talks(self):
+        import datetime as dt
+        import os
+
+        future_blocked = (dt.datetime.now(c.TZ) + dt.timedelta(hours=3)).isoformat(timespec='seconds')
+
+        def fake_fetch(url, **kwargs):
+            if url.endswith('/robots.txt'):
+                return 'User-agent: *\nDisallow:\n'
+            if 'type=3' in url:
+                return online_doc()
+            return offline_doc(page=1, total_pages=1)
+
+        with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            c.atomic_json(
+                Path(tmp) / 'state.json',
+                {
+                    'jobs': {},
+                    'sources': {
+                        'scu-talks': {
+                            'id': 'scu-talks',
+                            'status': 'blocked',
+                            'blocked_until': future_blocked,
+                        }
+                    },
+                    'pending': {},
+                    'last_run_at': '2026-12-02T15:50:00+08:00',
+                },
+            )
+            args = SimpleNamespace(
+                data_dir=tmp,
+                public_dir=tmp,
+                sources='scu-talks',
+                pages=2,
+                days=30,
+                refresh_hours=72,
+                nankai_area=0,
+                target_city='',
+                offerjack_pages=1,
+                probe_budget=0,
+                state_only=True,
+            )
+            with patch.dict(os.environ, {'JOB_RADAR_RUNNER': 'nas'}), patch.object(c, 'fetch', side_effect=fake_fetch):
+                self.assertEqual(c.run(args), 0)
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(state['sources']['scu-talks']['status'], 'ok')
+            self.assertEqual(len(state['jobs']), 3)
 
 
 if __name__ == '__main__':

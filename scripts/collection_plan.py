@@ -19,7 +19,56 @@ def listing_signature(item):
     return hashlib.sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def scan_plan(definitions, priority, freshness_first=False, backfill_priority=None):
+def _interleave_backfill_schools(schools, backfill_priority, pending_counts=None,
+                                 high_backlog_threshold=40, high_backlog_ratio=3,
+                                 active_sdei_schools=None):
+    if not pending_counts:
+        return sorted(schools, key=backfill_priority)
+    high_backlog = []
+    normal = []
+    for source in schools:
+        if int(pending_counts.get(source['id'], 0) or 0) >= high_backlog_threshold:
+            high_backlog.append(source)
+        else:
+            normal.append(source)
+    if not high_backlog:
+        return sorted(schools, key=backfill_priority)
+
+    def high_key(source):
+        bp = backfill_priority(source)
+        last_bf = bp[0] if isinstance(bp, tuple) else bp
+        return (last_bf, -int(pending_counts.get(source['id'], 0) or 0), source['id'])
+
+    def normal_key(source):
+        # Place runnable normal schools ahead of rotation-deferred ones so every
+        # normal interleave slot reaches real historical/talks backfill work.
+        inactive = bool(
+            active_sdei_schools is not None
+            and source.get('channel') != 'positions'
+            and source.get('school') not in active_sdei_schools
+        )
+        return (inactive, backfill_priority(source))
+
+    high_sorted = sorted(high_backlog, key=high_key)
+    normal_sorted = sorted(normal, key=normal_key)
+    ordered = []
+    ratio = max(1, int(high_backlog_ratio or 3))
+    hi_idx = 0
+    no_idx = 0
+    while hi_idx < len(high_sorted) or no_idx < len(normal_sorted):
+        for _ in range(ratio):
+            if hi_idx < len(high_sorted):
+                ordered.append(high_sorted[hi_idx])
+                hi_idx += 1
+        if no_idx < len(normal_sorted):
+            ordered.append(normal_sorted[no_idx])
+            no_idx += 1
+    return ordered
+
+
+def scan_plan(definitions, priority, freshness_first=False, backfill_priority=None,
+              pending_counts=None, high_backlog_threshold=40, high_backlog_ratio=3,
+              active_sdei_schools=None):
     if not freshness_first:
         return [(source, False) for source in definitions]
     schools = [source for source in definitions if source.get('adapter') == 'sdei']
@@ -31,6 +80,14 @@ def scan_plan(definitions, priority, freshness_first=False, backfill_priority=No
     heads = [source for pair in zip_longest(announcements, talks) for source in pair if source]
     heads.extend(positions)
     others = [source for source in definitions if source.get('adapter') != 'sdei']
+    backfill_schools = _interleave_backfill_schools(
+        schools,
+        backfill_priority,
+        pending_counts=pending_counts,
+        high_backlog_threshold=high_backlog_threshold,
+        high_backlog_ratio=high_backlog_ratio,
+        active_sdei_schools=active_sdei_schools,
+    )
     # NAS owns Nankai and SCU (overseas cloud IPs blocked by HTTP 403 WAF).
     # Do not leave them behind all 54 school head scans where the shard deadline can starve them.
     early_nas = [source for source in others if source['id'] in {'nankai', 'scu-talks'}]
@@ -39,8 +96,8 @@ def scan_plan(definitions, priority, freshness_first=False, backfill_priority=No
         others = [source for source in others if source['id'] not in early_ids]
         return ([(source, True) for source in heads[:4]] + [(source, False) for source in early_nas] +
                 [(source, True) for source in heads[4:]] +
-                [(source, False) for source in others + sorted(schools, key=backfill_priority)])
-    return [(source, True) for source in heads] + [(source, False) for source in others + sorted(schools, key=backfill_priority)]
+                [(source, False) for source in others + backfill_schools])
+    return [(source, True) for source in heads] + [(source, False) for source in others + backfill_schools]
 
 
 def retry_due(item, now):

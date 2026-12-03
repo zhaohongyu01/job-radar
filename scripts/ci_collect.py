@@ -268,7 +268,165 @@ def validate_result(code, state, snapshot, baseline_ids, started):
     return attempted
 
 
-def write_report(data_dir, code, state, error='', source_filter=None, pack_name='', emit_summary=True):
+_SDEI_POSITION_COMID_RE = re.compile(
+    r'^https://school\.gxjy\.sdei\.edu\.cn/([^/]+)/school/companyissueinfo/edit1/(\d+)/?$',
+    re.I,
+)
+
+
+def _norm_reuse_token(value):
+    return re.sub(r'[\s()（）【】\[\]·•\-—]+', '', str(value or '')).lower()
+
+
+def _extract_iso_day(value):
+    text = str(value or '').strip().replace('/', '-')[:10]
+    return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
+
+
+def _sdei_reuse_identity(record):
+    """Extract normalized identity and consistency fields symmetrically for verified jobs and pending items."""
+    structured = record.get('structured') or {}
+    raw_comp = (
+        collector.sdei_position_company(structured)
+        or collector.sdei_position_company(record)
+        or record.get('company')
+        or ''
+    )
+    raw_role = (
+        structured.get('jobsort2')
+        or structured.get('jobName')
+        or structured.get('gwmc')
+        or ''
+    )
+    if not raw_role:
+        title_str = str(record.get('title') or '')
+        if '·' in title_str:
+            raw_role = title_str.rsplit('·', 1)[1].strip()
+    cities = set(record.get('cities') or [])
+    if not cities:
+        area = str(structured.get('areaString') or '').strip()
+        if area:
+            cities = set(collector.cities_in_text(area))
+    dl = _extract_iso_day(
+        record.get('deadline')
+        or structured.get('endtime')
+        or structured.get('endTime')
+    )
+    app_url = str(record.get('application_url') or '').strip().rstrip('/')
+    return {
+        'company': _norm_reuse_token(raw_comp),
+        'role': _norm_reuse_token(raw_role),
+        'cities': cities,
+        'deadline': dl,
+        'application_url': app_url,
+    }
+
+
+def _sdei_reuse_match_status(item_info, cand):
+    """Return 'match', 'conflict', or 'missing'. Both company and role must be non-empty and identical."""
+    if not item_info['company'] or not cand['company'] or not item_info['role'] or not cand['role']:
+        return 'missing'
+    if item_info['company'] != cand['company']:
+        return 'conflict'
+    if item_info['role'] != cand['role']:
+        return 'conflict'
+    if item_info['deadline'] and cand['deadline'] and item_info['deadline'] != cand['deadline']:
+        return 'conflict'
+    if item_info['cities'] and cand['cities'] and not (item_info['cities'] & cand['cities']):
+        return 'conflict'
+    if item_info['application_url'] and cand['application_url'] and item_info['application_url'] != cand['application_url']:
+        return 'conflict'
+    return 'match'
+
+
+def estimate_sdei_comid_reuse(state, baseline=None, refresh_hours=72, now=None):
+    """Read-only preview of cross-school SDEI comid cache hits without mutating any records."""
+    now_dt = now or dt.datetime.now(TZ)
+    cutoff = (now_dt - dt.timedelta(hours=max(1, int(refresh_hours or 72)))).isoformat(timespec='seconds')
+    merged_jobs = dict((baseline or {}).get('jobs') or {})
+    merged_jobs.update(state.get('jobs') or {})
+    merged_pending = dict((baseline or {}).get('pending') or {})
+    merged_pending.update(state.get('pending') or {})
+
+    verified_by_comid = {}
+    for job in merged_jobs.values():
+        if not isinstance(job, dict):
+            continue
+        if job.get('detail_verification') != 'verified':
+            continue
+        if job.get('detail_source_mode') == 'reused':
+            continue
+        url = str(job.get('source_url') or job.get('url') or '')
+        m = _SDEI_POSITION_COMID_RE.match(url)
+        if not m:
+            continue
+        verified_at = str(job.get('detail_verified_at') or job.get('last_verified_at') or '')
+        if not verified_at or verified_at < cutoff:
+            continue
+        school, comid = m.group(1).lower(), m.group(2)
+        ident = _sdei_reuse_identity(job)
+        verified_by_comid.setdefault(comid, []).append({
+            'school': school,
+            'verified_at': verified_at,
+            **ident,
+        })
+
+    total_pending = 0
+    unique_pending_comids = set()
+    reusable_items = 0
+    reusable_comids = set()
+    conflict_skipped = 0
+    missing_field_skipped = 0
+    per_source = {}
+
+    for sid, queue in merged_pending.items():
+        if not str(sid).endswith('-positions') or not isinstance(queue, list):
+            continue
+        src_total = 0
+        src_hits = 0
+        for item in queue:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get('url') or '')
+            m = _SDEI_POSITION_COMID_RE.match(url)
+            if not m:
+                continue
+            school, comid = m.group(1).lower(), m.group(2)
+            total_pending += 1
+            src_total += 1
+            unique_pending_comids.add(comid)
+            candidates = [c for c in verified_by_comid.get(comid, []) if c['school'] != school]
+            if not candidates:
+                continue
+            item_info = _sdei_reuse_identity(item)
+            statuses = [_sdei_reuse_match_status(item_info, cand) for cand in candidates]
+            if 'match' in statuses:
+                reusable_items += 1
+                src_hits += 1
+                reusable_comids.add(comid)
+            elif 'conflict' in statuses:
+                conflict_skipped += 1
+            else:
+                missing_field_skipped += 1
+        if src_total > 0:
+            per_source[sid] = {'reusable': src_hits, 'total': src_total}
+
+    top_sources = dict(
+        sorted(per_source.items(), key=lambda kv: (-kv[1]['reusable'], -kv[1]['total'], kv[0]))[:10]
+    )
+    return {
+        'refresh_hours': int(refresh_hours or 72),
+        'total_pending_positions': total_pending,
+        'unique_pending_comids': len(unique_pending_comids),
+        'reusable_pending_items': reusable_items,
+        'reusable_unique_comids': len(reusable_comids),
+        'conflict_skipped': conflict_skipped,
+        'missing_field_skipped': missing_field_skipped,
+        'reusable_by_source': top_sources,
+    }
+
+
+def write_report(data_dir, code, state, error='', source_filter=None, pack_name='', emit_summary=True, reuse_preview=None):
     all_sources = list(state.get('sources', {}).values())
     if source_filter:
         sources = [s for s in all_sources if s['id'] in source_filter]
@@ -276,6 +434,8 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
         sources = all_sources
     report = {'collector_exit_code': code, 'records': len(state.get('jobs', {})),
               'deployment_blocked': bool(error), 'error': error, 'sources': sources}
+    if reuse_preview is not None:
+        report['sdei_comid_reuse_preview'] = reuse_preview
     atomic_json(data_dir / 'ci-report.json', report)
     if not emit_summary:
         return
@@ -307,12 +467,17 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
         ):
             completed = source.get('pending_completed')
             expired_pruned = source.get('pending_expired_pruned', 0)
+            cache_dequeued = int(source.get('pending_cache_dequeued') or 0)
             if completed is None:
-                completed = max(0, int(source.get('pending_drained') or 0) - int(expired_pruned or 0))
+                completed = max(0, int(source.get('pending_drained') or 0) - int(expired_pruned or 0) - cache_dequeued)
+            drained = source.get('pending_drained')
+            if drained is None:
+                drained = int(completed or 0) + cache_dequeued + int(expired_pruned or 0)
             lines.append(
                 f"- {source['name']} 队列变化：入队前 {source.get('pending_before', 0)}，"
-                f"本轮新增 +{source.get('pending_added', 0)} / 成功补齐 -{completed} / 过期移除 -{expired_pruned}，"
-                f"剩余 {source.get('pending_details', 0)}，最老待采 {source.get('oldest_pending_at') or '无'}。"
+                f"本轮新增 +{source.get('pending_added', 0)} / 实抓补齐 -{source.get('pending_completed_fetched', completed)} / "
+                f"跨校复用 -{source.get('pending_completed_reused', 0)} / 本校缓存出队 -{cache_dequeued} / 过期移除 -{expired_pruned}，"
+                f"净出队 -{drained}，剩余 {source.get('pending_details', 0)}，最老待采 {source.get('oldest_pending_at') or '无'}。"
             )
         if source.get('errors'):
             lines.extend(['', f"### {source['name']}", source.get('coverage', '')])
@@ -321,6 +486,22 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
                 request = issue.get('request')
                 if request:
                     lines.append('- 请求诊断：' + json.dumps(request, ensure_ascii=False))
+    if reuse_preview and reuse_preview.get('total_pending_positions', 0) > 0:
+        lines.extend([
+            '',
+            '### 跨校 comid 复用命中预估（只读统计，当前未启用复用）',
+            f"- 待采具体岗位总数：{reuse_preview['total_pending_positions']} 条（对应 {reuse_preview['unique_pending_comids']} 个唯一 comid）",
+            f"- 可命中 {reuse_preview['refresh_hours']}h 内跨校实抓缓存：{reuse_preview['reusable_pending_items']} 条"
+            f"（对应 {reuse_preview['reusable_unique_comids']} 个唯一 comid；"
+            f"因字段冲突跳过 {reuse_preview['conflict_skipped']} 条，因企业/岗位字段缺失跳过 {reuse_preview.get('missing_field_skipped', 0)} 条）",
+        ])
+        top_items = [
+            f"{sid}: {row['reusable']}/{row['total']}"
+            for sid, row in (reuse_preview.get('reusable_by_source') or {}).items()
+            if row.get('reusable', 0) > 0
+        ][:6]
+        if top_items:
+            lines.append('- 命中居前来源：' + '；'.join(top_items))
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a', encoding='utf-8') as handle:
@@ -579,15 +760,28 @@ def recover_source(directory, definition, prior, started, code, timed_out):
         i['url'] for i in prior.get('pending', {}).get(definition['id'], []) if i.get('url')
     }
     final_pending_urls = {i['url'] for i in pending if i.get('url')}
-    drained_total = len(prior_pending_urls - final_pending_urls)
+    drained_urls = prior_pending_urls - final_pending_urls
+    fetched_set = drained_urls & verified
+    cache_dequeued_set = (drained_urls - fetched_set) & set(checkpoint.get('cache_dequeued_urls') or [])
+    expired_pruned_set = (drained_urls - fetched_set - cache_dequeued_set) & (
+        set(checkpoint.get('expired_pruned_urls') or []) | terminal
+    )
+    fetched = len(fetched_set)
+    cache_dequeued = len(cache_dequeued_set)
+    expired_pruned = len(expired_pruned_set)
+    drained_total = len(drained_urls)
     pending_ages = [i.get('detail_queued_at') for i in pending if i.get('detail_queued_at')]
-    status.update(last_attempt_at=started, status='partial' if verified or terminal or calendar_saved else 'failed',
+    status.update(last_attempt_at=started,
+                  status='partial' if (verified or terminal or calendar_saved or expired_pruned or cache_dequeued) else 'failed',
                   last_success_at=prior.get('sources', {}).get(definition['id'], {}).get('last_success_at'),
                   parsed=len(verified), pending_details=len(pending),
                   pending_before=len(prior_pending_urls),
                   pending_added=len(final_pending_urls - prior_pending_urls),
-                  pending_completed=drained_total,
-                  pending_expired_pruned=0,
+                  pending_completed=fetched,
+                  pending_completed_fetched=fetched,
+                  pending_completed_reused=0,
+                  pending_cache_dequeued=cache_dequeued,
+                  pending_expired_pruned=expired_pruned,
                   pending_drained=drained_total,
                   oldest_pending_at=min(pending_ages, default=None),
                   pending_age_unknown=len(pending) - len(pending_ages),
@@ -613,8 +807,12 @@ def run_source(definition, prior, args, budget):
                    '--detail-retries', str(getattr(args,'detail_retries',1)),
                    '--detail-failure-limit', str(getattr(args,'detail_failure_limit',6))]
         command.extend(['--rate-state', str((args.data_dir / 'host-pacing.sqlite').resolve())])
+        if getattr(args, 'sdei_session_dir', ''):
+            command.extend(['--sdei-session-dir', str(args.sdei_session_dir)])
         if getattr(args, 'head_only', False):
             command.append('--head-only')
+        if getattr(args, 'drain_queue_only', False):
+            command.append('--drain-queue-only')
         if getattr(args, 'deep_scan', False):
             command.append('--deep-scan')
         if getattr(args, 'sdei_group', None) is not None:
@@ -630,6 +828,12 @@ def run_source(definition, prior, args, budget):
 
 def collect(args):
     """Isolate sources, persist pack deltas and leave public export to the merger."""
+    args.data_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='sdei-session-', dir=args.data_dir) as sdei_session_tmp:
+        return _collect_with_session(args, str(Path(sdei_session_tmp).resolve()))
+
+
+def _collect_with_session(args, sdei_session_dir):
     baseline = read_json(args.data_dir / 'state.json')
     baseline['jobs'] = collector.repair_sdu_urls(baseline['jobs'])
     source_pack = getattr(args, 'source_pack', '') or ''
@@ -697,6 +901,9 @@ def collect(args):
                     pending_before=len(queued_list),
                     pending_added=0,
                     pending_completed=0,
+                    pending_completed_fetched=0,
+                    pending_completed_reused=0,
+                    pending_cache_dequeued=0,
                     pending_expired_pruned=0,
                     pending_drained=0,
                     oldest_pending_at=min(queued_ages, default=None),
@@ -718,7 +925,18 @@ def collect(args):
         # for history keeps the same early schools first forever under budget.
         last_backfill = baseline.get('sources', {}).get(source['id'], {}).get('last_backfill_attempt_at') or ''
         return (last_backfill, source_priority(source))
-    plan = scan_plan(definitions, source_priority, freshness_first, backfill_priority)
+    pending_counts = {
+        sid: len(items or [])
+        for sid, items in (baseline.get('pending') or {}).items()
+    }
+    plan = scan_plan(
+        definitions,
+        source_priority,
+        freshness_first,
+        backfill_priority,
+        pending_counts=pending_counts,
+        active_sdei_schools=active_sdei_schools,
+    )
     heads_remaining = sum(head for _, head in plan)
     head_deadline = time.monotonic() + max(0, (deadline - time.monotonic()) * 0.70)
     for definition, head_only in plan:
@@ -741,6 +959,16 @@ def collect(args):
         if identifier in state['pending']:
             prior['pending'][identifier] = state['pending'][identifier]
         prior_source = prior.get('sources', {}).get(identifier, {})
+        current_pending_count = len(prior.get('pending', {}).get(identifier, []))
+        use_drain_only = bool(
+            freshness_first
+            and not head_only
+            and definition.get('adapter') == 'sdei'
+            and identifier in completed_heads
+            and current_pending_count >= 40
+        )
+        if use_drain_only:
+            budget = min(budget, 60.0)
         own_block = prior_source.get('blocked_until') if collector.block_applies_to_runner(prior_source, definition, explicit_runner) else None
         candidates = [t for t in (own_block, host_blocked_until.get(host)) if t]
         prior_blocked = max(candidates) if candidates else None
@@ -782,7 +1010,7 @@ def collect(args):
                     not pos_last_succ or
                     (dt.datetime.now(TZ) - dt.datetime.fromisoformat(pos_last_succ)).total_seconds() > 96 * 3600
                 )
-                if not (channel == 'positions' and pos_needs_catchup):
+                if not use_drain_only and not (channel == 'positions' and pos_needs_catchup):
                     now = dt.datetime.now(TZ).isoformat(timespec='seconds')
                     status = make_idle_source_status(
                         definition, status='deferred', last_attempt_at=now,
@@ -853,6 +1081,8 @@ def collect(args):
             started_source = time.monotonic()
             worker_args = copy.copy(args)
             worker_args.head_only = head_only
+            worker_args.drain_queue_only = use_drain_only
+            worker_args.sdei_session_dir = sdei_session_dir
             result = run_source(definition, prior, worker_args, budget)
             result_status = result['sources'][identifier]
             if head_only and result_status.get('pages', 0) > 0 and result_status.get('status') in {'ok', 'partial'}:
@@ -865,6 +1095,27 @@ def collect(args):
                 result_status['head_scan_pages'] = head['head_scan_pages']
                 result_status['head_scan_parsed'] = head['head_scan_parsed']
                 result_status['backfill_status'] = result_status.get('status')
+                result_status['backfill_mode'] = 'drain_queue_only' if use_drain_only else 'full'
+                if 'pending_before' in head or 'pending_before' in result_status:
+                    result_status['pending_before'] = head.get('pending_before', result_status.get('pending_before', 0))
+                    result_status['pending_added'] = int(head.get('pending_added') or 0) + int(result_status.get('pending_added') or 0)
+                    result_status['pending_completed'] = int(head.get('pending_completed') or 0) + int(result_status.get('pending_completed') or 0)
+                    head_fetched = head.get('pending_completed_fetched', head.get('pending_completed') or 0)
+                    bf_fetched = result_status.get('pending_completed_fetched', result_status.get('pending_completed') or 0)
+                    result_status['pending_completed_fetched'] = int(head_fetched or 0) + int(bf_fetched or 0)
+                    result_status['pending_completed_reused'] = int(head.get('pending_completed_reused') or 0) + int(result_status.get('pending_completed_reused') or 0)
+                    result_status['pending_cache_dequeued'] = int(head.get('pending_cache_dequeued') or 0) + int(result_status.get('pending_cache_dequeued') or 0)
+                    result_status['pending_expired_pruned'] = int(head.get('pending_expired_pruned') or 0) + int(result_status.get('pending_expired_pruned') or 0)
+                    head_drained = head.get('pending_drained')
+                    bf_drained = result_status.get('pending_drained')
+                    if head_drained is not None or bf_drained is not None:
+                        result_status['pending_drained'] = int(head_drained or 0) + int(bf_drained or 0)
+                    else:
+                        result_status['pending_drained'] = (
+                            result_status['pending_completed']
+                            + result_status['pending_cache_dequeued']
+                            + result_status['pending_expired_pruned']
+                        )
                 if result_status.get('status') == 'failed':
                     # A failed historical turn does not erase this run's
                     # successful newest-page read. Keep errors and pending.
@@ -880,7 +1131,7 @@ def collect(args):
                 result_status['source_retry_after'] = None
             elif prior_source.get('last_list_read_at'):
                 result_status['last_list_read_at'] = prior_source['last_list_read_at']
-            if not result_status.get('pages', 0) and result_status.get('status') in {'failed', 'partial'} and identifier not in completed_heads:
+            if not result_status.get('pages', 0) and not use_drain_only and result_status.get('status') in {'failed', 'partial'} and identifier not in completed_heads:
                 failures = int(prior_source.get('consecutive_list_failures') or 0) + 1
                 result_status['consecutive_list_failures'] = failures
                 if failures >= 2:
@@ -917,7 +1168,19 @@ def collect(args):
         write_report(args.data_dir, 0 if all(s.get('status') in {'ok', 'deferred', 'blocked'} for s in state['sources'].values()) else 2,
                      state, source_filter=selected, pack_name=source_pack, emit_summary=False)
     code = 0 if all(s.get('status') in {'ok', 'deferred', 'blocked'} for s in state['sources'].values()) else 2
-    write_report(args.data_dir, code, state, source_filter=selected, pack_name=source_pack)
+    reuse_preview = estimate_sdei_comid_reuse(
+        state,
+        baseline=baseline,
+        refresh_hours=getattr(args, 'refresh_hours', 72),
+    )
+    write_report(
+        args.data_dir,
+        code,
+        state,
+        source_filter=selected,
+        pack_name=source_pack,
+        reuse_preview=reuse_preview,
+    )
 
 
 if __name__ == '__main__':

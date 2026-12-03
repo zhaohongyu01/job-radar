@@ -658,9 +658,226 @@ class FreshnessTests(unittest.TestCase):
                 )
             summary_md = report_path.read_text(encoding='utf-8')
             self.assertIn('山财大具体岗位', summary_md)
-            self.assertIn('成功补齐 -5', summary_md)
+            self.assertIn('实抓补齐 -5', summary_md)
+            self.assertIn('跨校复用 -0', summary_md)
             self.assertIn('过期移除 -40', summary_md)
             self.assertIn('剩余 0', summary_md)
+
+    def test_drain_queue_only_skips_list_pagination_and_prunes_expired_separately(self):
+        with TemporaryDirectory() as tmp:
+            now_dt = dt.datetime.now(c.TZ)
+            now = now_dt.isoformat(timespec='seconds')
+            today = now_dt.date().isoformat()
+            past_end = (now_dt.date() - dt.timedelta(days=5)).isoformat()
+            future_end = (now_dt.date() + dt.timedelta(days=30)).isoformat()
+            sid = 'jobsdufe-positions'
+            pending = [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/exp-{i}',
+                    'title': f'过期企业{i} · 岗位',
+                    'published_at': past_end,
+                    'kind': '具体岗位',
+                    'structured': {'companyName': f'过期企业{i}', 'jobsort2': '岗位', 'endtime': past_end},
+                    'detail_queued_at': (now_dt - dt.timedelta(days=10)).isoformat(timespec='seconds'),
+                }
+                for i in range(3)
+            ] + [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/act-{i}',
+                    'title': f'活跃企业{i} · 研发工程师',
+                    'published_at': today,
+                    'kind': '具体岗位',
+                    'structured': {'companyName': f'活跃企业{i}', 'jobsort2': '研发工程师', 'endtime': future_end},
+                    'detail_queued_at': (now_dt - dt.timedelta(days=2)).isoformat(timespec='seconds'),
+                }
+                for i in range(4)
+            ]
+            c.atomic_json(
+                Path(tmp) / 'state.json',
+                {
+                    'jobs': {},
+                    'sources': {
+                        sid: {
+                            'id': sid,
+                            'resume_page': 14,
+                            'patrol_page': 2,
+                            'total_items': 1238,
+                            'list_complete': False,
+                        }
+                    },
+                    'pending': {sid: pending},
+                    'last_run_at': now,
+                },
+            )
+            detail_calls = []
+
+            def fake_fetch(url, **kwargs):
+                detail_calls.append(url)
+                return (
+                    '<div id="zoom"><p>单位名称：活跃企业</p><p>工作地点：山东省济南市</p>'
+                    '<p>学历要求：本科及以上</p><p>岗位职责：负责核心系统研发与测试工作。</p></div>'
+                )
+
+            args = SimpleNamespace(
+                data_dir=tmp,
+                public_dir=tmp,
+                sources=sid,
+                pages=2,
+                days=30,
+                refresh_hours=72,
+                nankai_area=0,
+                target_city='',
+                offerjack_pages=1,
+                probe_budget=10,
+                state_only=True,
+                head_only=False,
+                drain_queue_only=True,
+                deep_scan=False,
+            )
+            with patch.object(c, 'sdei_list', side_effect=AssertionError('must not read list pages in drain-queue-only mode')), \
+                 patch.object(c, 'fetch', side_effect=fake_fetch):
+                code = c.run(args)
+
+            self.assertEqual(code, 0)
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            st = state['sources'][sid]
+            self.assertEqual(st['status'], 'ok')
+            self.assertEqual(st['pages'], 0)
+            self.assertEqual(st['resume_page'], 14)
+            self.assertTrue(st.get('drain_queue_only'))
+            self.assertEqual(len(detail_calls), 4)
+            self.assertTrue(all('exp-' not in u for u in detail_calls))
+            self.assertEqual(st['pending_before'], 7)
+            self.assertEqual(st['pending_added'], 0)
+            self.assertEqual(st['pending_completed'], 4)
+            self.assertEqual(st['pending_completed_fetched'], 4)
+            self.assertEqual(st['pending_completed_reused'], 0)
+            self.assertEqual(st['pending_cache_dequeued'], 0)
+            self.assertEqual(st['pending_expired_pruned'], 3)
+            self.assertEqual(st['pending_drained'], 7)
+            self.assertEqual(st['pending_details'], 0)
+
+    def test_same_school_cache_dequeue_is_counted_separately_from_fetched(self):
+        with TemporaryDirectory() as tmp:
+            now_dt = dt.datetime.now(c.TZ)
+            now = now_dt.isoformat(timespec='seconds')
+            today = now_dt.date().isoformat()
+            future_end = (now_dt.date() + dt.timedelta(days=30)).isoformat()
+            sid = 'jobsdufe-positions'
+            url = 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/cached-1'
+            queued_item = {
+                'url': url,
+                'title': '本校已核实企业 · 算法工程师',
+                'published_at': today,
+                'kind': '具体岗位',
+                'structured': {'companyName': '本校已核实企业', 'jobsort2': '算法工程师', 'endtime': future_end},
+                'detail_queued_at': (now_dt - dt.timedelta(days=1)).isoformat(timespec='seconds'),
+            }
+            from collection_plan import listing_signature
+            existing_job = {
+                'id': c.item_id(queued_item),
+                'source_id': sid,
+                'source_url': url,
+                'title': queued_item['title'],
+                'company': '本校已核实企业',
+                'kind': '具体岗位',
+                'published_at': today,
+                'first_seen_at': now,
+                'last_verified_at': now,
+                'detail_verified_at': now,
+                'detail_verification': 'verified',
+                'cities': ['济南'],
+                'deadline': future_end,
+                'body': '已核实详情内容。',
+                'listing_signature': listing_signature(queued_item),
+            }
+            c.atomic_json(
+                Path(tmp) / 'state.json',
+                {
+                    'jobs': {existing_job['id']: existing_job},
+                    'sources': {sid: {'id': sid, 'status': 'ok'}},
+                    'pending': {sid: [queued_item]},
+                    'last_run_at': now,
+                },
+            )
+            args = SimpleNamespace(
+                data_dir=tmp,
+                public_dir=tmp,
+                sources=sid,
+                pages=1,
+                days=30,
+                history_days=180,
+                refresh_hours=72,
+                nankai_area=0,
+                target_city='',
+                offerjack_pages=1,
+                probe_budget=0,
+                state_only=True,
+                head_only=False,
+                drain_queue_only=True,
+                deep_scan=False,
+            )
+            with patch.object(c, 'fetch', side_effect=AssertionError('must not fetch fresh same-school cached detail')):
+                code = c.run(args)
+            self.assertEqual(code, 0)
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            st = state['sources'][sid]
+            self.assertEqual(st['parsed'], 0)
+            self.assertEqual(st['cached'], 1)
+            self.assertEqual(st['pending_before'], 1)
+            self.assertEqual(st['pending_added'], 0)
+            self.assertEqual(st['pending_completed'], 0)
+            self.assertEqual(st['pending_completed_fetched'], 0)
+            self.assertEqual(st['pending_completed_reused'], 0)
+            self.assertEqual(st['pending_cache_dequeued'], 1)
+            self.assertEqual(st['pending_expired_pruned'], 0)
+            self.assertEqual(st['pending_drained'], 1)
+            self.assertEqual(st['pending_details'], 0)
+
+    def test_scan_plan_interleaves_high_backlog_3_to_1_with_runnable_normal_and_rotates(self):
+        schools = [
+            {'id': 's1-positions', 'adapter': 'sdei', 'channel': 'positions', 'school': 's1'},
+            {'id': 's2-positions', 'adapter': 'sdei', 'channel': 'positions', 'school': 's2'},
+            {'id': 's3-positions', 'adapter': 'sdei', 'channel': 'positions', 'school': 's3'},
+            {'id': 's4-positions', 'adapter': 'sdei', 'channel': 'positions', 'school': 's4'},
+            {'id': 's1-announcements', 'adapter': 'sdei', 'channel': 'announcements', 'school': 's1'},
+            {'id': 's2-announcements', 'adapter': 'sdei', 'channel': 'announcements', 'school': 's2'},
+            {'id': 's3-announcements', 'adapter': 'sdei', 'channel': 'announcements', 'school': 's3'},
+        ]
+        pending_counts = {
+            's1-positions': 479,
+            's2-positions': 305,
+            's3-positions': 255,
+            's4-positions': 120,
+            's1-announcements': 2,
+            's2-announcements': 0,
+            's3-announcements': 0,
+        }
+        last_bf = {
+            's1-positions': '2026-12-01T00:45:00+08:00',
+            's2-positions': '2026-11-30T10:00:00+08:00',
+            's3-positions': '2026-12-01T00:45:00+08:00',
+            's4-positions': '2026-12-02T17:00:00+08:00',
+            's1-announcements': '2026-11-29T00:00:00+08:00',
+            's2-announcements': '2026-11-28T00:00:00+08:00',
+            's3-announcements': '2026-11-30T00:00:00+08:00',
+        }
+        plan = scan_plan(
+            schools,
+            lambda s: s['id'],
+            freshness_first=True,
+            backfill_priority=lambda s: (last_bf[s['id']], s['id']),
+            pending_counts=pending_counts,
+            active_sdei_schools={'s1', 's3'},  # s2-announcements is rotation-deferred
+        )
+        backfills = [s['id'] for s, head in plan if not head]
+        # High backlog ordered by (last_bf, -pending): s2(Nov30), s1(Dec1, 479), s3(Dec1, 255), s4(Dec2)
+        # Runnable normal ordered ahead of inactive s2-announcements: s1-ann, s3-ann, then s2-ann
+        # Interleaved 3:1 -> [s2-pos, s1-pos, s3-pos, s1-ann, s4-pos, s3-ann, s2-ann]
+        self.assertEqual(
+            backfills,
+            ['s2-positions', 's1-positions', 's3-positions', 's1-announcements', 's4-positions', 's3-announcements', 's2-announcements'],
+        )
 
 
 if __name__ == '__main__':

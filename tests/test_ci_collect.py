@@ -340,6 +340,8 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('--sdei-group', out)
         self.assertIn('--deep-scan', out)
         self.assertIn('--force-positions', out)
+        self.assertIn('--drain-queue-only', out)
+        self.assertIn('--sdei-session-dir', out)
 
     def test_validate_result_accepts_deferred_and_blocked_sources(self):
         started = dt.datetime(2026, 9, 15, 10, 0, 0, tzinfo=c.TZ)
@@ -668,6 +670,438 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(called, ['scu-talks'])
             saved = ci.read_json(directory / 'state.json')
             self.assertEqual(saved['sources']['scu-talks']['status'], 'ok')
+
+    def test_recover_source_preserves_expired_pruned_from_checkpoint(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            sid = 'jobsdufe-positions'
+            source = next(s for s in ci.SOURCES if s['id'] == sid)
+            prior_pending = [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/{i}',
+                    'title': f'测试岗位{i}',
+                    'published_at': '2026-11-20',
+                    'detail_queued_at': '2026-11-20T08:00:00+08:00',
+                }
+                for i in range(1, 6)
+            ]
+            # Items 1 & 2 pruned as expired before detail fetches; item 3 verified; items 4 & 5 still pending at timeout
+            ci.atomic_json(directory / 'checkpoint.json', {
+                'run_at': '2026-12-03T09:00:00+08:00',
+                'source': dict(source, pages=0, drain_queue_only=True),
+                'pending': prior_pending[2:],
+                'expired_pruned_urls': [prior_pending[0]['url'], prior_pending[1]['url']],
+            })
+            done_job = {'id': 'j3', 'source_id': sid, 'source_url': prior_pending[2]['url'], 'title': '岗位3'}
+            (directory / 'progress.jsonl').write_text(
+                json.dumps({'url': prior_pending[2]['url'], 'job': done_job, 'verified': True}, ensure_ascii=False) + '\n',
+                encoding='utf-8',
+            )
+            prior = {'jobs': {}, 'sources': {}, 'pending': {sid: prior_pending}, 'last_run_at': '2026-12-03T08:00:00+08:00'}
+            ci.atomic_json(directory / 'state.json', prior)
+            recovered = ci.recover_source(directory, source, prior, '2026-12-03T09:00:00+08:00', -1, True)
+            st = recovered['sources'][sid]
+            self.assertEqual(st['status'], 'partial')
+            self.assertEqual(st['pending_before'], 5)
+            self.assertEqual(st['pending_completed'], 1)
+            self.assertEqual(st['pending_completed_fetched'], 1)
+            self.assertEqual(st['pending_completed_reused'], 0)
+            self.assertEqual(st['pending_expired_pruned'], 2)
+            self.assertEqual(st['pending_drained'], 3)
+            self.assertEqual(st['pending_details'], 2)
+
+    def test_ci_collect_drain_queue_only_caps_budget_at_60s_and_combines_round_deltas(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            sid = 'jobsdufe-positions'
+            now = dt.datetime.now(ci.TZ).isoformat(timespec='seconds')
+            prior_pending = [
+                {'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/{i}', 'detail_queued_at': '2026-11-20T08:00:00+08:00'}
+                for i in range(45)
+            ]
+            ci.atomic_json(directory / 'state.json', {
+                'jobs': {},
+                'sources': {},
+                'pending': {sid: prior_pending},
+                'last_run_at': now,
+            })
+            invocations = []
+
+            def fake_run_source(source, prior, args, budget):
+                invocations.append((args.head_only, getattr(args, 'drain_queue_only', False), budget, bool(getattr(args, 'sdei_session_dir', ''))))
+                if args.head_only:
+                    added = prior_pending + [
+                        {'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/new-1', 'detail_queued_at': now},
+                        {'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/new-2', 'detail_queued_at': now},
+                    ]
+                    return {
+                        'jobs': {},
+                        'sources': {sid: dict(source, status='ok', pages=1, parsed=1, cached=0, errors=[], last_attempt_at=now, last_success_at=now, head_scan_at=now, pending_before=45, pending_added=2, pending_completed=0, pending_completed_fetched=0, pending_completed_reused=0, pending_expired_pruned=0, pending_drained=0, pending_details=47)},
+                        'pending': {sid: added},
+                        'last_run_at': now,
+                    }
+                # Backfill drain turn: completes 10, prunes 5 expired -> 32 left
+                left = prior['pending'][sid][15:]
+                return {
+                    'jobs': {},
+                    'sources': {sid: dict(source, status='partial', pages=0, parsed=10, cached=0, errors=[], last_attempt_at=now, last_success_at=now, pending_before=47, pending_added=0, pending_completed=10, pending_completed_fetched=10, pending_completed_reused=0, pending_expired_pruned=5, pending_drained=15, pending_details=len(left))},
+                    'pending': {sid: left},
+                    'last_run_at': now,
+                }
+
+            args = SimpleNamespace(
+                data_dir=directory, sources=sid, source_pack='',
+                freshness_first=True, shard_budget=1200, source_budget=90, deep_scan=False, refresh_hours=72,
+            )
+            with patch.object(ci, 'run_source', side_effect=fake_run_source):
+                ci.collect(args)
+
+            self.assertEqual(len(invocations), 2)
+            # 1st call: head_only=True, drain_queue_only=False, shared session dir passed
+            self.assertEqual(invocations[0][0], True)
+            self.assertEqual(invocations[0][1], False)
+            self.assertEqual(invocations[0][3], True)
+            # 2nd call: head_only=False, drain_queue_only=True, budget capped to <= 60s
+            self.assertEqual(invocations[1][0], False)
+            self.assertEqual(invocations[1][1], True)
+            self.assertLessEqual(invocations[1][2], 60.0)
+
+            saved = ci.read_json(directory / 'state.json')
+            st = saved['sources'][sid]
+            self.assertEqual(st['backfill_mode'], 'drain_queue_only')
+            self.assertEqual(st['pending_before'], 45)
+            self.assertEqual(st['pending_added'], 2)
+            self.assertEqual(st['pending_completed'], 10)
+            self.assertEqual(st['pending_completed_fetched'], 10)
+            self.assertEqual(st['pending_completed_reused'], 0)
+            self.assertEqual(st['pending_expired_pruned'], 5)
+            self.assertEqual(st['pending_details'], 32)
+            # Temp session directory must be cleaned up after collect() finishes
+            self.assertFalse(any(p.name.startswith('sdei-session-') for p in directory.iterdir()))
+
+    def test_estimate_sdei_comid_reuse_preview_reports_hits_and_skips_conflicts(self):
+        now = dt.datetime(2026, 12, 3, 9, 0, 0, tzinfo=ci.TZ)
+        fresh_ts = '2026-12-02T12:00:00+08:00'
+        stale_ts = '2026-11-28T12:00:00+08:00'
+        baseline = {
+            'jobs': {
+                # Fresh real-fetched comid 55893 at sdfmu -> valid cross-school match for jobsdufe & qlu
+                'v1': {
+                    'id': 'v1', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/55893',
+                    'company': '测试科技', 'title': '测试科技 · 研发工程师',
+                    'cities': ['济南'], 'deadline': '2027-02-28',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '测试科技', 'jobsort2': '研发工程师', 'endtime': '2027-02-28'},
+                },
+                # Stale (>72h) comid 55894 -> must NOT hit
+                'v2': {
+                    'id': 'v2', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/55894',
+                    'company': '旧企业', 'title': '旧企业 · 会计',
+                    'cities': ['济南'], 'deadline': '2027-02-28',
+                    'detail_verification': 'verified', 'detail_verified_at': stale_ts,
+                    'structured': {'companyName': '旧企业', 'jobsort2': '会计', 'endtime': '2027-02-28'},
+                },
+                # Already-reused record comid 55895 -> must NOT chain-reuse
+                'v3': {
+                    'id': 'v3', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/55895',
+                    'company': '链式企业', 'title': '链式企业 · 销售',
+                    'cities': ['青岛'], 'deadline': '2027-02-28',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'detail_source_mode': 'reused',
+                    'structured': {'companyName': '链式企业', 'jobsort2': '销售', 'endtime': '2027-02-28'},
+                },
+            },
+            'pending': {
+                'jobsdufe-positions': [
+                    # Hit!
+                    {'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/55893', 'structured': {'companyName': '测试科技', 'jobsort2': '研发工程师', 'areaString': '山东省济南市', 'endtime': '2027-02-28'}},
+                    # Stale miss
+                    {'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/55894', 'structured': {'companyName': '旧企业', 'jobsort2': '会计'}},
+                    # Chained-reuse miss
+                    {'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/55895', 'structured': {'companyName': '链式企业', 'jobsort2': '销售'}},
+                ],
+                'qlu-positions': [
+                    # Conflict (city Qingdao vs Jinan) -> skipped as conflict!
+                    {'url': 'https://school.gxjy.sdei.edu.cn/qlu/school/companyissueinfo/edit1/55893', 'structured': {'companyName': '测试科技', 'jobsort2': '研发工程师', 'areaString': '山东省青岛市', 'endtime': '2027-02-28'}},
+                ],
+                'sdfmu-positions': [
+                    # Same school -> not a cross-school hit
+                    {'url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/55893', 'structured': {'companyName': '测试科技', 'jobsort2': '研发工程师'}},
+                ],
+            },
+        }
+        preview = ci.estimate_sdei_comid_reuse({'jobs': {}, 'pending': {}}, baseline=baseline, refresh_hours=72, now=now)
+        self.assertEqual(preview['total_pending_positions'], 5)
+        self.assertEqual(preview['unique_pending_comids'], 3)
+        self.assertEqual(preview['reusable_pending_items'], 1)
+        self.assertEqual(preview['reusable_unique_comids'], 1)
+        self.assertEqual(preview['conflict_skipped'], 1)
+        self.assertEqual(preview['reusable_by_source']['jobsdufe-positions'], {'reusable': 1, 'total': 3})
+
+    def test_high_backlog_drain_runs_even_when_school_not_in_active_sdei_group(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            now = dt.datetime.now(ci.TZ).isoformat(timespec='seconds')
+            prior_pending = [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/{i}',
+                    'title': f'积压岗位{i}',
+                    'published_at': '2026-11-20',
+                    'detail_queued_at': '2026-11-20T08:00:00+08:00',
+                }
+                for i in range(45)
+            ]
+            # Two selected sources so is_single_explicit_source=False, and jobsdufe is NOT in active_sdei_schools,
+            # while prior status is 'ok' with list_complete=True (so pos_needs_catchup is False).
+            ci.atomic_json(directory / 'state.json', {
+                'jobs': {},
+                'sources': {
+                    'jobsdufe-positions': {'status': 'ok', 'list_complete': True, 'last_success_at': now, 'errors': []},
+                    'qlu-positions': {'status': 'ok', 'list_complete': True, 'last_success_at': now, 'errors': []},
+                },
+                'pending': {'jobsdufe-positions': prior_pending, 'qlu-positions': []},
+                'last_run_at': now,
+            })
+            backfill_calls = []
+
+            def fake_run_source(source, prior, args, budget):
+                sid = source['id']
+                if args.head_only:
+                    return {
+                        'jobs': {},
+                        'sources': {sid: {
+                            'id': sid, 'name': source['name'], 'status': 'ok', 'pages': 1, 'parsed': 0,
+                            'head_scan_at': now, 'pending_before': len(prior['pending'].get(sid, [])),
+                            'pending_added': 0, 'pending_completed': 0, 'pending_completed_fetched': 0,
+                            'pending_completed_reused': 0, 'pending_expired_pruned': 0,
+                            'pending_drained': 0, 'pending_details': len(prior['pending'].get(sid, [])),
+                            'list_complete': True, 'last_success_at': now, 'errors': [],
+                        }},
+                        'pending': {sid: prior['pending'].get(sid, [])},
+                        'last_run_at': now,
+                    }
+                backfill_calls.append((sid, getattr(args, 'drain_queue_only', False), budget))
+                remaining = prior['pending'].get(sid, [])[5:]
+                return {
+                    'jobs': {},
+                    'sources': {sid: {
+                        'id': sid, 'name': source['name'], 'status': 'ok', 'pages': 0, 'parsed': 5,
+                        'pending_before': len(prior['pending'].get(sid, [])), 'pending_added': 0,
+                        'pending_completed': 5, 'pending_completed_fetched': 5, 'pending_completed_reused': 0,
+                        'pending_expired_pruned': 0, 'pending_drained': 5, 'pending_details': len(remaining),
+                        'list_complete': True, 'last_success_at': now, 'errors': [],
+                    }},
+                    'pending': {sid: remaining},
+                    'last_run_at': now,
+                }
+
+            args = SimpleNamespace(
+                data_dir=directory, sources='jobsdufe-positions,qlu-positions', source_pack='',
+                freshness_first=True, shard_budget=300, source_budget=180, deep_scan=False,
+            )
+            with patch.object(ci.collector, 'get_active_sdei_schools', return_value=({'qlu'}, 1)), \
+                 patch.object(ci, 'run_source', side_effect=fake_run_source):
+                ci.collect(args)
+            self.assertIn(('jobsdufe-positions', True, 60.0), backfill_calls)
+            saved = ci.read_json(directory / 'state.json')
+            self.assertEqual(saved['sources']['jobsdufe-positions']['backfill_mode'], 'drain_queue_only')
+            self.assertEqual(saved['sources']['jobsdufe-positions']['pending_completed_fetched'], 5)
+
+    def test_periodic_checkpoint_preserves_expired_pruned_and_cache_dequeued_on_timeout(self):
+        class _SimulatedWorkerTimeout(BaseException):
+            pass
+
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            now_dt = dt.datetime.now(ci.TZ)
+            now = now_dt.isoformat(timespec='seconds')
+            today = now_dt.date().isoformat()
+            past_end = (now_dt.date() - dt.timedelta(days=5)).isoformat()
+            future_end = (now_dt.date() + dt.timedelta(days=30)).isoformat()
+            sid = 'jobsdufe-positions'
+            source = next(s for s in ci.SOURCES if s['id'] == sid)
+
+            expired_item = {
+                'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/exp-0',
+                'title': '过期企业 · 会计',
+                'published_at': past_end,
+                'kind': '具体岗位',
+                'structured': {'companyName': '过期企业', 'jobsort2': '会计', 'endtime': past_end},
+                'detail_queued_at': (now_dt - dt.timedelta(days=10)).isoformat(timespec='seconds'),
+            }
+            cached_item = {
+                'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/cache-0',
+                'title': '缓存企业 · 财务',
+                'published_at': today,
+                'kind': '具体岗位',
+                'structured': {'companyName': '缓存企业', 'jobsort2': '财务', 'endtime': future_end},
+                'detail_queued_at': (now_dt - dt.timedelta(days=3)).isoformat(timespec='seconds'),
+            }
+            from collection_plan import listing_signature
+            cached_job = {
+                'id': ci.collector.item_id(cached_item),
+                'source_id': sid,
+                'source_url': cached_item['url'],
+                'title': cached_item['title'],
+                'company': '缓存企业',
+                'kind': '具体岗位',
+                'published_at': today,
+                'first_seen_at': now,
+                'last_verified_at': now,
+                'detail_verified_at': now,
+                'detail_verification': 'verified',
+                'cities': ['济南'],
+                'deadline': future_end,
+                'body': '已核实内容。',
+                'listing_signature': listing_signature(cached_item),
+            }
+            active_items = [
+                {
+                    'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/act-{i}',
+                    'title': f'活跃企业{i} · 研发工程师',
+                    'published_at': today,
+                    'kind': '具体岗位',
+                    'structured': {'companyName': f'活跃企业{i}', 'jobsort2': '研发工程师', 'endtime': future_end},
+                    'detail_queued_at': (now_dt - dt.timedelta(days=2)).isoformat(timespec='seconds'),
+                }
+                for i in range(1, 12)  # 11 active: 10 succeed -> triggers checkpoint_progress(), 11th times out
+            ]
+            prior_pending = [expired_item, cached_item] + active_items  # 13 total
+            prior = {
+                'jobs': {cached_job['id']: cached_job},
+                'sources': {sid: {'id': sid, 'status': 'ok'}},
+                'pending': {sid: prior_pending},
+                'last_run_at': now,
+            }
+            ci.atomic_json(directory / 'state.json', prior)
+
+            fetch_count = 0
+
+            def fake_fetch(url, **kwargs):
+                nonlocal fetch_count
+                fetch_count += 1
+                if fetch_count > 10:
+                    raise _SimulatedWorkerTimeout('simulated 60s NAS timeout after 10 fetches')
+                return (
+                    '<div id="zoom"><p>单位名称：测试科技</p><p>工作地点：山东省济南市</p>'
+                    f'<p>学历要求：本科及以上</p><p>截止时间：{future_end}</p>'
+                    '<p>岗位职责：负责核心系统研发与测试工作。</p></div>'
+                )
+
+            args = SimpleNamespace(
+                data_dir=directory,
+                public_dir=directory / 'public',
+                sources=sid,
+                pages=1,
+                days=30,
+                history_days=180,
+                refresh_hours=72,
+                nankai_area=0,
+                target_city='',
+                offerjack_pages=1,
+                probe_budget=0,
+                state_only=True,
+                head_only=False,
+                drain_queue_only=True,
+                deep_scan=False,
+            )
+            with patch.object(ci.collector, 'fetch', side_effect=fake_fetch):
+                with self.assertRaises(_SimulatedWorkerTimeout):
+                    ci.collector.run(args)
+
+            # Periodic checkpoint at 10 MUST still contain both expired_pruned_urls and cache_dequeued_urls
+            ckpt = ci.read_json(directory / 'checkpoint.json')
+            self.assertEqual(ckpt['expired_pruned_urls'], [expired_item['url']])
+            self.assertEqual(ckpt['cache_dequeued_urls'], [cached_item['url']])
+
+            recovered = ci.recover_source(directory, source, prior, now, -1, True)
+            st = recovered['sources'][sid]
+            self.assertEqual(st['status'], 'partial')
+            self.assertEqual(st['pending_before'], 13)
+            self.assertEqual(st['pending_completed'], 10)
+            self.assertEqual(st['pending_completed_fetched'], 10)
+            self.assertEqual(st['pending_completed_reused'], 0)
+            self.assertEqual(st['pending_cache_dequeued'], 1)
+            self.assertEqual(st['pending_expired_pruned'], 1)
+            self.assertEqual(st['pending_drained'], 12)
+            self.assertEqual(st['pending_details'], 1)
+
+    def test_estimate_sdei_comid_reuse_reads_companyname_and_requires_both_company_and_role(self):
+        now = dt.datetime(2026, 12, 3, 9, 0, 0, tzinfo=ci.TZ)
+        fresh_ts = '2026-12-02T12:00:00+08:00'
+        baseline = {
+            'jobs': {
+                # Lowercase companyname='甲公司'
+                'v1': {
+                    'id': 'v1', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/60001',
+                    'title': '甲公司 · 研发工程师',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyname': '甲公司', 'jobsort2': '研发工程师'},
+                },
+                # Lowercase companyname='丙科技' matching pending unitName='丙科技'
+                'v2': {
+                    'id': 'v2', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/60002',
+                    'title': '丙科技 · 算法工程师',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyname': '丙科技', 'jobsort2': '算法工程师'},
+                },
+                # Valid verified job for missing-field checks
+                'v3': {
+                    'id': 'v3', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/60003',
+                    'title': '丁科技 · 运维工程师',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '丁科技', 'jobsort2': '运维工程师'},
+                },
+                'v4': {
+                    'id': 'v4', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/60004',
+                    'title': '戊科技 · 财务专员',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '戊科技', 'jobsort2': '财务专员'},
+                },
+            },
+            'pending': {
+                'jobsdufe-positions': [
+                    # Different company via lowercase companyname -> MUST conflict, NOT reuse
+                    {
+                        'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/60001',
+                        'title': '乙公司 · 研发工程师',
+                        'structured': {'companyname': '乙公司', 'jobsort2': '研发工程师'},
+                    },
+                    # Matching company across companyname/unitName variants -> MUST reuse
+                    {
+                        'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/60002',
+                        'title': '丙科技 · 算法工程师',
+                        'structured': {'unitName': '丙科技', 'jobsort2': '算法工程师'},
+                    },
+                    # Missing company on pending side -> MUST NOT reuse
+                    {
+                        'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/60003',
+                        'title': '运维工程师',
+                        'structured': {'jobsort2': '运维工程师'},
+                    },
+                    # Missing role on pending side (no jobsort2/jobName and title has no '·') -> MUST NOT reuse
+                    {
+                        'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/60004',
+                        'title': '戊科技',
+                        'structured': {'companyName': '戊科技'},
+                    },
+                ],
+            },
+        }
+        preview = ci.estimate_sdei_comid_reuse({'jobs': {}, 'pending': {}}, baseline=baseline, refresh_hours=72, now=now)
+        self.assertEqual(preview['total_pending_positions'], 4)
+        self.assertEqual(preview['reusable_pending_items'], 1)
+        self.assertEqual(preview['reusable_unique_comids'], 1)
+        self.assertEqual(preview['conflict_skipped'], 1)
+        self.assertEqual(preview['missing_field_skipped'], 2)
+        self.assertEqual(preview['reusable_by_source']['jobsdufe-positions'], {'reusable': 1, 'total': 4})
 
 
 if __name__ == '__main__':

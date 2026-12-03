@@ -2419,5 +2419,55 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse(any('tjyh_2026' in (lk.get('url') or '') for lk in row.get('links') or []))
         self.assertTrue(any('bankoftianjin.zhaopin.com' in (lk.get('url') or '') for lk in row.get('links') or []))
 
+    def test_shared_sdei_session_reuses_cookies_across_subprocesses_and_evicts_on_403(self):
+        import http.cookiejar
+
+        with TemporaryDirectory() as tmp:
+            session_dir = Path(tmp) / 'sdei-session'
+            c.configure_sdei_session_dir(session_dir)
+            try:
+                open_calls = []
+
+                class DummyResp:
+                    def __enter__(self):
+                        ck = http.cookiejar.Cookie(
+                            version=0, name='app_source', value='testval',
+                            port=None, port_specified=False,
+                            domain='school.gxjy.sdei.edu.cn', domain_specified=True, domain_initial_dot=False,
+                            path='/', path_specified=True, secure=True, expires=None, discard=True,
+                            comment=None, comment_url=None, rest={}, rfc2109=False,
+                        )
+                        c.COOKIE_JAR.set_cookie(ck)
+                        return self
+
+                    def __exit__(self, *a):
+                        return False
+
+                    def read(self, n=-1):
+                        return b'<html>ok</html>'
+
+                def fake_open(req, timeout=10):
+                    open_calls.append(req.full_url)
+                    return DummyResp()
+
+                with patch.object(c.collector_runtime, 'pace') as mock_pace, patch.object(c.OPENER, 'open', side_effect=fake_open):
+                    c.warm_sdei_session('jobsdufe')
+                self.assertEqual(len(open_calls), 1)
+                self.assertEqual(mock_pace.call_count, 1)
+
+                # Simulate a fresh worker subprocess loading the same run-scoped session dir
+                c.configure_sdei_session_dir(session_dir)
+                with patch.object(c.collector_runtime, 'pace', side_effect=AssertionError('must not re-warm')) as _, \
+                     patch.object(c.OPENER, 'open', side_effect=AssertionError('must not hit network')):
+                    c.warm_sdei_session('jobsdufe')
+
+                # HTTP 403 immediately evicts the school from both in-memory set and persisted warmed.json
+                c.invalidate_sdei_session('https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/list1')
+                self.assertNotIn('jobsdufe', c._sdei_sessions)
+                warmed = json.loads((session_dir / 'warmed.json').read_text(encoding='utf-8'))
+                self.assertNotIn('jobsdufe', warmed.get('schools', {}))
+            finally:
+                c.configure_sdei_session_dir('')
+
 
 if __name__=='__main__': unittest.main()

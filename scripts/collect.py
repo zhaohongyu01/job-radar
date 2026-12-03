@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -468,7 +469,11 @@ class HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(HTTPSConnection,req,context=self._context)
 
 
-OPENER=urllib.request.build_opener(HTTPSHandler(), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+COOKIE_JAR=http.cookiejar.CookieJar()
+OPENER=urllib.request.build_opener(HTTPSHandler(), urllib.request.HTTPCookieProcessor(COOKIE_JAR))
+_sdei_session_dir: Path | None = None
+_SDEI_SESSION_TTL_SECONDS = 2 * 3600
+_sdei_session_lock = threading.Lock()
 
 
 class Node:
@@ -620,6 +625,8 @@ def fetch(url, form=None, timeout=18, retries=1, referer='', extra_headers=None,
                     continue
             return raw.decode('utf-8', 'replace')
         except Exception as error:
+            if getattr(error, 'code', None) in {401, 403, 420, 429}:
+                invalidate_sdei_session(url)
             request_diagnostic(error, url, request_stage, 'POST' if form is not None else 'GET', started)
             if not retry_request(url, error, attempt, retries):
                 raise
@@ -771,11 +778,102 @@ def sdu_list(html, base):
 _sdei_sessions = set()
 
 
+def _sdei_cookie_present():
+    return any(
+        (ck.domain or '').lstrip('.').endswith('school.gxjy.sdei.edu.cn')
+        for ck in COOKIE_JAR
+    )
+
+
+def _load_warmed_schools(session_dir):
+    warmed_path = session_dir / 'warmed.json'
+    if not warmed_path.exists():
+        return {}
+    try:
+        payload = json.loads(warmed_path.read_text(encoding='utf-8'))
+        raw = payload.get('schools') if isinstance(payload, dict) else {}
+        if not isinstance(raw, dict):
+            return {}
+        now_dt = dt.datetime.now(TZ)
+        fresh = {}
+        for school, stamp in raw.items():
+            try:
+                if (now_dt - dt.datetime.fromisoformat(str(stamp))).total_seconds() <= _SDEI_SESSION_TTL_SECONDS:
+                    fresh[str(school)] = str(stamp)
+            except (TypeError, ValueError):
+                continue
+        return fresh
+    except Exception:
+        return {}
+
+
+def _persist_sdei_session(school=None, evict=False):
+    if not _sdei_session_dir:
+        return
+    with _sdei_session_lock:
+        try:
+            _sdei_session_dir.mkdir(parents=True, exist_ok=True)
+            cookies_path = _sdei_session_dir / 'cookies.txt'
+            tmp_cookie = _sdei_session_dir / f'cookies.{os.getpid()}.tmp'
+            if isinstance(COOKIE_JAR, http.cookiejar.MozillaCookieJar):
+                COOKIE_JAR.save(str(tmp_cookie), ignore_discard=True, ignore_expires=True)
+                os.replace(tmp_cookie, cookies_path)
+            warmed = _load_warmed_schools(_sdei_session_dir)
+            if school:
+                if evict:
+                    warmed.pop(school, None)
+                else:
+                    warmed[school] = dt.datetime.now(TZ).isoformat(timespec='seconds')
+            atomic_json(_sdei_session_dir / 'warmed.json', {'schools': warmed}, pretty=False)
+        except Exception:
+            pass
+
+
+def configure_sdei_session_dir(path):
+    """Enable run-scoped shared SDEI cookie & warm-school persistence across worker subprocesses."""
+    global COOKIE_JAR, OPENER, _sdei_session_dir
+    _sdei_sessions.clear()
+    if not path:
+        _sdei_session_dir = None
+        COOKIE_JAR = http.cookiejar.CookieJar()
+        OPENER = urllib.request.build_opener(HTTPSHandler(), urllib.request.HTTPCookieProcessor(COOKIE_JAR))
+        return
+    session_dir = Path(path).resolve()
+    session_dir.mkdir(parents=True, exist_ok=True)
+    _sdei_session_dir = session_dir
+    cookies_path = session_dir / 'cookies.txt'
+    jar = http.cookiejar.MozillaCookieJar(str(cookies_path))
+    if cookies_path.exists():
+        try:
+            jar.load(ignore_discard=True, ignore_expires=True)
+        except Exception:
+            jar = http.cookiejar.MozillaCookieJar(str(cookies_path))
+    COOKIE_JAR = jar
+    OPENER = urllib.request.build_opener(HTTPSHandler(), urllib.request.HTTPCookieProcessor(COOKIE_JAR))
+    if _sdei_cookie_present():
+        _sdei_sessions.update(_load_warmed_schools(session_dir).keys())
+
+
+def invalidate_sdei_session(url):
+    """Evict cached warm state for an SDEI school after HTTP 401/403/420/429."""
+    try:
+        parts = urllib.parse.urlsplit(str(url or ''))
+    except Exception:
+        return
+    if (parts.netloc or '').lower() != 'school.gxjy.sdei.edu.cn':
+        return
+    segments = [seg for seg in (parts.path or '').split('/') if seg]
+    school = segments[0] if segments else ''
+    if not school:
+        return
+    _sdei_sessions.discard(school)
+    _persist_sdei_session(school, evict=True)
+
+
 def warm_sdei_session(school):
     """Visit the school portal entry to capture session / WAF cookies before hitting AJAX endpoints."""
     if school in _sdei_sessions:
         return
-    _sdei_sessions.add(school)
     portal_url = f"https://school.gxjy.sdei.edu.cn/{school}/front/JiuYeInfo"
     started = time.monotonic()
     try:
@@ -792,15 +890,22 @@ def warm_sdei_session(school):
             )
             with OPENER.open(req, timeout=timeout) as r:
                 _ = collector_runtime.bounded_read(r, max_size=100_000, timeout=timeout)
+        _sdei_sessions.add(school)
+        if _sdei_session_dir and _sdei_cookie_present():
+            _persist_sdei_session(school, evict=False)
     except urllib.error.HTTPError as error:
+        if error.code in {401, 403, 420, 429}:
+            invalidate_sdei_session(portal_url)
         if error.code in {403, 420, 429}:
             request_diagnostic(error, portal_url, 'portal', 'GET', started)
             collector_runtime.pause_on_rejection(portal_url, error)
             raise
     except collector_runtime.HostPaused as error:
+        invalidate_sdei_session(portal_url)
         request_diagnostic(error, portal_url, 'shared_cooldown', 'GET', started)
         raise
     except Exception:
+        _sdei_sessions.discard(school)
         pass
 
 
@@ -3612,17 +3717,34 @@ def block_applies_to_runner(s_info, s_def, explicit_runner=None):
     return prior_runner == explicit_runner
 
 
-def _attach_queue_stats(status, prior_pending_urls, final_pending, expired_pruned_urls=()):
+def _attach_queue_stats(
+    status,
+    prior_pending_urls,
+    final_pending,
+    expired_pruned_urls=(),
+    fetched_urls=(),
+    reused_urls=(),
+    cache_dequeued_urls=(),
+):
     final_pending = list(final_pending or [])
     final_pending_urls = {i['url'] for i in final_pending if i.get('url')}
     drained_urls = prior_pending_urls - final_pending_urls
-    expired_set = set(expired_pruned_urls or ())
-    expired_pruned = len(drained_urls & expired_set)
-    completed = len(drained_urls - expired_set)
+    fetched_set = drained_urls & set(fetched_urls or ())
+    reused_set = (drained_urls - fetched_set) & set(reused_urls or ())
+    cache_set = (drained_urls - fetched_set - reused_set) & set(cache_dequeued_urls or ())
+    expired_set = (drained_urls - fetched_set - reused_set - cache_set) & set(expired_pruned_urls or ())
+    fetched = len(fetched_set)
+    reused = len(reused_set)
+    cache_dequeued = len(cache_set)
+    expired_pruned = len(expired_set)
+    completed = fetched + reused
     status['pending_details'] = len(final_pending)
     status['pending_before'] = len(prior_pending_urls)
     status['pending_added'] = len(final_pending_urls - prior_pending_urls)
     status['pending_completed'] = completed
+    status['pending_completed_fetched'] = fetched
+    status['pending_completed_reused'] = reused
+    status['pending_cache_dequeued'] = cache_dequeued
     status['pending_expired_pruned'] = expired_pruned
     status['pending_drained'] = len(drained_urls)
     ages = [i.get('detail_queued_at') for i in final_pending if i.get('detail_queued_at')]
@@ -3724,6 +3846,9 @@ def run(args):
     data_dir=Path(getattr(args,'data_dir','') or (ROOT/'data')).expanduser()
     data_dir.mkdir(parents=True,exist_ok=True)
     collector_runtime.configure_shared_pacing(getattr(args, 'rate_state', None))
+    sdei_session_dir = getattr(args, 'sdei_session_dir', '') or ''
+    if sdei_session_dir or _sdei_session_dir is not None:
+        configure_sdei_session_dir(sdei_session_dir)
     public_dir=Path(getattr(args,'public_dir','') or (ROOT/'public')).expanduser()
     public_dir.mkdir(parents=True,exist_ok=True)
     path=data_dir/'state.json'
@@ -3740,6 +3865,7 @@ def run(args):
     cutoff=(dt.datetime.now(TZ)-dt.timedelta(days=args.days)).date().isoformat()
     incoming=[]
     head_only = bool(getattr(args, 'head_only', False))
+    drain_queue_only = bool(getattr(args, 'drain_queue_only', False)) and not head_only
     from collection_plan import retry_due, defer_detail, prioritize_details, listing_signature
     sources=dict(previous['sources'])
     source_filter = set(filter(None, (getattr(args, 'sources', '') or '').split(',')))
@@ -3788,6 +3914,8 @@ def run(args):
         prior_source = previous.get('sources', {}).get(source['id'], {})
         prior_pending_urls = {i['url'] for i in queues.get(source['id'], []) if i.get('url')}
         expired_pruned_urls = set()
+        fetched_urls = set()
+        cache_dequeued_urls = set()
         status=dict(source,last_attempt_at=now,last_success_at=prior_source.get('last_success_at'),pages=0,discovered=0,parsed=0,cached=0,probed=0,detail_attempted=0,detail_failed=0,detail_skipped=0,errors=[],status='ok',coverage='近期分页，非全量历史')
         for field in PAGINATION_FIELDS:
             if field in prior_source:
@@ -3817,7 +3945,7 @@ def run(args):
             school = source['school']
             channel = source['channel']
             is_single_explicit_source = bool(source_filter and source_filter == {source['id']})
-            if not is_single_explicit_source:
+            if not is_single_explicit_source and not drain_queue_only:
                 if school not in active_sdei_schools:
                     pos_id = f'{school}-positions'
                     pos_prior = previous.get('sources', {}).get(pos_id, {})
@@ -3843,14 +3971,15 @@ def run(args):
                         continue
         try:
             api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
-            if source.get('adapter') == 'jysd_talks':
-                calendar_robots = check_jysd_robots(fetch, source, DEFAULT_USER_AGENT)
-            if source.get('adapter') == 'scu_talks':
-                calendar_robots = check_scu_robots(fetch, source, DEFAULT_USER_AGENT)
-            if source.get('adapter') == 'public_home_calendar':
-                check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
-            first=fetch(source['url'], **({'timeout': 6, 'retries': 0} if source['id'] in {'nankai', 'sdnu-graduate-talks'} else {})) if source.get('adapter') not in api_adapters else ''
-            if not source.get('adapter') and source['id'] not in {'nankai','sdu'}: query,endpoint=gov_query(first)
+            if not drain_queue_only:
+                if source.get('adapter') == 'jysd_talks':
+                    calendar_robots = check_jysd_robots(fetch, source, DEFAULT_USER_AGENT)
+                if source.get('adapter') == 'scu_talks':
+                    calendar_robots = check_scu_robots(fetch, source, DEFAULT_USER_AGENT)
+                if source.get('adapter') == 'public_home_calendar':
+                    check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
+            first='' if drain_queue_only else (fetch(source['url'], **({'timeout': 6, 'retries': 0} if source['id'] in {'nankai', 'sdnu-graduate-talks'} else {})) if source.get('adapter') not in api_adapters else '')
+            if not drain_queue_only and not source.get('adapter') and source['id'] not in {'nankai','sdu'}: query,endpoint=gov_query(first)
             known=set()
             items=[]
             list_complete = False
@@ -3858,7 +3987,7 @@ def run(args):
             is_active_listing_source=source.get('adapter') in {'zhiye_jobs','haier_jobs','haier_campus'}
             offerjack_cities=([args.target_city] if args.target_city else collection_cities()) if is_offerjack else []
             offerjack_query_limit=(getattr(args,'offerjack_pages',0) or 1000) if is_offerjack else 0
-            page_budget=offerjack_query_limit*len(offerjack_cities) if is_offerjack else args.pages
+            page_budget=0 if drain_queue_only else (offerjack_query_limit*len(offerjack_cities) if is_offerjack else args.pages)
             if source['id'] == 'nankai':
                 page_budget = min(page_budget, 2)  # newest page + one resumed page; reserve detail time
             if head_only:
@@ -3879,7 +4008,7 @@ def run(args):
                 if source.get('channel') == 'positions' and not head_only and not is_deep_scan
                 else 0
             )
-            drain_positions_backlog = due_positions_backlog >= 40
+            drain_positions_backlog = (not drain_queue_only) and due_positions_backlog >= 40
             if drain_positions_backlog:
                 page_budget = 1
             offerjack_city_index=0
@@ -3920,6 +4049,7 @@ def run(args):
                 (page_budget == 1 and int(prior_source.get('resume_page') or 1) > 1))
             patrol_turn = bool(prior_source.get('patrol_turn'))
             deep_patrolled = False
+            total = 0
             status['list_complete'] = False
             for slot in range(1,page_budget+1):
                 if head_only:
@@ -4254,7 +4384,14 @@ def run(args):
                     if status.get('patrol_page', 2) > total:
                         status['patrol_page'] = 2
             status['list_complete'] = list_complete
-            if drain_positions_backlog:
+            if drain_queue_only:
+                for field in PAGINATION_FIELDS:
+                    if field in prior_source:
+                        status[field] = prior_source[field]
+                status['drain_queue_only'] = True
+                status['coverage'] = f'直奔待采队列补齐详情（入队 {len(prior_pending_urls)} 条）；跳过重复列表翻页'
+                inventory_complete = False
+            elif drain_positions_backlog:
                 for field in PAGINATION_FIELDS:
                     if field in prior_source:
                         status[field] = prior_source[field]
@@ -4276,7 +4413,7 @@ def run(args):
                 if not status['errors']:
                     status['errors'].append({'url':'https://www.offerjack.cn/','reason':'查询达到分页预算；后续记录未读取'})
             # Verified discovery seed keeps a useful baseline even under the bounded first crawl.
-            if source['id']=='nankai':
+            if source['id']=='nankai' and not drain_queue_only:
                 seed='https://career.nankai.edu.cn/correcruit/content/id/117451.html'
                 if seed not in {i['url'] for i in items}:
                     items.append({'url':seed,'title':'浪潮集团2027届校园招聘简章','published_at':'2026-09-01'})
@@ -4315,8 +4452,12 @@ def run(args):
                 if source.get('channel') == 'talks':
                     event = extract_talk_event(dict(item, id=item_id(item)))
                     if event and event['date'] < now[:10]:
+                        if item.get('url') in prior_pending_urls:
+                            expired_pruned_urls.add(item['url'])
                         continue  # retain calendar history; do not spend detail budget on ended talks
                     if re.search(r'已取消|已停办|取消宣讲', item.get('title', '')):
+                        if item.get('url') in prior_pending_urls:
+                            expired_pruned_urls.add(item['url'])
                         continue
                 if source.get('channel') == 'positions' and item_id(item) not in previous['jobs']:
                     end_raw = str(
@@ -4340,6 +4481,8 @@ def run(args):
                         and old.get('title') == item.get('title') and old.get('published_at') == item.get('published_at')
                         and old.get('listing_checked_at', '') >= (dt.datetime.now(TZ) - dt.timedelta(days=7)).isoformat()):
                     cached += 1
+                    if item.get('url') in prior_pending_urls:
+                        cache_dequeued_urls.add(item['url'])
                     continue
                 inline_fingerprint = inline_announcement_fingerprint(item, source)
                 unchanged_inline = bool(inline_fingerprint and old and
@@ -4348,6 +4491,8 @@ def run(args):
                 listing_changed = bool(signature and old and old.get('listing_signature') != signature)
                 if not listing_changed and ('inline_html' not in item or requires_position_detail(item) or unchanged_inline) and old and old.get('kind') != '宣讲会' and publishable_job(old) and not old.get('classification_note','').startswith('仅核实') and args.refresh_hours and (old.get('detail_verified_at') or old.get('last_verified_at') or '')>=(dt.datetime.now(TZ)-dt.timedelta(hours=args.refresh_hours)).isoformat():
                     cached+=1
+                    if item.get('url') in prior_pending_urls:
+                        cache_dequeued_urls.add(item['url'])
                 else: remaining.append(item)
             status['cached']=cached
             # Fresh/unverified opportunities precede refreshing already-visible
@@ -4376,7 +4521,9 @@ def run(args):
             queues[source['id']] = list(queued_by_url.values())
             atomic_json(data_dir/'checkpoint.json', {'run_at':now, 'source':status,
                         'pending':queues[source['id']], 'inventory_complete':inventory_complete,
-                        'inventory_ids':sorted(inventory_ids)})
+                        'inventory_ids':sorted(inventory_ids),
+                        'expired_pruned_urls':sorted(expired_pruned_urls),
+                        'cache_dequeued_urls':sorted(cache_dequeued_urls)})
             # Active announcement probe: inspect historical unexpired jobs for this source that need re-verification.
             today_str=dt.datetime.now(TZ).date().isoformat()
             recent_expiry_cutoff=(dt.datetime.now(TZ).date()-dt.timedelta(days=7)).isoformat()
@@ -4402,7 +4549,7 @@ def run(args):
                 probe_candidates.append(old_job)
 
             probe_candidates.sort(key=lambda j:j.get('last_verified_at') or '')
-            probe_budget=0 if head_only else getattr(args,'probe_budget',10)
+            probe_budget=0 if (head_only or drain_queue_only) else getattr(args,'probe_budget',10)
             if source.get('channel') == 'talks':
                 probe_budget = 0  # refresh via calendar inventory instead of probing stale events
             selected_probes=probe_candidates[:probe_budget]
@@ -4512,6 +4659,8 @@ def run(args):
                     persist_job(closed, item, verified=False, terminal=True)
                     incoming.append(closed)
                     queued_by_url.pop(item['url'], None)
+                    if item.get('url') in prior_pending_urls:
+                        expired_pruned_urls.add(item['url'])
                     status['detail_expired'] = status.get('detail_expired', 0) + 1
                     return False
                 if not item.get('is_probe'):
@@ -4561,6 +4710,8 @@ def run(args):
                     persist_job(job, item)
                     incoming.append(job)
                     queued_by_url.pop(item['url'], None)
+                    if not item.get('is_probe') and item.get('url') in prior_pending_urls:
+                        fetched_urls.add(item['url'])
                     status['parsed']+=1
                     old_job = previous['jobs'].get(job['id'])
                     job_fp = compute_job_fingerprint(job)
@@ -4582,7 +4733,9 @@ def run(args):
                 if completed and completed % 10 == 0:
                     atomic_json(data_dir/'checkpoint.json',{'run_at':now, 'source':status,
                                 'pending':list(queued_by_url.values()), 'inventory_complete':inventory_complete,
-                                'inventory_ids':sorted(inventory_ids)})
+                                'inventory_ids':sorted(inventory_ids),
+                                'expired_pruned_urls':sorted(expired_pruned_urls),
+                                'cache_dequeued_urls':sorted(cache_dequeued_urls)})
                 if completed and completed % 10 == 0:
                     print(source['id'],'progress',status['parsed'],'/',len(items),
                           'skipped',status.get('detail_skipped', 0),flush=True)
@@ -4679,7 +4832,7 @@ def run(args):
             # date window even when its list reports older pages.  It was
             # read successfully; only a parser that produced no usable page
             # at all should be marked failed here.
-            elif status['pages'] == 0 and not status['parsed'] and not cached and total != 0:
+            elif not drain_queue_only and status['pages'] == 0 and not status['parsed'] and not cached and total != 0:
                 status['status']='failed'
             if status['status']=='ok': status['last_success_at']=dt.datetime.now(TZ).isoformat(timespec='seconds')
             queues[source['id']] = list(queued_by_url.values())
@@ -4719,7 +4872,14 @@ def run(args):
         status.pop('_scu_offline_total', None)
         status.pop('_scu_online_total', None)
         status['elapsed_seconds'] = round(time.monotonic() - source_started, 2)
-        _attach_queue_stats(status, prior_pending_urls, queues.get(source['id'], []), expired_pruned_urls=expired_pruned_urls)
+        _attach_queue_stats(
+            status,
+            prior_pending_urls,
+            queues.get(source['id'], []),
+            expired_pruned_urls=expired_pruned_urls,
+            fetched_urls=fetched_urls,
+            cache_dequeued_urls=cache_dequeued_urls,
+        )
         status['inventory_complete'] = inventory_complete if is_active_listing_source else None
         if source['id']=='nankai' and args.nankai_area:
             status['coverage']=f'省份定向列表（原站区域 {args.nankai_area}）；'+status['coverage']
@@ -4752,7 +4912,9 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--pages',type=int,default=100)
     parser.add_argument('--head-only',action='store_true',help='scan a bounded newest-page window; preserve historical cursors and deferred detail queue')
+    parser.add_argument('--drain-queue-only',action='store_true',help='skip list pagination and spend source budget exclusively draining the pending detail queue')
     parser.add_argument('--rate-state',default='',help='shared host scheduler SQLite path for CI source workers')
+    parser.add_argument('--sdei-session-dir',default='',help='run-scoped shared SDEI cookie and warm-school directory for CI source workers')
     parser.add_argument('--days',type=int,default=120)
     parser.add_argument('--history-days',type=int,choices=range(1,366),default=180,metavar='1..365',help='rolling historical window for resumable sources; same page budget')
     parser.add_argument('--sources',default='',help='comma-separated source ids; omitted sources retain previous state')

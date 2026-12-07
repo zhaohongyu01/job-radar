@@ -45,7 +45,7 @@ import type {
 } from '@/lib/exams';
 import { downloadExamCalendar } from '@/lib/exam-calendar';
 import { report } from '@/lib/rum';
-import { bianzhiLabel, categoryLabel, formatShortDate, StagePill } from '@/components/exam-ui';
+import { bianzhiLabel, categoryLabel, formatRegWindow, formatRollingRegistration, formatShortDate, StagePill } from '@/components/exam-ui';
 import { ExamPositionTable } from '@/components/exams/exam-position-table';
 
 interface ExamDetailDrawerProps {
@@ -304,20 +304,19 @@ function DrawerContent({
       block: 'start',
     });
 
+  const registrationWindow = formatRegWindow(exam.schedule);
+  const rollingRegistration = formatRollingRegistration(exam.schedule);
   const timeline = [
     {
-      label: '网上报名',
-      value:
-        exam.schedule.reg_start && exam.schedule.reg_end
-          ? `${formatShortDate(exam.schedule.reg_start)} – ${formatShortDate(exam.schedule.reg_end)}`
-          : exam.schedule.reg_end
-            ? `截至 ${formatShortDate(exam.schedule.reg_end)}`
-            : '',
+      label: rollingRegistration ? '固定报名窗口' : '网上报名',
+      value: registrationWindow || '',
     },
+    ...(rollingRegistration ? [{ label: '滚动招聘', value: `${rollingRegistration}，适用岗位见原公告` }] : []),
     { label: '资格初审', value: exam.schedule.audit_end ? `截至 ${formatShortDate(exam.schedule.audit_end)}` : '' },
     { label: '缴费确认', value: exam.schedule.payment_end ? `截至 ${formatShortDate(exam.schedule.payment_end)}` : '', warn: true },
     { label: '准考证打印', value: formatShortDate(exam.schedule.admit_card_start) },
     { label: '笔试', value: formatShortDate(exam.schedule.written_exam_date) },
+    ...(exam.schedule.interview_date ? [{ label: '面试', value: formatShortDate(exam.schedule.interview_date) }] : []),
   ];
 
   const rawFacts: [string, string][] = [

@@ -171,3 +171,40 @@ await test('client prefers supported browsing contract, falls back for future ve
     await assert.rejects(loadIndexSnapshot(metadata), /筛选依据/);
   } finally { globalThis.fetch = previous; }
 });
+
+await test('a selected city is read first and every shard still loads exactly once', async () => {
+  const [general, city] = ['1', '2'].map(id => `/job-assets/index-${id.padStart(20, '0')}.json`);
+  const metadata: Snapshot = {
+    schema_version: 3,
+    generated_at: '2026-11-01T00:00:00+08:00',
+    last_success_at: '2026-11-01T00:00:00+08:00',
+    schedule_enabled: false,
+    cities: ['成都'],
+    sources: [],
+    jobs: [],
+    browse_index: {
+      version: 2,
+      count: 2,
+      shards: [general, city],
+      search_shards: ['/job-assets/search-00000000000000000003.json'],
+      city_preview_shards: { 成都: [city] },
+    },
+  };
+  const [row] = projectBrowsingJobs([rich]).jobs;
+  const requested: string[] = [];
+  const previews: string[][] = [];
+  const previous = globalThis.fetch;
+  try {
+    globalThis.fetch = async (path) => {
+      assert.equal(typeof path, 'string');
+      requested.push(path as string);
+      return new Response(JSON.stringify({ jobs: [{ ...row, id: path === city ? '成都岗位' : '其他岗位' }] }));
+    };
+    const jobs = await loadIndexSnapshot(metadata, undefined, batch => previews.push(batch.map(job => job.id)), undefined, ['成都']);
+    assert.deepEqual(requested, [city, general]);
+    assert.deepEqual(previews[0], ['成都岗位']);
+    assert.equal(jobs.length, 2);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

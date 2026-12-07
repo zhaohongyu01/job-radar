@@ -68,6 +68,7 @@ export async function loadIndexSnapshot(
   signal?: AbortSignal,
   onPreview?: (jobs: Job[], total: number) => void,
   cache?: { current: SnapshotIndexCache | null },
+  preferredCities: readonly string[] = [],
 ): Promise<Job[]> {
   const browse = supportedBrowseIndex(snapshot);
   const expected = browse?.count ?? snapshot.index_count;
@@ -77,13 +78,19 @@ export async function loadIndexSnapshot(
   const signature = JSON.stringify([browse?.version || 0, expected, paths]);
   signal?.throwIfAborted();
   if (cache?.current?.signature === signature) return cache.current.jobs;
+  const cityShards = new Set(preferredCities.flatMap(city => {
+    const cityPaths = browse?.city_preview_shards?.[city];
+    return Array.isArray(cityPaths) ? cityPaths : [];
+  }));
+  const priorityPaths = paths.filter(path => cityShards.has(path));
+  const orderedPaths = priorityPaths.length ? [...priorityPaths, ...paths.filter(path => !cityShards.has(path))] : paths;
   const seen = new Set<string>();
   const accumulated: Job[] = [];
   let hadNetworkFailure = false;
   let offset = 0;
-  while (offset < paths.length) {
-    const currentBatchSize = offset === 0 && onPreview && paths.length > 1 ? 1 : 4;
-    const batchPaths = paths.slice(offset, offset + currentBatchSize);
+  while (offset < orderedPaths.length) {
+    const currentBatchSize = offset === 0 && onPreview ? Math.min(4, priorityPaths.length || 1) : 4;
+    const batchPaths = orderedPaths.slice(offset, offset + currentBatchSize);
     const settled = await Promise.all(
       batchPaths.map(async (path) => {
         try {

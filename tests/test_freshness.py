@@ -451,17 +451,15 @@ class FreshnessTests(unittest.TestCase):
             'detail_queued_at': '2026-11-22T12:00:00+08:00',
             'structured': {'endtime': '2027-02-28'},
         }
-        scheduled = prioritize_details(
-            [expired_old, far_new[0], old_active, urgent_10d, far_new[1], far_new[2], urgent_3d, far_new[3]],
-            {},
-            now,
-        )
+        items = [expired_old, far_new[0], old_active, urgent_10d, far_new[1], far_new[2], urgent_3d, far_new[3]]
+        scheduled = prioritize_details(items, {}, now)
         # Soonest near-deadline items run first, then newest active items,
         # slot #5 is guaranteed for overdue active recovery, and expired is last.
         self.assertEqual(scheduled[0]['url'], urgent_3d['url'])
         self.assertEqual(scheduled[1]['url'], urgent_10d['url'])
         self.assertEqual(scheduled[4]['url'], old_active['url'])
         self.assertEqual(scheduled[-1]['url'], expired_old['url'])
+        self.assertEqual(prioritize_details(items, {}, now, oldest_first=True)[:3], [old_active, urgent_3d, urgent_10d])
 
     def test_heavy_positions_backlog_caps_list_to_page_one_and_skips_expired_unverified(self):
         with TemporaryDirectory() as tmp:
@@ -692,10 +690,19 @@ class FreshnessTests(unittest.TestCase):
                 }
                 for i in range(4)
             ]
+            stub_id = c.item_id(pending[0])
+            stub = {
+                'id': stub_id,
+                'source_id': sid,
+                'title': pending[0]['title'],
+                'source_url': pending[0]['url'],
+                'classification_note': '仅核实列表标题和发布日期；详情与资格待核对。',
+                'last_verified_at': now,
+            }
             c.atomic_json(
                 Path(tmp) / 'state.json',
                 {
-                    'jobs': {},
+                    'jobs': {stub_id: stub},
                     'sources': {
                         sid: {
                             'id': sid,
@@ -740,6 +747,7 @@ class FreshnessTests(unittest.TestCase):
 
             self.assertEqual(code, 0)
             state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            self.assertIn(stub_id, state['jobs'])
             st = state['sources'][sid]
             self.assertEqual(st['status'], 'ok')
             self.assertEqual(st['pages'], 0)

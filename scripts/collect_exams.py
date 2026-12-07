@@ -1666,7 +1666,7 @@ def _is_active_recruitment_for_recheck(item: Dict[str, Any], today_str: str) -> 
         return False
 
     title = clean_exam_title(item.get('title') or '')
-    role = item.get('notice_role') or infer_notice_role(title)
+    role = infer_notice_role(title)
     if role not in ('招考简章', '补充公告'):
         return False
     if re.search(

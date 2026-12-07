@@ -131,9 +131,11 @@ def _load_jobs_for_feed(public_dir: Path) -> Tuple[Dict[str, Any], List[Dict[str
     snap = _load_json(jobs_file)
     browse = snap.get('browse_index') or {}
     if isinstance(browse.get('shards'), list) and browse['shards']:
-        # First 2 browse shards already hold newest opportunities
+        # City previews hold some of the newest opportunities alongside the
+        # general shards. Consider both before ranking the feed.
+        city_paths = [path for group in (browse.get('city_preview_shards') or {}).values() for path in group]
         rows: List[Dict[str, Any]] = []
-        for rel in browse['shards'][:2]:
+        for rel in dict.fromkeys([*browse['shards'][:2], *city_paths]):
             p = public_dir / str(rel).lstrip('/')
             if p.is_file():
                 rows.extend((_load_json(p).get('jobs') or []))
@@ -186,9 +188,13 @@ def build_feeds(public_dir: Path, site_origin: str = DEFAULT_SITE) -> Dict[str, 
             hc = ex.get('total_headcount')
             hc_str = f'招录 {hc} 人' if hc is not None else '招录人数见公告'
             sched = ex.get('schedule') or {}
-            reg_str = f"报名截止：{sched['reg_end']}" if sched.get('reg_end') else (
-                '长期招聘' if sched.get('reg_mode') == 'rolling' else '报名时间见公告'
-            )
+            if sched.get('reg_mode') == 'rolling':
+                until = sched.get('rolling_until')
+                reg_str = f'未招满岗位可报至 {until}' if until else '未招满岗位长期招聘'
+                if sched.get('reg_end'):
+                    reg_str = f"固定窗口截止 {sched['reg_end']} · {reg_str}"
+            else:
+                reg_str = f"报名截止：{sched['reg_end']}" if sched.get('reg_end') else '报名时间见公告'
             deep_url = f'{site}/exams?exam={eid}'
             desc = ' · '.join(p for p in (org, cities, hc_str, reg_str, str(ex.get('excerpt') or '')[:160]) if p)
             pub_dt = _parse_dt(ex.get('published_at'), snap_dt)
@@ -205,6 +211,7 @@ def build_feeds(public_dir: Path, site_origin: str = DEFAULT_SITE) -> Dict[str, 
         # Build subscribable iCalendar events for active/upcoming exam milestones
         milestone_defs = [
             ('reg_end', '【报名截止】'),
+            ('rolling_until', '【未招满岗位报名截止】'),
             ('payment_end', '【缴费确认截止】'),
             ('admit_card_start', '【准考证打印】'),
             ('written_exam_date', '【笔试】'),

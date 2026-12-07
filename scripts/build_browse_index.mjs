@@ -5,10 +5,12 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { projectBrowsingJobs, validateBrowsingJob } from '../lib/browse-index.ts';
-import { compareJobsByNewest } from '../lib/jobs.ts';
+import { compareJobsByNewest, isExpired } from '../lib/jobs.ts';
 
 const hash = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const limit = 25 * 1024 * 1024;
+const previewCities = ['济南', '青岛', '北京', '成都'];
+const cityPreviewLimit = 120;
 const assetPattern = /^\/job-assets\/(?:index|search)-([a-f0-9]{20})\.json$/;
 const managedAssetPattern = /^\/job-assets\/(?:detail-[0-9a-f]{2}|search|index|coverage)-[0-9a-f]{20}\.json$/;
 const within = (root, path) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../'); };
@@ -75,7 +77,23 @@ export function buildBrowseIndex(directory) {
     const path = `/job-assets/${kind}-${hash(bytes).slice(0, 20)}.json`;
     atomic(path.slice(1), bytes); return path;
   };
-  const shards = splitRows(orderedJobs, 256 * 1024).map((batch) => asset('index', { jobs: batch }));
+  const cityPreviewShards = {};
+  const previews = new Map(previewCities.map(city => [city, []]));
+  const remainingJobs = [];
+  for (const job of orderedJobs) {
+    const city = job.kind !== '宣讲会' && !isExpired(job, snapshotNow) &&
+      !job.listing_facts?.selection_notice && previewCities.find(name =>
+        previews.get(name).length < cityPreviewLimit && job.cities?.includes(name));
+    if (city) previews.get(city).push(job);
+    else remainingJobs.push(job);
+  }
+  const shards = splitRows(remainingJobs, 256 * 1024).map(batch => asset('index', { jobs: batch }));
+  for (const [city, batch] of previews) {
+    if (!batch.length) continue;
+    const paths = splitRows(batch, 256 * 1024).map(part => asset('index', { jobs: part }));
+    cityPreviewShards[city] = paths;
+    shards.push(...paths);
+  }
   // Reuse canonical full text; only supplement excerpts not already present.
   // Overlay rows contain both texts so the existing dictionary loader remains
   // deterministic and never overwrites a full announcement with a short excerpt.
@@ -83,7 +101,8 @@ export function buildBrowseIndex(directory) {
     .map((job) => [job.id, `${search[job.id]}\n${excerpts[job.id]}`]);
   const searchShards = [snapshot.search_url, ...(snapshot.search_shards || []),
     ...splitRows(supplements).map((batch) => asset('search', { jobs: Object.fromEntries(batch) }))];
-  const next = { ...snapshot, browse_index: { version: 2, count: jobs.length, shards, search_shards: searchShards } };
+  const next = { ...snapshot, browse_index: { version: 2, count: jobs.length, shards, search_shards: searchShards,
+    city_preview_shards: cityPreviewShards } };
   const bytes = JSON.stringify(next);
   // All immutable assets exist before publishing the entry point. Canonical
   // index/detail/search paths and collection timestamps remain unchanged.

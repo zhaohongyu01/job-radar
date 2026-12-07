@@ -352,6 +352,17 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(job['cities'],['济南'])
         self.assertEqual(job['application_url'],'https://example.com/apply')
 
+    def test_psbc_empty_official_column_is_distinct_from_missing_list(self):
+        for source_id, title in [('psbc-campus', '校园招聘'), ('psbc-social', '社会招聘')]:
+            with self.subTest(source=source_id):
+                source = next(s for s in c.SOURCES if s['id'] == source_id)
+                heading = f'<div class="col_title">{title}</div>'
+                pagination = '<script>var countPage = 1</script>'
+                empty = heading + '<div class="col_list"><ul>\n</ul></div>' + pagination
+                self.assertEqual(c.official_bank_list(empty, source['url'], source), ([], 0))
+                with self.assertRaises(ValueError):
+                    c.official_bank_list(heading + pagination, source['url'], source)
+
     def test_jinan_cms_adapter_reads_dynamic_government_list(self):
         source=next(s for s in c.SOURCES if s['id']=='hrss')
         fragment='''<div class="page-content"><li>
@@ -553,6 +564,18 @@ class CollectionTests(unittest.TestCase):
     def test_start_date_is_not_deadline(self):
         self.assertIsNone(c.deadline('报名时间：2026年9月1日开始')[0])
         self.assertEqual(c.deadline('报名时间：2026年9月1日至2026年9月14日')[0],'2026-09-14T23:59:59+08:00')
+
+    def test_deadline_after_announcement_publication_with_trailing_note(self):
+        body = (
+            '（一）报名时间\n自发布公告之日起至2026年7月22日17:00。'
+            '（济南产业发展投资集团有限公司发布公告之日为2026年7月10日）'
+        )
+        value, _, precision = c.deadline(body)
+        self.assertEqual((value, precision), ('2026-07-22T17:00:00+08:00', 'minute'))
+        self.assertEqual(
+            c.deadline('报名截止时间：2026年12月1日-2026年12月27日17:00')[0],
+            '2026-12-27T17:00:00+08:00',
+        )
 
     def test_headquarters_does_not_become_job_location(self):
         html='<div class="title1">招聘</div><div class="zpnr"><p>公司总部位于济南，发展前景广阔，欢迎加入我们的团队。</p><p>工作地点：北京</p></div>'

@@ -340,9 +340,9 @@ def infer_notice_role(title: str) -> str:
         return '报名统计'
     if re.search(r'准考证|笔试通知|笔试安排|笔试时间|笔试考点|笔试温馨', title) and '报名时间' not in title:
         return '准考证/笔试'
-    if re.search(r'成绩查询|笔试成绩|综合成绩|面试成绩|合格分数线|进入面试范围|入围人员名单', title):
+    if re.search(r'成绩查询|笔试成绩|综合成绩|面试成绩|合格分数线|进入面试范围|入围人员名单|(?:进入|入围)?面试(?:人员)?名单|进面(?:人员)?名单', title):
         return '成绩/进面'
-    if re.search(r'资格审查|资格复审|面试通知|面试安排|面试时间|面试有关事宜|面谈', title):
+    if re.search(r'资格审查|资格复审|面试公告|面试通知|面试安排|面试时间|面试有关事宜|面谈', title):
         return '资格复审/面试'
     if re.search(r'体检|考察|政审|递补|拟聘用|拟录用|拟录取|公示', title):
         return '体检/递补/公示'
@@ -364,7 +364,7 @@ def _normalize_cn_date(year_str: str, month_str: str, day_str: str) -> Optional[
 
 
 def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict[str, Any]:
-    """Extract registration start/end, qualification audit, payment confirmation, admit card, and written exam dates."""
+    """Extract the registration window and dated exam milestones."""
     default_year = (published_at or '')[:4]
     if not re.fullmatch(r'202\d', default_year):
         default_year = str(dt.datetime.now().year)
@@ -395,7 +395,7 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
                 schedule['raw_evidence'].append(line)
 
         # 1. Registration window: e.g. 报名时间：2026年3月18日9:00—3月22日16:00 or 提交报名申请...2026年11月6日9︰00至11月9日16︰00
-        if not schedule['reg_end'] and re.search(r'报名时间|网上报名|提交报名(?:申请|信息)|报名起止|报名期限|报名方式及时间', line):
+        if not schedule['reg_end'] and re.search(r'报名(?:时间|截止|起止|期限|方式及时间)|网上报名|提交报名(?:申请|信息)', line):
             range_m = re.search(
                 rf'(?:(202\d)\s*年\s*)?(\d{{1,2}})\s*月\s*(\d{{1,2}})\s*日(?:\s*\d{{1,2}}[：:︰时]\d{{0,2}}分?)?\s*{RANGE_SEP}\s*(?:(202\d)\s*年\s*)?(?:(\d{{1,2}})\s*月\s*)?(\d{{1,2}})\s*日',
                 line,
@@ -454,6 +454,15 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
             if dates:
                 first = dates[0]
                 schedule['written_exam_date'] = _normalize_cn_date(first[0] or default_year, first[1], first[2])
+
+        if not schedule['interview_date']:
+            day = r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日'
+            planned = re.search(rf'定于\s*{day}[^，,]{{0,24}}(?:进行|组织|举行|开展)面试', line)
+            labelled = re.search(rf'面试(?:时间|日期|定于)[：:\s为]*{day}', line)
+            match = planned or labelled
+            if match:
+                year, month, date = match.groups()
+                schedule['interview_date'] = _normalize_cn_date(year or default_year, month, date)
 
     if ROLLING_RE.search(text or ''):
         schedule['reg_mode'] = 'rolling'

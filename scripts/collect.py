@@ -1125,7 +1125,9 @@ def official_bank_list(html, base, source):
     items = []
     seen = set()
     bank_type = source.get('bank_type')
-    for anchor in root.find('a'):
+    psbc_list = root.find('div', cls='col_list') if bank_type == 'psbc' else []
+    anchors = psbc_list[0].find('a') if len(psbc_list) == 1 else root.find('a')
+    for anchor in anchors:
         href = anchor.attrs.get('href', '')
         path_date = None
         if bank_type == 'bankoftianjin':
@@ -1155,13 +1157,18 @@ def official_bank_list(html, base, source):
             published = f'{path_date[1]}-{path_date[2]}-{path_date[3]}'
         items.append({'url': url, 'title': title, 'published_at': published, 'kind': '招聘公告'})
 
-    if bank_type == 'psbc' and not items:
-        raise ValueError('邮储官网当前招聘栏目返回空列表，无法确认公告是否齐全；保留历史记录，需核对银行官方招聘入口')
-    if bank_type == 'bankoftianjin' and not items:
-        raise ValueError('天津银行官网招聘栏目返回空列表，无法确认公告是否齐全；保留历史记录，需核对银行官方招聘入口')
     page_match = re.search(r'createPageHTML\(\s*(\d+)\s*,', html, re.I)
     if not page_match:
         page_match = re.search(r'countPage\s*=\s*(\d+)', html, re.I)
+    if bank_type == 'psbc' and not items:
+        expected_title = '校园招聘' if source.get('default_type') == '校招' else '社会招聘'
+        titles = [clean(node.text()) for node in root.find('div', cls='col_title')]
+        lists = psbc_list[0].find('ul') if len(psbc_list) == 1 else []
+        if titles == [expected_title] and len(lists) == 1 and not lists[0].text().strip() and not anchors and page_match and page_match[1] == '1':
+            return [], 0
+        raise ValueError('邮储官网招聘栏目结构未能验证；保留历史记录')
+    if bank_type == 'bankoftianjin' and not items:
+        raise ValueError('天津银行官网招聘栏目返回空列表，无法确认公告是否齐全；保留历史记录，需核对银行官方招聘入口')
     return items, max(1, int(page_match[1]) if page_match else 1)
 
 
@@ -1510,8 +1517,14 @@ _LABELLED_HEADING_RE = re.compile(
     r'[】\]）)]*[：: ]*$'
 )
 _LABELLED_VALUE_RE = re.compile(
-    r'^(?:(?:即日起|自|截止(?:至|于|时间)?|截至)?\s*20\d{2}[年./-]|https?://|[A-Za-z0-9._%+-]+@)'
+    r'^(?:(?:即日起|自|截止(?:至|于|时间)?|截至|'
+    r'(?:自(?:本)?公告(?:发布|公布)|自发布(?:本)?公告)(?:之日)?起?\s*(?:至|到))?'
+    r'\s*20\d{2}[年./-]|https?://|[A-Za-z0-9._%+-]+@)'
 )
+_DEADLINE_DATE_RE = re.compile(
+    r'(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?'
+)
+_DEADLINE_ENDPOINT_RE = re.compile(r'(?:截止(?:时间|日期)?[：:\s]*(?:至|于|为)?|截至|至|到|[—－～~-])\s*$')
 
 
 def labelled_lines(text):
@@ -1548,10 +1561,12 @@ def deadline_candidates(text):
         exam_cut = re.search(r'[，,；;。]\s*(?:笔试|面试|资格(?:初审|审查|复审)|体检|考察|录用)(?:时间|日期|安排)', snippet)
         if exam_cut:
             snippet = snippet[:exam_cut.start()]
-        dates = list(re.finditer(r'(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',snippet))
+        dates = list(_DEADLINE_DATE_RE.finditer(snippet))
         if not dates:
             continue
-        m = dates[-1]
+        # Publication dates in a trailing note cannot override an explicit end.
+        endpoints = [match for match in dates if _DEADLINE_ENDPOINT_RE.search(snippet[:match.start()])]
+        m = (endpoints or dates)[-1]
         y,mo,d,h,mi = m.groups()
         year_i, month_i, day_i = int(y), int(mo), int(d)
         # Support abbreviated range end without repeated year, e.g. "2026年12月1日至12月27日24:00"
@@ -2453,11 +2468,16 @@ def detect_job_events(job, old, now, changed):
                 if not event_type:
                     event_type = 'positions_updated'
                     event_title = '岗位表就绪'
-            elif new_pc < old_pc and not added:
+            elif new_pc < old_pc:
                 diff_snippets.append(f'岗位数量缩减为 {new_pc} 个职位（原 {old_pc} 个）')
                 if not event_type:
                     event_type = 'positions_updated'
                     event_title = '岗位缩减'
+            elif new_pc > old_pc > 0:
+                diff_snippets.append(f'岗位数量增加至 {new_pc} 个职位（原 {old_pc} 个）{major_text}')
+                if not event_type:
+                    event_type = 'positions_updated'
+                    event_title = '岗位增加'
             else:
                 diff_snippets.append(f'岗位需求变动为 {new_pc} 个职位{major_text}')
                 if not event_type:
@@ -4343,6 +4363,8 @@ def run(args):
                     list_complete = True
                     status['coverage']=('已读取官网当前全部在架岗位' if is_active_listing_source else
                                         '已读至来源列表末页（保留所选时间范围）')
+                    if source.get('bank_type') == 'psbc' and total == 0:
+                        status['coverage'] = '官网本栏目当前没有公告，已保留历史记录'
                     if resumable:
                         status['completed_history_days'] = target_history_days
                         status['last_full_scan_at'] = now
@@ -4459,7 +4481,10 @@ def run(args):
                         if item.get('url') in prior_pending_urls:
                             expired_pruned_urls.add(item['url'])
                         continue
-                if source.get('channel') == 'positions' and item_id(item) not in previous['jobs']:
+                old = previous['jobs'].get(item_id(item))
+                if source.get('channel') == 'positions' and (
+                    not old or str(old.get('classification_note') or '').startswith('仅核实')
+                ):
                     end_raw = str(
                         (item.get('structured') or {}).get('endtime')
                         or (item.get('structured') or {}).get('endTime')
@@ -4475,7 +4500,6 @@ def run(args):
                 if head_only and item['url'] not in inventory_urls:
                     deferred_details.append(item)
                     continue
-                old=previous['jobs'].get(item_id(item))
                 if (source['id'] == 'nankai' and old and old.get('listing_status') == 'withdrawn'
                         and old.get('classification_note') == '来源已明确提示信息过期，保留历史记录。'
                         and old.get('title') == item.get('title') and old.get('published_at') == item.get('published_at')
@@ -4495,9 +4519,9 @@ def run(args):
                         cache_dequeued_urls.add(item['url'])
                 else: remaining.append(item)
             status['cached']=cached
-            # Fresh/unverified opportunities precede refreshing already-visible
-            # records. Stable ordering keeps the latest list page first.
-            remaining = prioritize_details(remaining, previous['jobs'])
+            # The separate head pass covers recent jobs. In queue-only mode
+            # reserve the first eligible request for a long-waiting job.
+            remaining = prioritize_details(remaining, previous['jobs'], oldest_first=drain_queue_only)
             queued_by_url = {item['url']: item for item in deferred_details + remaining}
             if head_only:
                 limit = {'positions': 2, 'talks': 0}.get(source.get('channel'), 12)

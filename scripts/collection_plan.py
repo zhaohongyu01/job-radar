@@ -138,7 +138,7 @@ def _item_deadline_date(item):
     return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
 
 
-def prioritize_details(items, jobs, now=None):
+def prioritize_details(items, jobs, now=None, *, oldest_first=False):
     now = now or dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
     today = now.date().isoformat()
     urgent_cutoff = (now.date() + dt.timedelta(days=14)).isoformat()
@@ -193,6 +193,8 @@ def prioritize_details(items, jobs, now=None):
     recovery.sort(key=lambda item: item.get('detail_queued_at') or '')
     recovery = deque(recovery)
     scheduled = []
+    if oldest_first and recovery:
+        scheduled.append(recovery.popleft())
     for start in range(0, len(primary), 4):
         scheduled.extend(primary[start:start + 4])
         if recovery:

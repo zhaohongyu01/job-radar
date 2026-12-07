@@ -18,6 +18,7 @@ import {
   bianzhiLabel,
   categoryLabel,
   formatRegWindow,
+  formatRollingRegistration,
   formatShortDate,
   StagePill,
 } from '@/components/exam-ui';
@@ -48,13 +49,7 @@ export function ExamCard({ exam, profile, personal, today = '', onSelect, onTogg
   const eligibleCount = eligList.filter((r) => r.status === 'eligible').length;
   const unknownCount = eligList.filter((r) => r.status === 'unknown').length;
   const regWindow = formatRegWindow(exam.schedule);
-  const regDisplay =
-    regWindow ||
-    (exam.schedule.reg_mode === 'rolling'
-      ? exam.schedule.rolling_until
-        ? `长期招聘（至 ${formatShortDate(exam.schedule.rolling_until)}）`
-        : '长期招聘'
-      : '见公告');
+  const rollingRegistration = formatRollingRegistration(exam.schedule);
   const cityLabel = exam.cities.length
     ? exam.cities.slice(0, 2).join('、') + (exam.cities.length > 2 ? ` 等${exam.cities.length}地` : '')
     : exam.province;
@@ -122,7 +117,11 @@ export function ExamCard({ exam, profile, personal, today = '', onSelect, onTogg
             </div>
             <div>
               <dt>报名时间</dt>
-              <dd>{regDisplay}</dd>
+              <dd>
+                {regWindow && rollingRegistration
+                  ? <>固定窗口 {regWindow}<br />{rollingRegistration}</>
+                  : regWindow || rollingRegistration || '见公告'}
+              </dd>
             </div>
             <div>
               <dt>学历</dt>

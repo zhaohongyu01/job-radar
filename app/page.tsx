@@ -203,6 +203,8 @@ function HomeContent() {
   );
 
   const refreshRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const preferredCitiesRef = useRef<string[]>([]);
+  const getPreferredCities = useCallback(() => preferredCitiesRef.current, []);
   const handlePartialSnapshot = useCallback(
     (loaded: number, total: number) => {
       toast({
@@ -234,6 +236,7 @@ function HomeContent() {
   } = useJobSnapshot({
     onActivateSnapshot: handleActivateSnapshot,
     onPartial: handlePartialSnapshot,
+    getPreferredCities,
   });
   useEffect(() => {
     refreshRef.current = refresh;
@@ -306,8 +309,9 @@ function HomeContent() {
 
   useEffect(() => {
     if (!ready) return;
+    preferredCitiesRef.current = selectedWorkCities(filters);
     refreshIfIdle();
-  }, [ready, refreshIfIdle]);
+  }, [filters, ready, refreshIfIdle]);
 
   useEffect(() => {
     if (!ready) return;

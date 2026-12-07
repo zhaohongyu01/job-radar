@@ -61,6 +61,12 @@ export function formatRegWindow(schedule: ExamSchedule): string | null {
   return null;
 }
 
+export function formatRollingRegistration(schedule: ExamSchedule): string | null {
+  if (schedule.reg_mode !== 'rolling') return null;
+  if (schedule.rolling_until) return `未招满岗位可报至 ${formatShortDate(schedule.rolling_until)}`;
+  return schedule.reg_end ? '未招满岗位长期招聘' : '长期招聘，招满即止';
+}
+
 /** Beijing calendar date, used only inside event callbacks. */
 export function chinaToday(): string {
   return new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);

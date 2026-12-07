@@ -220,7 +220,13 @@ export type Source = {
   errors?: { url: string; reason: string }[];
 };
 export type Snapshot = {
-  browse_index?: { version: number; count: number; shards: string[]; search_shards: string[] };
+  browse_index?: {
+    version: number;
+    count: number;
+    shards: string[];
+    search_shards: string[];
+    city_preview_shards?: Record<string, string[]>;
+  };
   schema_version: number;
   generated_at: string;
   last_success_at: string | null;
@@ -349,8 +355,8 @@ export function isSubstantiveReopenChange(change?: RecentChange | null): boolean
     return deadlineChangeKind(change) === 'extended';
   }
   if (change.type === 'positions_updated') {
-    const text = (change.label || '') + (change.detail || '');
-    return !/就绪|首次提取|缩减|减少/.test(text) && !/为 0 个职位/.test(change.detail || '');
+    const increase = change.detail?.match(/岗位数量增加至 (\d+) 个职位（原 (\d+) 个）/);
+    return Boolean(increase && Number(increase[2]) > 0 && Number(increase[1]) > Number(increase[2]));
   }
   if (change.type === 'content_updated') {
     return change.label === '地点调整' && !/补全/.test(change.detail || '') && /新增/.test(change.detail || '');

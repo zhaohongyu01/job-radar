@@ -122,7 +122,12 @@ void test('only genuine expansion/supplemental/extension changes boost effective
   const expandedPos = fixtureJob({
     ...baseOld,
     id: 'pos-up',
-    recent_change: { type: 'positions_updated', label: '岗位表更新', date: '2026-11-12', detail: '岗位需求变动为 25 个职位，新增专业：会计学' },
+    recent_change: { type: 'positions_updated', label: '岗位增加', date: '2026-11-12', detail: '岗位数量增加至 25 个职位（原 20 个），新增专业：会计学' },
+  });
+  const ambiguousUpdate = fixtureJob({
+    ...baseOld,
+    id: 'pos-unverified',
+    recent_change: { type: 'positions_updated', label: '岗位表更新', date: '2026-11-12', detail: '岗位需求变动为 1 个职位' },
   });
   const addedCity = fixtureJob({
     ...baseOld,
@@ -136,6 +141,7 @@ void test('only genuine expansion/supplemental/extension changes boost effective
   assert.equal(isSubstantiveReopenChange(readyOnly.recent_change), false);
   assert.equal(isSubstantiveReopenChange(zeroPos.recent_change), false);
   assert.equal(isSubstantiveReopenChange(expandedPos.recent_change), true);
+  assert.equal(isSubstantiveReopenChange(ambiguousUpdate.recent_change), false);
   assert.equal(isSubstantiveReopenChange(addedCity.recent_change), true);
 
   assert.equal(publicationDate(supplemental, checkNow), '2026-09-15');
@@ -145,6 +151,7 @@ void test('only genuine expansion/supplemental/extension changes boost effective
   assert.equal(effectiveNewestDate(readyOnly, checkNow), '2026-09-15');
   assert.equal(effectiveNewestDate(zeroPos, checkNow), '2026-09-15');
   assert.equal(effectiveNewestDate(expandedPos, checkNow), '2026-11-12');
+  assert.equal(effectiveNewestDate(ambiguousUpdate, checkNow), '2026-09-15');
   assert.equal(effectiveNewestDate(addedCity, checkNow), '2026-11-12');
 });
 

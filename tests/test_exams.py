@@ -47,6 +47,26 @@ from scripts.parse_exam_positions import (
 
 
 class ExamParserTests(unittest.TestCase):
+    def test_interview_announcements_and_rosters_are_followup_not_recruitment(self):
+        self.assertEqual(
+            infer_notice_role('山东省教育科学研究院2026年公开招聘博士研究生面试公告'),
+            '资格复审/面试',
+        )
+        self.assertEqual(
+            infer_notice_role('2026年公开遴选公务员面试人员名单'),
+            '成绩/进面',
+        )
+        self.assertEqual(
+            infer_notice_role('山东某学院2026年公开招聘工作人员简章（报名后直接面试）'),
+            '招考简章',
+        )
+        schedule = extract_exam_schedule(
+            '定于2026年12月12日进行面试工作。科研岗位报名截止时间为2026年11月30日17:00。',
+            '2026-12-01',
+        )
+        self.assertEqual(schedule['interview_date'], '2026-12-12')
+        self.assertEqual(schedule['reg_end'], '2026-11-30')
+
     def test_infer_bianzhi_and_category(self):
         title = "2026年烟台市事业单位统一公开招聘工作人员（含综合类、中小学教师、医疗卫生）简章"
         content = "本次公开招聘纳入事业编制和人员控制总量管理，统一参加全省事业单位初级综合类统考。"

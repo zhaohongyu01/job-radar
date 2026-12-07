@@ -15,6 +15,7 @@ import type { CoverageReport } from '@/lib/city-coverage';
 export interface UseJobSnapshotOptions {
   onActivateSnapshot?: (snapshot: Snapshot | null) => void;
   onPartial?: (loaded: number, total: number) => void;
+  getPreferredCities?: () => readonly string[];
 }
 
 export interface UseJobSnapshotResult {
@@ -57,6 +58,7 @@ async function fetchColdStartPreview(signal: AbortSignal): Promise<RadarJobsQuer
 export function useJobSnapshot({
   onActivateSnapshot,
   onPartial,
+  getPreferredCities,
 }: UseJobSnapshotOptions = {}): UseJobSnapshotResult {
   const [data, setData] = useState<Snapshot | null>(null);
   const [previewData, setPreviewData] = useState<Snapshot | null>(null);
@@ -102,6 +104,7 @@ export function useJobSnapshot({
 
       let resolvedJson: Snapshot | null = null;
       let earlyEdgeGen: string | null = null;
+      let edgeJobs: Job[] = [];
       void edgeQueryPromise.then((edgeRes) => {
         if (!current() || dataRef.current || !edgeRes?.ok) return;
         if (resolvedJson && edgeRes.generated_at !== resolvedJson.generated_at) return;
@@ -111,6 +114,7 @@ export function useJobSnapshot({
           setPreviewTalks(edgeRes.upcoming_talks);
         }
         if (!previewActivated && edgeRes.jobs.length > 0) {
+          edgeJobs = edgeRes.jobs;
           const base: Snapshot = resolvedJson ?? {
             schema_version: 3,
             generated_at: edgeRes.generated_at,
@@ -142,6 +146,7 @@ export function useJobSnapshot({
       }
       resolvedJson = json;
       if (earlyEdgeGen && earlyEdgeGen !== json.generated_at) {
+        edgeJobs = [];
         setServerFacets(null);
         setPreviewData(null);
         setPreviewTalks([]);
@@ -166,10 +171,12 @@ export function useJobSnapshot({
                   activateSnapshot(json);
                   previewActivated = true;
                 }
-                setPreviewData({ ...json, jobs });
+                const ids = edgeJobs.length ? new Set(jobs.map(job => job.id)) : null;
+                setPreviewData({ ...json, jobs: ids ? [...jobs, ...edgeJobs.filter(job => !ids.has(job.id))] : jobs });
               }
             },
             indexCache,
+            getPreferredCities?.(),
           );
           if (!json.partial && json.jobs.length > 0) {
             void writeCachedSnapshotJobs(signature, json.jobs);
@@ -205,7 +212,7 @@ export function useJobSnapshot({
         refreshController.current = null;
       }
     }
-  }, [activateSnapshot, onPartial]);
+  }, [activateSnapshot, getPreferredCities, onPartial]);
 
   const refreshIfIdle = useCallback(() => {
     if (!dataRef.current && !refreshController.current) {

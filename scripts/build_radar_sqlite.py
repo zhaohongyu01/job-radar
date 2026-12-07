@@ -21,7 +21,7 @@ FIRST_SCREEN_CITY_SEED_LIMIT = 15
 UPCOMING_TALKS_WINDOW_DAYS = 14
 UPCOMING_TALKS_LIMIT = 120
 _DATE_ONLY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-_POS_READY_RE = re.compile(r'就绪|首次提取|缩减|减少')
+_POS_INCREASE_RE = re.compile(r'岗位数量增加至 (\d+) 个职位（原 (\d+) 个）')
 _ROLLING_DL_RE = re.compile(
     r'延长至\s*(\d{4}-\d{2}-\d{2})[^\d（(]*[（(]原截止时间[:：]\s*(\d{4}-\d{2}-\d{2})'
 )
@@ -170,7 +170,8 @@ def is_substantive_reopen_change(change: Any) -> bool:
             return False
         return True
     if ctype == 'positions_updated':
-        return not _POS_READY_RE.search(label + detail) and '为 0 个职位' not in detail
+        increase = _POS_INCREASE_RE.search(detail)
+        return bool(increase and int(increase[1]) > int(increase[2]) > 0)
     if ctype == 'content_updated':
         return label == '地点调整' and '补全' not in detail and '新增' in detail
     return False

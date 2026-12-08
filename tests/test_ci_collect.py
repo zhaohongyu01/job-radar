@@ -1103,6 +1103,392 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(preview['missing_field_skipped'], 2)
         self.assertEqual(preview['reusable_by_source']['jobsdufe-positions'], {'reusable': 1, 'total': 4})
 
+    def test_estimate_sdei_comid_reuse_conflict_overrides_match_and_detects_donor_disagreement(self):
+        now = dt.datetime(2026, 12, 3, 9, 0, 0, tzinfo=ci.TZ)
+        fresh_ts = '2026-12-02T12:00:00+08:00'
+        baseline = {
+            'jobs': {
+                # comid 70001: 1 matching donor (sdfmu) + 1 conflicting donor (ujn, different city)
+                'd1': {
+                    'id': 'd1', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/70001',
+                    'company': '鲁商科技', 'title': '鲁商科技 · 数据分析',
+                    'cities': ['济南'], 'deadline': '2027-03-01',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '鲁商科技', 'jobsort2': '数据分析', 'endtime': '2027-03-01'},
+                },
+                'd2': {
+                    'id': 'd2', 'source_id': 'ujn-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/ujn/school/companyissueinfo/edit1/70001',
+                    'company': '鲁商科技', 'title': '鲁商科技 · 数据分析',
+                    'cities': ['青岛'], 'deadline': '2027-03-01',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '鲁商科技', 'jobsort2': '数据分析', 'endtime': '2027-03-01'},
+                },
+                # comid 70002: item only has company+role (no deadline), while donors disagree on deadline!
+                'd3': {
+                    'id': 'd3', 'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/70002',
+                    'company': '海川生物', 'title': '海川生物 · 质量工程师',
+                    'cities': ['烟台'], 'deadline': '2027-02-15',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '海川生物', 'jobsort2': '质量工程师', 'endtime': '2027-02-15'},
+                },
+                'd4': {
+                    'id': 'd4', 'source_id': 'ujn-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/ujn/school/companyissueinfo/edit1/70002',
+                    'company': '海川生物', 'title': '海川生物 · 质量工程师',
+                    'cities': ['烟台'], 'deadline': '2027-04-01',
+                    'detail_verification': 'verified', 'detail_verified_at': fresh_ts,
+                    'structured': {'companyName': '海川生物', 'jobsort2': '质量工程师', 'endtime': '2027-04-01'},
+                },
+            },
+            'pending': {
+                'jobsdufe-positions': [
+                    {
+                        'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/70001',
+                        'title': '鲁商科技 · 数据分析',
+                        'structured': {'companyName': '鲁商科技', 'jobsort2': '数据分析', 'areaString': '山东省济南市'},
+                    },
+                    {
+                        'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/70002',
+                        'title': '海川生物 · 质量工程师',
+                        'structured': {'companyName': '海川生物', 'jobsort2': '质量工程师'},
+                    },
+                ],
+            },
+        }
+        preview = ci.estimate_sdei_comid_reuse({'jobs': {}, 'pending': {}}, baseline=baseline, refresh_hours=72, now=now)
+        self.assertEqual(preview['reusable_pending_items'], 0)
+        self.assertEqual(preview['conflict_skipped'], 2)
+
+    def test_jobsdufe_positions_pilot_reuse_preserves_target_identity_and_non_pilot_fetches(self):
+        now_dt = dt.datetime.now(ci.TZ)
+        orig_verified_at = (now_dt - dt.timedelta(hours=10)).isoformat(timespec='seconds')
+        recent_str = orig_verified_at
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_path = root / 'sdei_comid_cache.json'
+            donor_jobs = {
+                'donor_clean': {
+                    'id': 'donor_clean',
+                    'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/88001',
+                    'title': '青云智能 · 算法工程师',
+                    'company': '青云智能有限公司',
+                    'kind': '具体岗位',
+                    'detail_verification': 'verified',
+                    'detail_verified_at': orig_verified_at,
+                    'last_verified_at': orig_verified_at,
+                    'structured': {'companyName': '青云智能有限公司', 'jobsort2': '算法工程师', 'endtime': '2027-05-01'},
+                    'body': '真实详情正文：负责机器学习模型研发。',
+                    'positions': [{'name': '算法工程师', 'city': '济南', 'majors': ['计算机科学与技术'], 'education': '硕士'}],
+                    'position_count': 1,
+                    'cities': ['济南'],
+                    'location_evidence': ['工作地点：济南市高新区'],
+                    'education': '硕士',
+                    'deadline': '2027-05-01T23:59:59+08:00',
+                    'deadline_evidence': '报名截止：2027-05-01',
+                    'deadline_precision': 'day',
+                    'application_url': 'https://apply.qingyun.example/algo',
+                    'emails': ['hr@qingyun.example'],
+                    'graduation_years': ['2027'],
+                },
+                # Already-reused donor must NEVER be chained
+                'donor_reused': {
+                    'id': 'donor_reused',
+                    'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/88002',
+                    'title': '禁止链式复用 · 财务岗',
+                    'company': '禁止链式复用',
+                    'kind': '具体岗位',
+                    'detail_verification': 'verified',
+                    'detail_source_mode': 'reused',
+                    'detail_verified_at': orig_verified_at,
+                    'structured': {'companyName': '禁止链式复用', 'jobsort2': '财务岗'},
+                    'body': '不应被复用',
+                },
+                # Cross-candidate conflict (88003 has two donors with disagreeing deadlines)
+                'donor_c1': {
+                    'id': 'donor_c1',
+                    'source_id': 'sdfmu-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/88003',
+                    'title': '双子星 · 审计岗',
+                    'company': '双子星集团',
+                    'kind': '具体岗位',
+                    'detail_verification': 'verified',
+                    'detail_verified_at': orig_verified_at,
+                    'structured': {'companyName': '双子星集团', 'jobsort2': '审计岗', 'endtime': '2027-03-01'},
+                    'deadline': '2027-03-01',
+                    'body': '审计详情1',
+                },
+                'donor_c2': {
+                    'id': 'donor_c2',
+                    'source_id': 'ujn-positions',
+                    'source_url': 'https://school.gxjy.sdei.edu.cn/ujn/school/companyissueinfo/edit1/88003',
+                    'title': '双子星 · 审计岗',
+                    'company': '双子星集团',
+                    'kind': '具体岗位',
+                    'detail_verification': 'verified',
+                    'detail_verified_at': orig_verified_at,
+                    'structured': {'companyName': '双子星集团', 'jobsort2': '审计岗', 'endtime': '2027-04-01'},
+                    'deadline': '2027-04-01',
+                    'body': '审计详情2',
+                },
+            }
+            cache_payload = {'schema_version': 1, 'by_comid': c.build_sdei_comid_cache(donor_jobs.values(), refresh_hours=72, now=now_dt)}
+            self.assertNotIn('88002', cache_payload['by_comid'])
+            c.atomic_json(cache_path, cache_payload, pretty=False)
+
+            # 1) Pilot source jobsdufe-positions: 88001 hits cache (0 HTTP fetches); 88002 & 88003 fall back to real fetch
+            pilot_dir = root / 'pilot'
+            pilot_dir.mkdir()
+            jobsdufe_pending = [
+                {
+                    'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88001',
+                    'title': '青云智能有限公司 · 算法工程师',
+                    'published_at': '2026-12-01',
+                    'detail_queued_at': recent_str,
+                    'structured': {'companyName': '青云智能有限公司', 'jobsort2': '算法工程师', 'areaString': '山东省济南市'},
+                },
+                {
+                    'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88002',
+                    'title': '禁止链式复用 · 财务岗',
+                    'published_at': '2026-12-01',
+                    'detail_queued_at': recent_str,
+                    'structured': {'companyName': '禁止链式复用', 'jobsort2': '财务岗'},
+                },
+                {
+                    'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88003',
+                    'title': '双子星集团 · 审计岗',
+                    'published_at': '2026-12-01',
+                    'detail_queued_at': recent_str,
+                    'structured': {'companyName': '双子星集团', 'jobsort2': '审计岗'},
+                },
+            ]
+            c.atomic_json(pilot_dir / 'state.json', {
+                'jobs': {},
+                'sources': {},
+                'pending': {'jobsdufe-positions': jobsdufe_pending},
+                'last_run_at': recent_str,
+            })
+
+            fetched_urls = []
+            def fake_fetch(url, **kw):
+                fetched_urls.append(url)
+                if url.endswith('/88001'):
+                    raise AssertionError('88001 must be reused without HTTP fetch!')
+                return '<div class="info-item"><strong>单位名称</strong>测试单位</div><div class="info-item"><strong>工作地点</strong>济南</div>'
+
+            pace_urls = []
+            def fake_pace(url):
+                pace_urls.append(url)
+
+            args = SimpleNamespace(
+                data_dir=str(pilot_dir), public_dir=str(pilot_dir),
+                sources='jobsdufe-positions', pages=1, days=30,
+                refresh_hours=72, nankai_area=0, target_city='',
+                offerjack_pages=1, probe_budget=0, state_only=True,
+                drain_queue_only=True, sdei_reuse_cache=str(cache_path),
+            )
+            with patch.object(c, 'fetch', side_effect=fake_fetch), \
+                 patch.object(c.collector_runtime, 'pace', side_effect=fake_pace):
+                self.assertEqual(c.run(args), 0)
+
+            self.assertNotIn('https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88001', fetched_urls)
+            self.assertEqual(sorted(fetched_urls), [
+                'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88002',
+                'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88003',
+            ])
+            self.assertFalse(any('/88001' in u for u in pace_urls))
+
+            pilot_state = json.loads((pilot_dir / 'state.json').read_text(encoding='utf-8'))
+            reused_id = c.item_id(jobsdufe_pending[0])
+            reused_job = pilot_state['jobs'][reused_id]
+            self.assertEqual(reused_job['id'], reused_id)
+            self.assertEqual(reused_job['source_id'], 'jobsdufe-positions')
+            self.assertEqual(reused_job['source_url'], jobsdufe_pending[0]['url'])
+            self.assertEqual(reused_job['published_at'], '2026-12-01')
+            self.assertEqual(reused_job['title'], '青云智能有限公司 · 算法工程师')
+            self.assertEqual(reused_job['structured'], jobsdufe_pending[0]['structured'])
+            self.assertEqual(reused_job['detail_verified_at'], orig_verified_at)
+            self.assertEqual(reused_job['detail_verification'], 'verified')
+            self.assertEqual(reused_job['detail_source_mode'], 'reused')
+            self.assertEqual(reused_job['detail_reused_from'], donor_jobs['donor_clean']['source_url'])
+            self.assertTrue(reused_job.get('detail_reused_at'))
+            self.assertEqual(reused_job['body'], donor_jobs['donor_clean']['body'])
+            self.assertEqual(reused_job['positions'], donor_jobs['donor_clean']['positions'])
+            self.assertEqual(reused_job['application_url'], donor_jobs['donor_clean']['application_url'])
+
+            pilot_st = pilot_state['sources']['jobsdufe-positions']
+            self.assertEqual(pilot_st['pending_completed_reused'], 1)
+            self.assertEqual(pilot_st['pending_completed_fetched'], 2)
+            self.assertEqual(pilot_st['pending_completed'], 3)
+
+            progress_lines = [json.loads(line) for line in (pilot_dir / 'progress.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+            reused_events = [ev for ev in progress_lines if ev['url'] == jobsdufe_pending[0]['url']]
+            self.assertEqual(len(reused_events), 1)
+            self.assertTrue(reused_events[0]['verified'])
+            self.assertTrue(reused_events[0]['reused'])
+
+            # 2) Non-pilot source qlu-positions must STILL perform real HTTP fetch even when --sdei-reuse-cache is passed
+            qlu_dir = root / 'qlu'
+            qlu_dir.mkdir()
+            qlu_pending = [{
+                'url': 'https://school.gxjy.sdei.edu.cn/qlu/school/companyissueinfo/edit1/88001',
+                'title': '青云智能有限公司 · 算法工程师',
+                'published_at': '2026-12-01',
+                'detail_queued_at': recent_str,
+                'structured': {'companyName': '青云智能有限公司', 'jobsort2': '算法工程师', 'areaString': '山东省济南市'},
+            }]
+            c.atomic_json(qlu_dir / 'state.json', {
+                'jobs': {}, 'sources': {}, 'pending': {'qlu-positions': qlu_pending}, 'last_run_at': recent_str,
+            })
+            qlu_fetched = []
+            qlu_args = SimpleNamespace(
+                data_dir=str(qlu_dir), public_dir=str(qlu_dir),
+                sources='qlu-positions', pages=1, days=30,
+                refresh_hours=72, nankai_area=0, target_city='',
+                offerjack_pages=1, probe_budget=0, state_only=True,
+                drain_queue_only=True, sdei_reuse_cache=str(cache_path),
+            )
+            with patch.object(c, 'fetch', side_effect=lambda url, **kw: (qlu_fetched.append(url) or '<div class="info-item"><strong>单位名称</strong>青云智能有限公司</div><div class="info-item"><strong>工作地点</strong>山东省济南市高新区</div>')):
+                self.assertEqual(c.run(qlu_args), 0)
+            self.assertEqual(qlu_fetched, [qlu_pending[0]['url']])
+            qlu_state = json.loads((qlu_dir / 'state.json').read_text(encoding='utf-8'))
+            qlu_job = qlu_state['jobs'][c.item_id(qlu_pending[0])]
+            self.assertNotEqual(qlu_job.get('detail_source_mode'), 'reused')
+
+    def test_recover_source_splits_reused_and_fetched_counts_on_timeout(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            sid = 'jobsdufe-positions'
+            source = next(s for s in c.SOURCES if s['id'] == sid)
+            now = '2026-12-08T10:00:00+08:00'
+            u1 = 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/91001'
+            u2 = 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/91002'
+            u3 = 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/91003'
+            pending_items = [
+                {'url': u1, 'title': '企业A · 岗1', 'published_at': '2026-12-01', 'detail_queued_at': '2026-12-01T08:00:00+08:00'},
+                {'url': u2, 'title': '企业B · 岗2', 'published_at': '2026-12-01', 'detail_queued_at': '2026-12-01T08:00:00+08:00'},
+                {'url': u3, 'title': '企业C · 岗3', 'published_at': '2026-12-01', 'detail_queued_at': '2026-12-01T08:00:00+08:00'},
+            ]
+            prior = {
+                'jobs': {},
+                'sources': {sid: {'id': sid, 'last_success_at': '2026-12-07T08:00:00+08:00'}},
+                'pending': {sid: pending_items},
+                'last_run_at': '2026-12-07T08:00:00+08:00',
+            }
+            ci.atomic_json(directory / 'state.json', prior)
+            ci.atomic_json(directory / 'checkpoint.json', {
+                'run_at': now,
+                'source': dict(source, pages=1),
+                'pending': pending_items,
+            })
+            j1 = {'id': c.item_id(pending_items[0]), 'source_id': sid, 'source_url': u1, 'title': '企业A · 岗1',
+                  'body': '详情1', 'detail_verification': 'verified', 'detail_source_mode': 'reused'}
+            j2 = {'id': c.item_id(pending_items[1]), 'source_id': sid, 'source_url': u2, 'title': '企业B · 岗2',
+                  'body': '详情2', 'detail_verification': 'verified'}
+            lines = [
+                json.dumps({'job': j1, 'url': u1, 'verified': True, 'terminal': False, 'reused': True}, ensure_ascii=False),
+                json.dumps({'job': j2, 'url': u2, 'verified': True, 'terminal': False, 'reused': False}, ensure_ascii=False),
+            ]
+            (directory / 'progress.jsonl').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+            recovered = ci.recover_source(directory, source, prior, now, -1, True)
+            st = recovered['sources'][sid]
+            self.assertEqual(st['status'], 'partial')
+            self.assertEqual(st['pending_before'], 3)
+            self.assertEqual(st['pending_completed'], 2)
+            self.assertEqual(st['pending_completed_reused'], 1)
+            self.assertEqual(st['pending_completed_fetched'], 1)
+            self.assertEqual(st['pending_details'], 1)
+
+    def test_ci_collect_session_materializes_and_gates_sdei_reuse_cache(self):
+        now_dt = dt.datetime.now(ci.TZ)
+        fresh_ts = (now_dt - dt.timedelta(hours=5)).isoformat(timespec='seconds')
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            baseline = {
+                'last_run_at': fresh_ts,
+                'jobs': {
+                    'sdfmu1': {
+                        'id': 'sdfmu1',
+                        'source_id': 'sdfmu-positions',
+                        'source_url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/92001',
+                        'title': '种子企业 · 研发岗',
+                        'company': '种子企业',
+                        'kind': '具体岗位',
+                        'detail_verification': 'verified',
+                        'detail_verified_at': fresh_ts,
+                        'last_verified_at': fresh_ts,
+                        'structured': {'companyName': '种子企业', 'jobsort2': '研发岗'},
+                        'body': '种子详情',
+                    }
+                },
+                'sources': {
+                    'ujn-positions': {'id': 'ujn-positions', 'last_list_read_at': '2026-12-01T08:00:00+08:00'},
+                    'jobsdufe-positions': {'id': 'jobsdufe-positions', 'last_list_read_at': fresh_ts},
+                },
+                'pending': {},
+            }
+            ci.atomic_json(data / 'state.json', baseline)
+            observed = {}
+
+            def fake_run_source(defn, prior, wargs, budget):
+                observed[defn['id']] = getattr(wargs, 'sdei_reuse_cache', None)
+                if defn['id'] == 'ujn-positions':
+                    # Verify cache exists at worker launch time and contains sdfmu1
+                    cache_data = json.loads(Path(wargs.sdei_session_dir, 'sdei_comid_cache.json').read_text(encoding='utf-8'))
+                    self.assertIn('92001', cache_data['by_comid'])
+                    return {
+                        'jobs': {
+                            'ujn_new': {
+                                'id': 'ujn_new',
+                                'source_id': 'ujn-positions',
+                                'source_url': 'https://school.gxjy.sdei.edu.cn/ujn/school/companyissueinfo/edit1/92002',
+                                'title': '新增企业 · 产品岗',
+                                'company': '新增企业',
+                                'kind': '具体岗位',
+                                'detail_verification': 'verified',
+                                'detail_verified_at': fresh_ts,
+                                'last_verified_at': fresh_ts,
+                                'structured': {'companyName': '新增企业', 'jobsort2': '产品岗'},
+                                'body': '新增详情',
+                                'fingerprint': 'fp-ujn-new',
+                            }
+                        },
+                        'sources': {defn['id']: dict(defn, status='ok', pages=1, parsed=1, cached=0, errors=[], last_attempt_at=fresh_ts, last_success_at=fresh_ts)},
+                        'pending': {defn['id']: []},
+                        'last_run_at': fresh_ts,
+                    }
+                if defn['id'] == 'jobsdufe-positions':
+                    # Must see both seeded 92001 and freshly fetched 92002 updated mid-run!
+                    cache_data = json.loads(Path(observed[defn['id']]).read_text(encoding='utf-8'))
+                    self.assertIn('92001', cache_data['by_comid'])
+                    self.assertIn('92002', cache_data['by_comid'])
+                return {
+                    'jobs': {},
+                    'sources': {defn['id']: dict(defn, status='ok', pages=1, parsed=0, cached=0, errors=[], last_attempt_at=fresh_ts, last_success_at=fresh_ts)},
+                    'pending': {defn['id']: []},
+                    'last_run_at': fresh_ts,
+                }
+
+            args = SimpleNamespace(
+                data_dir=data, public_dir=data,
+                sources='ujn-positions,jobsdufe-positions',
+                source_pack='', pages=1, days=30, refresh_hours=72,
+                probe_budget=0, detail_timeout=5, detail_retries=0, detail_failure_limit=3,
+                source_budget=60, shard_budget=180,
+            )
+            with patch.object(ci, 'run_source', side_effect=fake_run_source), \
+                 patch.object(ci.collector, 'get_active_sdei_schools', return_value=({'ujn', 'jobsdufe'}, 0)):
+                ci.collect(args)
+
+            self.assertIsNone(observed['ujn-positions'])
+            self.assertTrue(observed['jobsdufe-positions'])
+            self.assertTrue(observed['jobsdufe-positions'].endswith('sdei_comid_cache.json'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -118,6 +118,132 @@ class DownloadPublicResilienceTests(unittest.TestCase):
                 download_public.fetch_bytes('https://example.org', '/broken', max_attempts=3)
             self.assertEqual(calls['always_fail'], 3)
 
+    def test_paired_retry_succeeds_after_transient_manifest_mismatch(self):
+        detail_raw = json.dumps({'jobs': {'ab01': {'id': 'ab01', 'title': '岗位A'}}}, ensure_ascii=False).encode('utf-8')
+        detail_path = f'/job-assets/detail-ab-{hashlib.sha256(detail_raw).hexdigest()[:20]}.json'
+        search_raw = json.dumps({'jobs': {'ab01': '岗位A'}}, ensure_ascii=False).encode('utf-8')
+        search_path = f'/job-assets/search-{hashlib.sha256(search_raw).hexdigest()[:20]}.json'
+
+        index_v1 = json.dumps({
+            'schema_version': 3,
+            'generated_at': '2026-12-08T08:00:00+08:00',
+            'index_count': 0,
+            'jobs': [],
+            'detail_shards': {'ab': detail_path},
+            'search_url': search_path,
+        }, ensure_ascii=False).encode('utf-8')
+        manifest_v1 = json.dumps({
+            'schema_version': 1,
+            'index_sha256': hashlib.sha256(index_v1).hexdigest(),
+        }).encode('utf-8')
+
+        index_v2 = json.dumps({
+            'schema_version': 3,
+            'generated_at': '2026-12-08T09:00:00+08:00',
+            'index_count': 0,
+            'jobs': [],
+            'detail_shards': {'ab': detail_path},
+            'search_url': search_path,
+        }, ensure_ascii=False).encode('utf-8')
+        manifest_v2 = json.dumps({
+            'schema_version': 1,
+            'index_sha256': hashlib.sha256(index_v2).hexdigest(),
+        }).encode('utf-8')
+
+        attempts: dict[str, int] = {}
+        sleep_calls: list[float] = []
+
+        def fake_urlopen(request, **kwargs):
+            path = request.full_url.removeprefix('https://example.org')
+            attempts[path] = attempts.get(path, 0) + 1
+            if path == '/snapshot-manifest.json':
+                # Attempt 1 reads stale manifest_v1 while /jobs.json is already index_v2
+                return _FakeResponse(manifest_v1 if attempts[path] == 1 else manifest_v2)
+            if path == '/jobs.json':
+                return _FakeResponse(index_v2)
+            if path == search_path:
+                return _FakeResponse(search_raw)
+            if path == detail_path:
+                return _FakeResponse(detail_raw)
+            if path == '/exams.json':
+                raise HTTPError(request.full_url, 404, 'Not Found', {}, io.BytesIO(b''))
+            raise AssertionError(f'Unexpected request path: {path}')
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'public'
+            with (
+                patch.object(download_public, 'urlopen', side_effect=fake_urlopen),
+                patch.object(download_public, 'RETRY_BASE_DELAY', 0.0),
+                patch.object(download_public.time, 'sleep', side_effect=sleep_calls.append),
+            ):
+                download_public.download('https://example.org', out)
+
+            self.assertEqual((out / 'jobs.json').read_bytes(), index_v2)
+            self.assertEqual((out / 'snapshot-manifest.json').read_bytes(), manifest_v2)
+            self.assertEqual(attempts['/snapshot-manifest.json'], 2)
+            self.assertEqual(attempts['/jobs.json'], 2)
+            self.assertEqual(sleep_calls, [2.0])
+
+    def test_persistent_manifest_mismatch_raises_after_three_attempts(self):
+        stale_manifest = json.dumps({'schema_version': 1, 'index_sha256': '0' * 64}).encode('utf-8')
+        index_raw = json.dumps({'schema_version': 3, 'jobs': [], 'detail_shards': {}, 'search_url': '/job-assets/search-' + 'a' * 20 + '.json'}).encode('utf-8')
+        attempts: dict[str, int] = {}
+        sleep_calls: list[float] = []
+
+        def fake_urlopen(request, **kwargs):
+            path = request.full_url.removeprefix('https://example.org')
+            attempts[path] = attempts.get(path, 0) + 1
+            if path == '/snapshot-manifest.json':
+                return _FakeResponse(stale_manifest)
+            if path == '/jobs.json':
+                return _FakeResponse(index_raw)
+            raise AssertionError(f'Unexpected request path: {path}')
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'public'
+            with (
+                patch.object(download_public, 'urlopen', side_effect=fake_urlopen),
+                patch.object(download_public, 'RETRY_BASE_DELAY', 0.0),
+                patch.object(download_public.time, 'sleep', side_effect=sleep_calls.append),
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    download_public.download('https://example.org', out)
+
+            self.assertEqual(str(ctx.exception), 'Published snapshot manifest mismatch; deployment stopped')
+            self.assertEqual(attempts['/snapshot-manifest.json'], 3)
+            self.assertEqual(attempts['/jobs.json'], 3)
+            self.assertEqual(sleep_calls, [2.0, 4.0])
+
+    def test_non_v1_manifest_schema_fails_immediately_without_retry(self):
+        v2_manifest = json.dumps({'schema_version': 2, 'index_sha256': '0' * 64}).encode('utf-8')
+        index_raw = json.dumps({'schema_version': 3, 'jobs': []}).encode('utf-8')
+        attempts: dict[str, int] = {}
+        sleep_calls: list[float] = []
+
+        def fake_urlopen(request, **kwargs):
+            path = request.full_url.removeprefix('https://example.org')
+            attempts[path] = attempts.get(path, 0) + 1
+            if path == '/snapshot-manifest.json':
+                return _FakeResponse(v2_manifest)
+            if path == '/jobs.json':
+                return _FakeResponse(index_raw)
+            raise AssertionError(f'Unexpected request path: {path}')
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'public'
+            with (
+                patch.object(download_public, 'urlopen', side_effect=fake_urlopen),
+                patch.object(download_public, 'RETRY_BASE_DELAY', 0.0),
+                patch.object(download_public.time, 'sleep', side_effect=sleep_calls.append),
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    download_public.download('https://example.org', out)
+
+            self.assertEqual(str(ctx.exception), 'Published snapshot manifest mismatch; deployment stopped')
+            self.assertEqual(attempts['/snapshot-manifest.json'], 1)
+            self.assertEqual(attempts['/jobs.json'], 1)
+            self.assertEqual(sleep_calls, [])
+
 
 if __name__ == '__main__':
     unittest.main()

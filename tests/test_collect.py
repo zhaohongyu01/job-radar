@@ -2492,5 +2492,378 @@ class CollectionTests(unittest.TestCase):
             finally:
                 c.configure_sdei_session_dir('')
 
+    def test_zhiye_and_haier_inline_cache_reuses_unchanged_and_keeps_active_listing(self):
+        zhiye_source = next(s for s in c.SOURCES if s['id'] == 'hisense-campus')
+        haier_social = next(s for s in c.SOURCES if s['id'] == 'haier-social')
+        haier_campus = next(s for s in c.SOURCES if s['id'] == 'haier-campus')
+
+        def make_zhiye_row(post_date):
+            return {
+                'Id': '11111111-1111-1111-1111-111111111111',
+                'JobAdId': 90001,
+                'JobAdName': '2027届嵌入式软件工程师',
+                'Status': 1,
+                'Org': '海信视像科技股份有限公司',
+                'Category': '校园招聘',
+                'LocNames': ['山东省', '青岛市'],
+                'PostDate': post_date,
+                'EndTime': '2027-03-31T23:59:59',
+                'Degree': '本科',
+                'Salary': '15k-25k',
+                'ClassificationOne': '研发类',
+                'ClassificationTwo': '海信视像科技股份有限公司',
+                'Duty': '负责智能终端嵌入式驱动开发。',
+                'Require': '计算机、电子信息相关专业，熟悉C/C++。',
+            }
+
+        def make_haier_social_payload(update_time, views):
+            return json.dumps({
+                'status': 1,
+                'data': {
+                    'count': 1,
+                    'list': [{
+                        'id': '20001',
+                        'job_name': '算法工程师',
+                        'update_time': update_time,
+                        'viewcs': views,
+                        'location': '山东省-青岛市',
+                        'func_desc': '研发类',
+                        'xwinfo': '海尔智家AI平台',
+                        'education_required_label': '硕士及以上',
+                        'work_experience_label': '3年以上',
+                        'salary_label': '面议',
+                    }],
+                },
+            }, ensure_ascii=False)
+
+        def make_haier_campus_payload(form_data=None):
+            aid = str((form_data or {}).get('aid') or '')
+            rows = [{
+                'id': '30001',
+                'name': '硬件工程师',
+                'fun_name': '研发类',
+                'department': '卡奥斯',
+                'addr': '青岛市',
+                'click_url': '/client/campus/deliverfirst/id/68/fid/10/rid/30001.html',
+            }] if aid == '68' else []
+            return json.dumps({
+                'status': 1,
+                'data': {
+                    'count': len(rows),
+                    'activity': {'name': '海尔集团2027校园招聘'},
+                    'list': rows,
+                },
+            }, ensure_ascii=False)
+
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(
+                data_dir=tmp, public_dir=tmp,
+                sources='hisense-campus,haier-social,haier-campus',
+                pages=1, days=30, refresh_hours=72,
+                nankai_area=0, target_city='', offerjack_pages=1,
+                probe_budget=0, state_only=True,
+            )
+            with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Count': 1, 'Data': [make_zhiye_row('2026-12-01T08:00:00')]}), \
+                 patch.object(c, 'fetch', side_effect=lambda url, form=None, **kw: make_haier_campus_payload(form) if 'getactivityresearchlist' in url else (make_haier_social_payload('2026-12-01 08:00:00', 10) if 'searchdata' in url else '')), \
+                 patch.object(c, 'parse_detail', wraps=c.parse_detail) as parser:
+                self.assertEqual(c.run(args), 0)
+                self.assertEqual(parser.call_count, 3)
+
+            first_state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(len(first_state['jobs']), 3)
+            for job in first_state['jobs'].values():
+                self.assertIn('inline_announcement_fingerprint', job)
+                self.assertEqual(job['listing_status'], 'active')
+
+            # Round 2: volatile PostDate / update_time / viewcs change, content stays identical.
+            with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Count': 1, 'Data': [make_zhiye_row('2026-12-08T09:00:00')]}), \
+                 patch.object(c, 'fetch', side_effect=lambda url, form=None, **kw: make_haier_campus_payload(form) if 'getactivityresearchlist' in url else (make_haier_social_payload('2026-12-08 09:00:00', 999) if 'searchdata' in url else '')), \
+                 patch.object(c, 'parse_detail', wraps=c.parse_detail) as parser:
+                self.assertEqual(c.run(args), 0)
+                self.assertEqual(parser.call_count, 0)
+
+            second_state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            for sid in ('hisense-campus', 'haier-social', 'haier-campus'):
+                self.assertEqual(second_state['sources'][sid]['cached'], 1)
+                self.assertEqual(second_state['sources'][sid]['parsed'], 0)
+            for jid, job in second_state['jobs'].items():
+                self.assertEqual(job['listing_status'], 'active')
+                self.assertEqual(job['listing_missing_count'], 0)
+                self.assertEqual(job['last_verified_at'], first_state['jobs'][jid]['last_verified_at'])
+
+    def test_zhiye_and_haier_fingerprint_invalidation_reparses_and_republishes(self):
+        zhiye_source = next(s for s in c.SOURCES if s['id'] == 'hisense-campus')
+        base_row = {
+            'Id': '22222222-2222-2222-2222-222222222222',
+            'JobAdId': 90002,
+            'JobAdName': '2027届系统工程师',
+            'Status': 1,
+            'Org': '海信集团',
+            'LocNames': ['山东省', '青岛市'],
+            'PostDate': '2026-12-01T08:00:00',
+            'EndTime': '2027-03-01T23:59:59',
+            'Degree': '本科',
+            'Duty': '原岗位职责描述',
+            'Require': '原任职要求描述',
+        }
+        with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Count': 1, 'Data': [base_row]}):
+            base_items, _ = c.zhiye_jobs_list(zhiye_source, 1)
+        base_fp = c.inline_announcement_fingerprint(base_items[0], zhiye_source)
+        self.assertIsNotNone(base_fp)
+
+        for field in ('duty', 'requirement', 'deadline', 'application_url'):
+            with self.subTest(mutated=field), TemporaryDirectory() as tmp:
+                row1 = dict(base_row)
+                with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Count': 1, 'Data': [row1]}):
+                    args = SimpleNamespace(
+                        data_dir=tmp, public_dir=tmp, sources='hisense-campus',
+                        pages=1, days=30, refresh_hours=72, nankai_area=0,
+                        target_city='', offerjack_pages=1, probe_budget=0, state_only=False,
+                    )
+                    self.assertEqual(c.run(args), 0)
+
+                with patch.object(c, 'fetch_json_post', return_value={'Code': 200, 'Count': 1, 'Data': [row1]}):
+                    items2, _ = c.zhiye_jobs_list(zhiye_source, 1)
+                mutated = dict(items2[0], structured=dict(items2[0]['structured']))
+                if field == 'duty':
+                    mutated['structured']['Duty'] = '更新后的岗位职责描述'
+                    mutated['inline_html'] = mutated['inline_html'].replace('原岗位职责描述', '更新后的岗位职责描述')
+                elif field == 'requirement':
+                    mutated['structured']['Require'] = '更新后的任职要求描述'
+                    mutated['inline_html'] = mutated['inline_html'].replace('原任职要求描述', '更新后的任职要求描述')
+                elif field == 'deadline':
+                    mutated['structured']['EndTime'] = '2027-04-15T23:59:59'
+                    mutated['inline_html'] = mutated['inline_html'].replace('2027-03-01', '2027-04-15')
+                elif field == 'application_url':
+                    mutated['application_url'] = 'https://jobs.hisense.com/campus/detail?jobAdId=new-apply'
+
+                self.assertNotEqual(c.inline_announcement_fingerprint(mutated, zhiye_source), base_fp)
+                with patch.object(c, 'zhiye_jobs_list', return_value=([mutated], 1)), \
+                     patch.object(c, 'parse_detail', wraps=c.parse_detail) as parser:
+                    self.assertEqual(c.run(args), 0)
+                    self.assertEqual(parser.call_count, 1)
+                snap = json.loads((Path(tmp) / 'jobs.json').read_text(encoding='utf-8'))
+                self.assertEqual(snap['changes']['changed'], 1)
+
+    def test_haier_campus_discovers_live_activity_ids_and_falls_back_cleanly(self):
+        campus_source = dict(next(s for s in c.SOURCES if s['id'] == 'haier-campus'))
+        index_html = '''
+        <form>
+          <input type="radio" name="aid" value="68" title="海尔集团2027校园招聘">
+          <input type="radio" name="aid" value="73" title="雷神2027校园招聘">
+        </form>
+        '''
+        called_aids = []
+
+        def fake_fetch(url, form=None, **kw):
+            if url == campus_source['url']:
+                return index_html
+            called_aids.append(form['aid'])
+            return json.dumps({
+                'status': 1,
+                'data': {
+                    'count': 1,
+                    'activity': {'name': f"活动{form['aid']}"},
+                    'list': [{
+                        'id': f"90{form['aid']}",
+                        'name': '研发工程师',
+                        'fun_name': '研发类',
+                        'department': '雷神科技',
+                        'addr': '青岛市',
+                        'click_url': f"/client/campus/deliverfirst/id/{form['aid']}/fid/1/rid/9.html",
+                    }],
+                },
+            }, ensure_ascii=False)
+
+        with patch.object(c, 'fetch', side_effect=fake_fetch):
+            items, total = c.haier_campus_list(campus_source, 1)
+        self.assertEqual(called_aids, ['68', '73'])
+        self.assertEqual(total, 1)
+        self.assertEqual([it['identity'] for it in items], ['haier-campus:68:9068', 'haier-campus:73:9073'])
+
+    def test_task4_source_packs_and_resilience_fixes(self):
+        self.assertIn('qdhrss', c.SOURCE_PACKS['universities-b'])
+        self.assertNotIn('qdhrss', c.SOURCE_PACKS['regional-official'])
+        self.assertIn('upc', c.SOURCE_PACKS['universities-b'])
+        self.assertNotIn('upc', c.SOURCE_PACKS['universities-a'])
+        self.assertIn('sdei-jobfairs', c.SOURCE_PACKS['regional-official'])
+        jobfairs = next(s for s in c.SOURCES if s['id'] == 'sdei-jobfairs')
+        self.assertEqual(jobfairs['page_size'], 15)
+        self.assertEqual(jobfairs['list_timeout'], 18)
+
+        # SCU HTTP 483 WAF rejection is classified as blocked rather than failed.
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(
+                data_dir=tmp, public_dir=tmp, sources='scu-talks',
+                pages=1, days=30, refresh_hours=72, nankai_area=0,
+                target_city='', offerjack_pages=1, probe_budget=0, state_only=True,
+            )
+            err_483 = urllib.error.HTTPError('https://jy.scu.edu.cn/robots.txt', 483, 'WAF Block', {}, None)
+            with patch.object(c, 'fetch', side_effect=err_483):
+                self.assertEqual(c.run(args), 0)
+            st = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))['sources']['scu-talks']
+            self.assertEqual(st['status'], 'blocked')
+            self.assertIn('483', st['coverage'])
+
+        # HDU page-1 falls back to canonical domain URL once when /teachin lacks wrapper fragment.
+        import base64
+        import zlib
+        rows_html = (
+            '<ul class="infoList teachinList"><li><span class="status-text">线下</span>'
+            '<a href="/teachin/view/id/101">杭州示例单位</a></li><li>第6教研楼中105</li>'
+            '<li>2026-12-10 14:00-16:00（周四）</li></ul>'
+            '<a href="/teachin/index/do1/job.hdu.edu.cn/domain/hdu/page/2">2</a>'
+        )
+        encoded = base64.b64encode(zlib.compress(base64.b64encode(rows_html.encode()))).decode()
+        valid_hdu = f'<script>$(this).replaceWith(Base64.decode(unzip("{encoded}").substr(0)).substr(0));</script>'
+        with TemporaryDirectory() as tmp:
+            args = SimpleNamespace(
+                data_dir=tmp, public_dir=tmp, sources='hdu-talks',
+                pages=1, days=30, refresh_hours=72, nankai_area=0,
+                target_city='', offerjack_pages=1, probe_budget=0, state_only=True,
+            )
+            def fake_hdu(url, **kw):
+                if url.endswith('/robots.txt'):
+                    return 'User-agent: *\nAllow: /'
+                if url == 'https://job.hdu.edu.cn/teachin':
+                    return '<html><body>transient empty shell</body></html>'
+                if url == 'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu':
+                    return valid_hdu
+                raise AssertionError(f'Unexpected URL: {url}')
+
+            with patch.object(c, 'fetch', side_effect=fake_hdu):
+                self.assertEqual(c.run(args), 0)
+            st = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(st['sources']['hdu-talks']['status'], 'ok')
+            self.assertEqual(len(st['jobs']), 1)
+
+    def test_connect_ipv4_first_restores_remaining_timeout_after_connect(self):
+        import collector_runtime as cr
+        candidates = [
+            (c.socket.AF_INET, c.socket.SOCK_STREAM, 6, '', ('10.0.0.1', 443)),
+            (c.socket.AF_INET, c.socket.SOCK_STREAM, 6, '', ('10.0.0.2', 443)),
+            (c.socket.AF_INET, c.socket.SOCK_STREAM, 6, '', ('10.0.0.3', 443)),
+        ]
+        timeouts = []
+
+        class MockSocket:
+            def __init__(self, family, kind, proto):
+                self.family = family
+                self.timeout = None
+
+            def settimeout(self, t):
+                self.timeout = t
+                timeouts.append(t)
+
+            def connect(self, addr):
+                timeouts.append(('connect', addr, self.timeout))
+
+            def close(self):
+                pass
+
+        with patch('socket.getaddrinfo', return_value=candidates), \
+             patch('socket.socket', side_effect=MockSocket):
+            sock = c.connect_ipv4_first(('example.com', 443), timeout=18.0)
+
+        self.assertEqual(timeouts[0], 6.0)
+        self.assertEqual(timeouts[1], ('connect', ('10.0.0.1', 443), 6.0))
+        self.assertEqual(timeouts[-1], 18.0)
+        self.assertEqual(sock.timeout, 18.0)
+
+        timeouts.clear()
+        with patch('socket.getaddrinfo', return_value=candidates), \
+             patch('socket.socket', side_effect=MockSocket), \
+             cr.request_budget(12.0):
+            sock2 = c.connect_ipv4_first(('example.com', 443), timeout=18.0)
+        self.assertLessEqual(timeouts[0], 4.1)
+        self.assertGreater(sock2.timeout, 10.0)
+        self.assertLessEqual(sock2.timeout, 12.0)
+
+    def test_sdei_reuse_rejects_synthetic_placeholder_company_and_role(self):
+        # Construct realistic sdei_list output where jobsort2/jobName is missing ('招聘岗位')
+        src_sdfmu = dict(next(s for s in c.SOURCES if s['id'] == 'sdfmu-positions'))
+        src_sdufe = dict(next(s for s in c.SOURCES if s['id'] == 'jobsdufe-positions'))
+        list_payload = json.dumps({
+            'total': 2,
+            'rows': [
+                {'comid': 77777, 'companyName': '示例公司', 'starttime': '2026-12-01'},
+                {'comid': 77778, 'jobsort2': '算法工程师', 'starttime': '2026-12-01'},
+            ],
+        }, ensure_ascii=False)
+        with patch.object(c, 'warm_sdei_session'), patch.object(c, 'fetch', return_value=list_payload):
+            sdfmu_items, _ = c.sdei_list(src_sdfmu, 1)
+            sdufe_items, _ = c.sdei_list(src_sdufe, 1)
+
+        self.assertEqual(sdfmu_items[0]['title'], '示例公司 · 招聘岗位')
+        self.assertEqual(sdfmu_items[1]['title'], '单位名称待核实 · 算法工程师')
+        self.assertEqual(c.sdei_reuse_identity(sdfmu_items[0])['role'], '')
+        self.assertEqual(c.sdei_reuse_identity(sdfmu_items[1])['company'], '')
+
+        now_ts = '2026-12-08T08:00:00+08:00'
+        donor_0 = {
+            'id': c.item_id(sdfmu_items[0]),
+            'source_id': 'sdfmu-positions',
+            'source_url': sdfmu_items[0]['url'],
+            'title': sdfmu_items[0]['title'],
+            'structured': sdfmu_items[0]['structured'],
+            'detail_verification': 'verified',
+            'detail_verified_at': now_ts,
+        }
+        donor_1 = {
+            'id': c.item_id(sdfmu_items[1]),
+            'source_id': 'sdfmu-positions',
+            'source_url': sdfmu_items[1]['url'],
+            'title': sdfmu_items[1]['title'],
+            'structured': sdfmu_items[1]['structured'],
+            'detail_verification': 'verified',
+            'detail_verified_at': now_ts,
+        }
+        cache = c.build_sdei_comid_cache([donor_0, donor_1], refresh_hours=72, now=c.dt.datetime(2026, 12, 8, 9, 0, tzinfo=c.TZ))
+        self.assertEqual(c.evaluate_sdei_reuse_candidates(sdufe_items[0], cache.get('77777', []))[0], 'missing')
+        self.assertEqual(c.evaluate_sdei_reuse_candidates(sdufe_items[1], cache.get('77778', []))[0], 'missing')
+        self.assertIsNone(c.try_reuse_sdei_position(sdufe_items[0], src_sdufe, cache, now_ts))
+        self.assertIsNone(c.try_reuse_sdei_position(sdufe_items[1], src_sdufe, cache, now_ts))
+
+    def test_sdei_reuse_preserves_majors_and_city_parity_with_fetched_detail(self):
+        src_sdfmu = dict(next(s for s in c.SOURCES if s['id'] == 'sdfmu-positions'))
+        src_sdufe = dict(next(s for s in c.SOURCES if s['id'] == 'jobsdufe-positions'))
+        detail_html = (
+            '<div class="job-detail">'
+            '<div class="info-item"><strong>单位名称：</strong>齐鲁财会有限公司</div>'
+            '<div class="info-item"><strong>工作地点：</strong>山东省济南市</div>'
+            '<div class="info-item"><strong>学历要求：</strong>本科及以上</div>'
+            '<div class="info-item"><strong>专业要求：</strong>会计学</div>'
+            '<div class="info-item"><strong>岗位职责：</strong>负责财务核算与审计工作。</div>'
+            '</div>'
+        )
+        sdfmu_item = {
+            'url': 'https://school.gxjy.sdei.edu.cn/sdfmu/school/companyissueinfo/edit1/99001',
+            'title': '齐鲁财会有限公司 · 会计专员',
+            'published_at': '2026-12-07',
+            'kind': '具体岗位',
+            'structured': {'companyName': '齐鲁财会有限公司', 'jobsort2': '会计专员', 'endtime': '2027-03-31'},
+        }
+        sdufe_item = {
+            'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/99001',
+            'title': '齐鲁财会有限公司 · 会计专员',
+            'published_at': '2026-12-07',
+            'kind': '具体岗位',
+            'structured': {'companyName': '齐鲁财会有限公司', 'jobsort2': '会计专员', 'endtime': '2027-03-31'},
+        }
+        fetched_sdfmu = c.parse_sdei_position_detail(detail_html, sdfmu_item, src_sdfmu)
+        fetched_sdfmu['detail_verified_at'] = '2026-12-08T08:00:00+08:00'
+        fetched_sdufe = c.parse_sdei_position_detail(detail_html, sdufe_item, src_sdufe)
+        self.assertEqual(fetched_sdfmu['majors'], ['会计学'])
+
+        donor = c.extract_sdei_reuse_donor(fetched_sdfmu)
+        self.assertIsNotNone(donor)
+        self.assertEqual(donor['majors'], ['会计学'])
+
+        reused_sdufe = c.apply_sdei_reuse_donor(sdufe_item, src_sdufe, donor, '2026-12-08T09:00:00+08:00')
+        self.assertEqual(reused_sdufe['majors'], fetched_sdufe['majors'])
+        self.assertEqual(reused_sdufe['majors'], ['会计学'])
+        self.assertEqual(reused_sdufe.get('city'), fetched_sdufe.get('city'))
+        self.assertEqual(reused_sdufe['cities'], fetched_sdufe['cities'])
+
 
 if __name__=='__main__': unittest.main()

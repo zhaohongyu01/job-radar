@@ -6,6 +6,7 @@ Source failures preserve old records and their last successful verification.
 from __future__ import annotations
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import copy
 import datetime as dt
 import hashlib
 import html as html_lib
@@ -248,7 +249,7 @@ SOURCES.extend([
      'sectors': ['政府 / 事业单位'], 'trust': '官方原始来源', 'source_family': '山东省大学生就业服务平台'},
     {'id': 'sdei-jobfairs', 'name': '山东省大学生就业服务平台 · 省级专场招聘活动',
      'url': 'https://gxjy.sdei.edu.cn/JobFairs/channel?classId=87', 'adapter': 'sdei_news',
-     'class_id': 87, 'allow_empty_pages': True, 'page_size': 30, 'list_timeout': 12, 'list_retries': 1,
+     'class_id': 87, 'allow_empty_pages': True, 'page_size': 15, 'list_timeout': 18, 'list_retries': 1,
      'scope': '山东', 'recruitment_types': ['校招'],
      'sectors': ['综合'], 'trust': '官方原始来源', 'source_family': '山东省大学生就业服务平台'},
     {'id': 'boc-recruitment', 'name': '中国银行 · 官方招聘公告',
@@ -321,7 +322,7 @@ SOURCES.extend([
      'trust': '官方招聘平台', 'source_family': '证券官方招聘'},
     {'id': 'haier-campus', 'name': '海尔集团 · 校园招聘',
      'url': 'https://maker.haier.net/client/campus/activityindex.html', 'adapter': 'haier_campus',
-     'activity_ids': ['68', '69', '71', '70', '67'], 'institution': '海尔集团',
+     'activity_ids': ['68', '69', '71', '73', '67'], 'institution': '海尔集团',
      'default_type': '校招', 'pack': 'large-enterprises', 'scope': '全国',
      'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
      'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
@@ -408,12 +409,13 @@ for _source in SOURCES:
 # independent university hosts run in the other pack.
 _sdei_source_ids = [s['id'] for s in SOURCES if s.get('adapter') == 'sdei']
 SOURCE_PACKS = {
-    'regional-official': ['jinan', 'hrss', 'jinan-employment', 'gzw', 'qdhrss', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
-    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events', 'upc'],
-    # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details, and
-    # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403 WAF while succeeding
-    # in ~4.5s from China NAS IP. Ownership is exclusive.
-    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks'],
+    'regional-official': ['jinan', 'hrss', 'jinan-employment', 'gzw', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
+    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
+    # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
+    # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF, and
+    # hrss.qingdao.gov.cn / career.upc.edu.cn time out or geo-block overseas cloud
+    # runners while succeeding in <1s from China NAS IP. Ownership is exclusive.
+    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'qdhrss', 'upc'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     'public-leads': ['wondercv', 'offerjack'],
@@ -448,9 +450,14 @@ def connect_ipv4_first(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_a
     for family,kind,proto,_,sockaddr in candidates:
         sock=socket.socket(family,kind,proto)
         try:
-            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT: sock.settimeout(remaining(timeout))
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                rem = remaining(timeout)
+                per_ip = min(rem, max(3.0, rem / min(len(candidates), 3))) if len(candidates) > 1 else rem
+                sock.settimeout(per_ip)
             if source_address: sock.bind(source_address)
             sock.connect(sockaddr)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(remaining(timeout))
             return sock
         except OSError as exc:
             error=exc
@@ -1266,6 +1273,14 @@ def zhiye_jobs_list(source, page, page_size=500):
 
 
 def haier_jobs_list(page, page_size=500):
+    """Read Haier social recruitment list API.
+
+    Observed live row keys (33) contain metadata only (job_name, location,
+    func_desc, xwinfo, bu_name, pt_name, xw_name, xwinfo_other, salary_label,
+    work_experience_label, education_required_label, update_time, etc.) and do
+    NOT include JD duty, requirement, or major fields (those live only in SSR
+    detail HTML).
+    """
     endpoint = 'https://maker.haier.net/client/job/searchdata.html'
     url = endpoint + '?' + urllib.parse.urlencode({'page': page, 'pagesize': page_size})
     payload = json.loads(fetch(url))
@@ -1283,11 +1298,12 @@ def haier_jobs_list(page, page_size=500):
         company = '海尔集团'
         structured = dict(row)
         structured['companyName'] = company
+        department = row.get('xwinfo') or row.get('bu_name') or row.get('xw_name') or row.get('pt_name')
         values = [
             ('招聘单位', company),
             ('岗位名称', title),
             ('岗位类别', row.get('func_desc')),
-            ('业务部门', row.get('xwinfo') or row.get('bu_name')),
+            ('业务部门', department),
             ('工作地点', row.get('location')),
             ('学历要求', row.get('education_required_label')),
             ('工作经验', row.get('work_experience_label')),
@@ -1311,13 +1327,47 @@ def haier_jobs_list(page, page_size=500):
     return items, max(1, (count + page_size - 1) // page_size)
 
 
+def discover_haier_campus_activity_ids(source):
+    """Discover active campus recruitment activity IDs from activityindex.html SSR radios, falling back to config."""
+    cached = source.get('_discovered_activity_ids')
+    if cached:
+        return list(cached)
+    fallback = list(source.get('activity_ids') or [])
+    url = source.get('url') or ''
+    if not url:
+        return fallback
+    try:
+        html = fetch(url, timeout=8, retries=0)
+        if not isinstance(html, str) or '<input' not in html.lower():
+            return fallback
+        soup = BeautifulSoup(html, 'html.parser')
+        discovered = []
+        for node in soup.select('input[name="aid"]'):
+            val = str(node.get('value') or '').strip()
+            if val.isdigit() and val not in discovered:
+                discovered.append(val)
+        if discovered:
+            source['_discovered_activity_ids'] = list(discovered)
+            return discovered
+    except Exception:
+        pass
+    return fallback
+
+
 def haier_campus_list(source, page, page_size=500):
+    """Read Haier campus recruitment list API.
+
+    Observed live row keys (8): id, function_id, name, city_id, fun_name,
+    department, addr, click_url. JD duty/requirement/major/education fields are
+    not exposed in this list API and live only in SSR detail HTML.
+    """
     endpoint = 'https://maker.haier.net/client/campus/getactivityresearchlist.html'
     items = []
     total_pages = 0
     total_count = 0
     saw_rows = False
-    for activity_id in source.get('activity_ids') or []:
+    activity_ids = discover_haier_campus_activity_ids(source)
+    for activity_id in activity_ids:
         payload = json.loads(fetch(endpoint, form={
             'from': 'jituan', 'page': page, 'pagesize': page_size, 'aid': activity_id,
         }))
@@ -1932,6 +1982,309 @@ def parse_sdei_position_detail(html, item, source):
                 if job['application_url']:
                     break
     return job
+
+
+SDEI_REUSE_PILOT_SOURCES = frozenset({'jobsdufe-positions'})
+
+SDEI_POSITION_COMID_RE = re.compile(
+    r'^https://school\.gxjy\.sdei\.edu\.cn/([^/]+)/school/companyissueinfo/edit1/(\d+)/?$',
+    re.I,
+)
+
+SDEI_REUSE_DETAIL_FIELDS = (
+    'body', 'positions', 'position_count', 'majors', 'city', 'cities', 'location_evidence',
+    'education', 'deadline', 'deadline_evidence', 'deadline_precision',
+    'application_url', 'emails', 'graduation_years',
+)
+
+_SDEI_REUSE_PLACEHOLDER_COMPANIES = frozenset({'单位名称待核实'})
+_SDEI_REUSE_PLACEHOLDER_ROLES = frozenset({'招聘岗位'})
+
+
+def _norm_reuse_token(value):
+    return re.sub(r'[\s()（）【】\[\]·•\-—]+', '', str(value or '')).lower()
+
+
+def _extract_reuse_iso_day(value):
+    text = str(value or '').strip().replace('/', '-')[:10]
+    return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
+
+
+def sdei_reuse_identity(record):
+    """Extract normalized identity and consistency fields symmetrically for verified jobs and pending items."""
+    structured = record.get('structured') or {}
+    raw_comp = (
+        sdei_position_company(structured)
+        or sdei_position_company(record)
+        or record.get('company')
+        or ''
+    )
+    raw_role = (
+        structured.get('jobsort2')
+        or structured.get('jobName')
+        or structured.get('gwmc')
+        or ''
+    )
+    if not raw_role:
+        title_str = str(record.get('title') or '')
+        if '·' in title_str:
+            raw_role = title_str.rsplit('·', 1)[1].strip()
+    comp = _norm_reuse_token(raw_comp)
+    role = _norm_reuse_token(raw_role)
+    if comp in _SDEI_REUSE_PLACEHOLDER_COMPANIES:
+        comp = ''
+    if role in _SDEI_REUSE_PLACEHOLDER_ROLES:
+        role = ''
+    cities = set(record.get('cities') or [])
+    if not cities:
+        area = str(structured.get('areaString') or '').strip()
+        if area:
+            cities = set(cities_in_text(area))
+    dl = _extract_reuse_iso_day(
+        record.get('deadline')
+        or structured.get('endtime')
+        or structured.get('endTime')
+    )
+    app_url = str(record.get('application_url') or '').strip().rstrip('/')
+    return {
+        'company': comp,
+        'role': role,
+        'cities': cities,
+        'deadline': dl,
+        'application_url': app_url,
+    }
+
+
+def _cand_reuse_identity(cand):
+    if isinstance(cand.get('identity'), dict):
+        ident = cand['identity']
+        return {
+            'company': ident.get('company', ''),
+            'role': ident.get('role', ''),
+            'cities': set(ident.get('cities') or ()),
+            'deadline': ident.get('deadline', ''),
+            'application_url': ident.get('application_url', ''),
+        }
+    if all(k in cand for k in ('company', 'role', 'cities', 'deadline', 'application_url')) and 'structured' not in cand:
+        return {
+            'company': cand['company'],
+            'role': cand['role'],
+            'cities': set(cand.get('cities') or ()),
+            'deadline': cand['deadline'],
+            'application_url': cand['application_url'],
+        }
+    return sdei_reuse_identity(cand)
+
+
+def sdei_reuse_match_status(item_info, cand):
+    """Return 'match', 'conflict', or 'missing'. Both company and role must be non-empty and identical."""
+    cand_info = _cand_reuse_identity(cand)
+    if not item_info['company'] or not cand_info['company'] or not item_info['role'] or not cand_info['role']:
+        return 'missing'
+    if item_info['company'] != cand_info['company']:
+        return 'conflict'
+    if item_info['role'] != cand_info['role']:
+        return 'conflict'
+    if item_info['deadline'] and cand_info['deadline'] and item_info['deadline'] != cand_info['deadline']:
+        return 'conflict'
+    item_cities = set(item_info.get('cities') or ())
+    cand_cities = set(cand_info.get('cities') or ())
+    if item_cities and cand_cities and not (item_cities & cand_cities):
+        return 'conflict'
+    if item_info['application_url'] and cand_info['application_url'] and item_info['application_url'] != cand_info['application_url']:
+        return 'conflict'
+    return 'match'
+
+
+def sdei_reuse_donors_conflict(donors):
+    """Return True if any pair of verified donors for a comid disagree on core fields."""
+    if len(donors) < 2:
+        return False
+    infos = [_cand_reuse_identity(d) for d in donors]
+    for i in range(len(infos)):
+        a = infos[i]
+        for j in range(i + 1, len(infos)):
+            b = infos[j]
+            if a['company'] and b['company'] and a['company'] != b['company']:
+                return True
+            if a['role'] and b['role'] and a['role'] != b['role']:
+                return True
+            if a['deadline'] and b['deadline'] and a['deadline'] != b['deadline']:
+                return True
+            if a['cities'] and b['cities'] and not (a['cities'] & b['cities']):
+                return True
+            if a['application_url'] and b['application_url'] and a['application_url'] != b['application_url']:
+                return True
+    return False
+
+
+def evaluate_sdei_reuse_candidates(item, candidates, all_donors=None):
+    """Conflict-first matcher shared by preview estimation and live pilot reuse."""
+    if not candidates:
+        return 'none', None
+    item_info = sdei_reuse_identity(item)
+    statuses = [sdei_reuse_match_status(item_info, cand) for cand in candidates]
+    donors_to_check = all_donors if all_donors is not None else candidates
+    if 'conflict' in statuses or sdei_reuse_donors_conflict(donors_to_check):
+        return 'conflict', None
+    matches = [cand for cand, st in zip(candidates, statuses) if st == 'match']
+    if matches:
+        best = max(matches, key=lambda c: (str(c.get('detail_verified_at') or c.get('verified_at') or ''), str(c.get('source_url') or '')))
+        return 'match', best
+    return 'missing', None
+
+
+def extract_sdei_reuse_donor(job, cutoff=''):
+    """Extract a serializable non-reused verified donor record for sdei_comid_cache.json."""
+    if not isinstance(job, dict):
+        return None
+    if job.get('detail_verification') != 'verified':
+        return None
+    if job.get('detail_source_mode') == 'reused':
+        return None
+    url = str(job.get('source_url') or job.get('url') or '')
+    match = SDEI_POSITION_COMID_RE.match(url)
+    if not match:
+        return None
+    verified_at = str(job.get('detail_verified_at') or job.get('last_verified_at') or '')
+    if not verified_at or (cutoff and verified_at < cutoff):
+        return None
+    school, comid = match.group(1).lower(), match.group(2)
+    ident = sdei_reuse_identity(job)
+    donor = {
+        'school': school,
+        'comid': comid,
+        'source_id': job.get('source_id') or f'{school}-positions',
+        'source_url': url,
+        'detail_verified_at': verified_at,
+        'verified_at': verified_at,
+        'detail_verification': 'verified',
+        'identity': {
+            'company': ident['company'],
+            'role': ident['role'],
+            'cities': sorted(ident['cities']),
+            'deadline': ident['deadline'],
+            'application_url': ident['application_url'],
+        },
+    }
+    for field in SDEI_REUSE_DETAIL_FIELDS:
+        if field in job:
+            val = job[field]
+            donor[field] = copy.deepcopy(val) if isinstance(val, (list, dict)) else val
+    return donor
+
+
+def build_sdei_comid_cache(jobs, refresh_hours=72, now=None):
+    """Build {comid: [donor, ...]} from fresh verified non-reused SDEI position records."""
+    now_dt = now or dt.datetime.now(TZ)
+    cutoff = (now_dt - dt.timedelta(hours=max(1, int(refresh_hours or 72)))).isoformat(timespec='seconds')
+    by_comid = {}
+    for job in jobs:
+        donor = extract_sdei_reuse_donor(job, cutoff=cutoff)
+        if not donor:
+            continue
+        bucket = by_comid.setdefault(donor['comid'], [])
+        replaced = False
+        for idx, existing in enumerate(bucket):
+            if existing.get('school') == donor['school'] and existing.get('source_url') == donor['source_url']:
+                if donor['verified_at'] >= str(existing.get('verified_at') or ''):
+                    bucket[idx] = donor
+                replaced = True
+                break
+        if not replaced:
+            bucket.append(donor)
+    return by_comid
+
+
+def apply_sdei_reuse_donor(item, source, donor, now, listing_signature_fn=None):
+    """Materialize a target SDEI position record by copying only verified detail fields from a clean donor."""
+    target_item = dict(item, kind='具体岗位')
+    job = parse_detail('<div id="zoom"></div>', target_item, source)
+    job['id'] = item.get('target_id') or item_id(item)
+    job['identity'] = item.get('identity', item['url'])
+    job['source_id'] = source['id']
+    job['source_name'] = source['name']
+    job['source_url'] = item['url']
+    job['published_at'] = item.get('published_at')
+    job['title'] = item.get('title') or job.get('title') or ''
+    job['structured'] = copy.deepcopy(item.get('structured') or {})
+    job['kind'] = '具体岗位'
+    if listing_signature_fn:
+        sig = listing_signature_fn(item)
+        if sig:
+            job['listing_signature'] = sig
+
+    job['body'] = donor.get('body') or ''
+    positions = copy.deepcopy(donor.get('positions') or [])
+    job['positions'] = positions
+    if 'position_count' in donor:
+        job['position_count'] = donor['position_count']
+    elif positions:
+        job['position_count'] = len(positions)
+    else:
+        job.pop('position_count', None)
+    job['majors'] = list(donor.get('majors') or [])
+    if donor.get('city'):
+        job['city'] = donor['city']
+    job['cities'] = list(donor.get('cities') or [])
+    job['location_evidence'] = list(donor.get('location_evidence') or [])
+    job['education'] = donor.get('education') or '未明确 / 见原公告'
+    job['deadline'] = donor.get('deadline')
+    job['deadline_evidence'] = donor.get('deadline_evidence')
+    job['deadline_precision'] = donor.get('deadline_precision')
+    job['application_url'] = donor.get('application_url')
+    job['emails'] = list(donor.get('emails') or [])
+    job['graduation_years'] = list(donor.get('graduation_years') or [])
+
+    job['excerpt'] = clean(re.sub(r'<[^>]+>', ' ', job['body']))[:300] or job.get('excerpt') or ''
+    job['domestic_status'] = domestic_status(job['location_evidence'], job['cities'])
+    combined = (job.get('title') or '') + '\n' + (job.get('body') or '')
+    job['directions'] = [
+        label for label, pattern in [
+            ('财务 / 经济', r'财务|会计|审计|经济|金融|财会'),
+            ('管理 / 职能', r'管理|行政|人力|人事|运营|采购|职能|管培'),
+            ('技术 / 研发', r'研发|工程师|技术|算法|软件'),
+            ('市场 / 销售', r'市场|销售|营销|客户经理'),
+        ] if re.search(pattern, combined)
+    ]
+    job.update(employer_identity(job))
+    job['detail_verified_at'] = donor.get('detail_verified_at') or donor.get('verified_at')
+    job['detail_verification'] = 'verified'
+    job['detail_source_mode'] = 'reused'
+    job['detail_reused_from'] = donor['source_url']
+    job['detail_reused_at'] = now
+    return job
+
+
+def try_reuse_sdei_position(item, source, reuse_cache, now, cutoff='', listing_signature_fn=None):
+    """Attempt cross-school comid reuse strictly for pilot sources and verified non-reused donors."""
+    if source.get('id') not in SDEI_REUSE_PILOT_SOURCES or not reuse_cache:
+        return None
+    if not requires_position_detail(item) or item.get('is_probe'):
+        return None
+    match = SDEI_POSITION_COMID_RE.match(str(item.get('url') or ''))
+    if not match:
+        return None
+    school, comid = match.group(1).lower(), match.group(2)
+    by_comid = reuse_cache.get('by_comid') if isinstance(reuse_cache.get('by_comid'), dict) else reuse_cache
+    raw_donors = by_comid.get(comid) or []
+    fresh_donors = []
+    for donor in raw_donors:
+        if not isinstance(donor, dict):
+            continue
+        if donor.get('detail_source_mode') == 'reused':
+            continue
+        if donor.get('detail_verification', 'verified') != 'verified':
+            continue
+        v_at = str(donor.get('detail_verified_at') or donor.get('verified_at') or '')
+        if not v_at or (cutoff and v_at < cutoff):
+            continue
+        fresh_donors.append(donor)
+    candidates = [d for d in fresh_donors if str(d.get('school') or '').lower() != school]
+    outcome, best_donor = evaluate_sdei_reuse_candidates(item, candidates, all_donors=fresh_donors)
+    if outcome != 'match' or not best_donor:
+        return None
+    return apply_sdei_reuse_donor(item, source, best_donor, now, listing_signature_fn=listing_signature_fn)
 
 
 def extract_job_sectors(title, company, text, fields=None, structured=None, source=None, kind='招聘公告'):
@@ -2599,23 +2952,65 @@ def detect_job_events(job, old, now, changed):
 
 
 def inline_announcement_fingerprint(item, source):
-    """Cache complete SDEI recruitment articles, never position-list summaries.
+    """Cache complete SDEI recruitment articles and structured Zhiye/Haier inline listings.
 
     Bump the version when announcement parsing rules change. The normal
     refresh window still forces periodic attachment and parser revalidation.
     """
-    eligible = source.get('channel') == 'announcements' or (
-        source.get('channel') == 'talks' and item.get('inline_talk_content'))
-    if source.get('adapter') != 'sdei' or not eligible or not item.get('inline_html'):
+    adapter = source.get('adapter')
+    if not item.get('inline_html'):
         return None
     structured = item.get('structured') or {}
-    facts = {'version': 1, 'source': source['id'], 'url': item['url'],
-             'title': item.get('title'), 'published_at': item.get('published_at'),
-             'html': item['inline_html'],
-             'fields': {key: structured.get(key) for key in (
-                 'companyname', 'companyName', 'enterpriseName', 'degreereq',
-                 'graduationYear', 'Degree', 'education_required_label')}}
-    return hashlib.sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+    if adapter == 'sdei':
+        eligible = source.get('channel') == 'announcements' or (
+            source.get('channel') == 'talks' and item.get('inline_talk_content'))
+        if not eligible:
+            return None
+        facts = {'version': 1, 'source': source['id'], 'url': item['url'],
+                 'title': item.get('title'), 'published_at': item.get('published_at'),
+                 'html': item['inline_html'],
+                 'fields': {key: structured.get(key) for key in (
+                     'companyname', 'companyName', 'enterpriseName', 'degreereq',
+                     'graduationYear', 'Degree', 'education_required_label')}}
+        return hashlib.sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+
+    if adapter in {'zhiye_jobs', 'haier_jobs', 'haier_campus'}:
+        # Explicitly exclude volatile timestamp/counter fields (PostDate, ChangeDate,
+        # update_time, hr_view_time, viewcs) and published_at so daily upstream
+        # bumps without content changes reuse cached parses.
+        stable_keys = (
+            'companyname', 'companyName', 'enterpriseName', 'Org',
+            'ClassificationOne', 'ClassificationTwo', 'Category', 'Kind', 'Station',
+            'xwinfo', 'xwinfo_other', 'bu_name', 'pt_name', 'xw_name', 'department', 'func_desc', 'fun_name',
+            'JobAdName', 'job_name', 'jobname', 'name',
+            'EndTime', 'EndDate', 'ExpireDate', 'endtime', 'endTime', 'end_time', 'expire_time', 'deadline',
+            'Degree', 'degreereq', 'education_required_label', 'education', 'graduationYear',
+            'YearsOfWorking', 'work_experience_label', 'HeadCount',
+            'Salary', 'salary_label', 'salary',
+            'LocNames', 'DetailAddress', 'location', 'addr', 'city', 'workplace', 'areaString',
+            'Duty', 'duty', 'Require', 'require', 'requirement', 'requirements',
+            'job_desc', 'job_require', 'job_duty', 'jobdescribe', 'workexp',
+            'majors', 'Majors', 'major', 'major_name', 'specialty',
+        )
+        item_overrides = {
+            key: item.get(key)
+            for key in ('deadline', 'education', 'department', 'duty', 'requirement', 'majors')
+            if item.get(key) is not None
+        }
+        facts = {
+            'version': 2,
+            'source': source['id'],
+            'url': item.get('url'),
+            'application_url': item.get('application_url'),
+            'title': item.get('title'),
+            'company': item.get('company'),
+            'html': item['inline_html'],
+            'fields': {key: structured.get(key) for key in stable_keys},
+            **({'item_fields': item_overrides} if item_overrides else {}),
+        }
+        return hashlib.sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+
+    return None
 
 
 def compute_job_fingerprint(job):
@@ -3878,9 +4273,21 @@ def run(args):
     queues = dict(previous.get('pending', {}))
     journal = data_dir / 'progress.jsonl'
     journal.write_text('', encoding='utf-8')
-    def persist_job(job, item, verified=True, terminal=False):
+    def persist_job(job, item, verified=True, terminal=False, reused=False):
         with journal.open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps({'job': job, 'url': item['url'], 'verified': verified, 'terminal': terminal}, ensure_ascii=False) + '\n')
+            handle.write(json.dumps({
+                'job': job, 'url': item['url'], 'verified': verified,
+                'terminal': terminal, 'reused': reused,
+            }, ensure_ascii=False) + '\n')
+    sdei_reuse_cache = None
+    reuse_cache_arg = getattr(args, 'sdei_reuse_cache', '') or ''
+    if reuse_cache_arg:
+        reuse_cache_path = Path(reuse_cache_arg)
+        if reuse_cache_path.exists():
+            try:
+                sdei_reuse_cache = json.loads(reuse_cache_path.read_text(encoding='utf-8'))
+            except Exception:
+                sdei_reuse_cache = None
     now=dt.datetime.now(TZ).isoformat(timespec='seconds')
     cutoff=(dt.datetime.now(TZ)-dt.timedelta(days=args.days)).date().isoformat()
     incoming=[]
@@ -3935,6 +4342,7 @@ def run(args):
         prior_pending_urls = {i['url'] for i in queues.get(source['id'], []) if i.get('url')}
         expired_pruned_urls = set()
         fetched_urls = set()
+        reused_urls = set()
         cache_dequeued_urls = set()
         status=dict(source,last_attempt_at=now,last_success_at=prior_source.get('last_success_at'),pages=0,discovered=0,parsed=0,cached=0,probed=0,detail_attempted=0,detail_failed=0,detail_skipped=0,errors=[],status='ok',coverage='近期分页，非全量历史')
         for field in PAGINATION_FIELDS:
@@ -4130,7 +4538,16 @@ def run(args):
                         page_url = source['url'] if page == 1 else f'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu/page/{page}'
                         if calendar_robots and not calendar_robots.can_fetch(DEFAULT_USER_AGENT, page_url):
                             raise PermissionError('Calendar robots denies collection')
-                        found, total = jysd_calendar(first if page == 1 else fetch(page_url), source)
+                        if page == 1:
+                            try:
+                                found, total = jysd_calendar(first, source)
+                            except ValueError:
+                                canonical_p1 = 'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu'
+                                if calendar_robots and not calendar_robots.can_fetch(DEFAULT_USER_AGENT, canonical_p1):
+                                    raise PermissionError('Calendar robots denies collection')
+                                found, total = jysd_calendar(fetch(canonical_p1), source)
+                        else:
+                            found, total = jysd_calendar(fetch(page_url), source)
                     elif source.get('adapter')=='scu_talks':
                         scu_base = 'https://jy.scu.edu.cn/index/index/employ.html'
                         offline_url = f'{scu_base}?type=1' if page == 1 else f'{scu_base}?type=1&page={page}'
@@ -4764,6 +5181,51 @@ def run(args):
                     print(source['id'],'progress',status['parsed'],'/',len(items),
                           'skipped',status.get('detail_skipped', 0),flush=True)
 
+            if (
+                source['id'] in SDEI_REUSE_PILOT_SOURCES
+                and sdei_reuse_cache
+                and getattr(args, 'refresh_hours', 0)
+            ):
+                reuse_cutoff = (
+                    dt.datetime.now(TZ) - dt.timedelta(hours=max(1, int(args.refresh_hours)))
+                ).isoformat(timespec='seconds')
+                still_remaining = []
+                for item in remaining:
+                    reused_job = try_reuse_sdei_position(
+                        item,
+                        source,
+                        sdei_reuse_cache,
+                        now=now,
+                        cutoff=reuse_cutoff,
+                        listing_signature_fn=listing_signature,
+                    )
+                    if reused_job is None:
+                        still_remaining.append(item)
+                        continue
+                    reused_job['content_fingerprint'] = compute_job_fingerprint(reused_job)
+                    persist_job(reused_job, item, verified=True, reused=True)
+                    incoming.append(reused_job)
+                    queued_by_url.pop(item['url'], None)
+                    if item.get('url') in prior_pending_urls:
+                        reused_urls.add(item['url'])
+                    status['parsed'] += 1
+                    status['detail_reused'] = status.get('detail_reused', 0) + 1
+                    old_job = previous['jobs'].get(reused_job['id'])
+                    if not old_job:
+                        status['has_new_announcements'] = True
+                    else:
+                        old_fp = old_job.get('content_fingerprint') if old_job.get('fingerprint_version') == 3 else None
+                        old_fp = old_fp or compute_job_fingerprint(dict(old_job, cities=public_record(old_job).get('cities', old_job.get('cities', []))))
+                        if reused_job['content_fingerprint'] != old_fp:
+                            status['has_new_announcements'] = True
+                if status.get('detail_reused'):
+                    atomic_json(data_dir/'checkpoint.json',{'run_at':now, 'source':status,
+                                'pending':list(queued_by_url.values()), 'inventory_complete':inventory_complete,
+                                'inventory_ids':sorted(inventory_ids),
+                                'expired_pruned_urls':sorted(expired_pruned_urls),
+                                'cache_dequeued_urls':sorted(cache_dequeued_urls)})
+                remaining = still_remaining
+
             # Keep at most two futures in flight.  Submitting all 99 detail
             # tasks at once would make a later circuit breaker ineffective:
             # queued futures would still wait for their network timeouts.
@@ -4863,8 +5325,8 @@ def run(args):
         except Exception as e:
             err_str = str(e)
             is_blocked = (isinstance(e, collector_runtime.HostPaused) or
-                          getattr(e, 'code', None) in {403, 420, 429} or
-                          '403' in err_str or '420' in err_str or
+                          getattr(e, 'code', None) in {403, 420, 429, 483} or
+                          '403' in err_str or '420' in err_str or '483' in err_str or
                           'host paused' in err_str.lower() or 'forbidden' in err_str.lower())
             if is_blocked:
                 status['status'] = 'blocked'
@@ -4875,7 +5337,7 @@ def run(args):
                 blocked_until = (dt.datetime.now(TZ) + dt.timedelta(seconds=cooldown + 1)).isoformat(timespec='seconds')
                 status['blocked_until'] = blocked_until
                 status['blocked_runner'] = current_runner
-                status['coverage'] = f'上游安全策略拦截(HTTP 403/420/429)；进入冷却至 {blocked_until[:19]}，保留历史记录'
+                status['coverage'] = f'上游安全策略拦截(HTTP 403/420/429/483)；进入冷却至 {blocked_until[:19]}，保留历史记录'
                 if host not in host_blocked_until or blocked_until > host_blocked_until[host]:
                     host_blocked_until[host] = blocked_until
             else:
@@ -4902,6 +5364,7 @@ def run(args):
             queues.get(source['id'], []),
             expired_pruned_urls=expired_pruned_urls,
             fetched_urls=fetched_urls,
+            reused_urls=reused_urls,
             cache_dequeued_urls=cache_dequeued_urls,
         )
         status['inventory_complete'] = inventory_complete if is_active_listing_source else None
@@ -4939,6 +5402,7 @@ if __name__=='__main__':
     parser.add_argument('--drain-queue-only',action='store_true',help='skip list pagination and spend source budget exclusively draining the pending detail queue')
     parser.add_argument('--rate-state',default='',help='shared host scheduler SQLite path for CI source workers')
     parser.add_argument('--sdei-session-dir',default='',help='run-scoped shared SDEI cookie and warm-school directory for CI source workers')
+    parser.add_argument('--sdei-reuse-cache',default='',help='run-scoped cross-school SDEI comid reuse cache JSON for pilot sources')
     parser.add_argument('--days',type=int,default=120)
     parser.add_argument('--history-days',type=int,choices=range(1,366),default=180,metavar='1..365',help='rolling historical window for resumable sources; same page budget')
     parser.add_argument('--sources',default='',help='comma-separated source ids; omitted sources retain previous state')

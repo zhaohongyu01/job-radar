@@ -268,108 +268,41 @@ def validate_result(code, state, snapshot, baseline_ids, started):
     return attempted
 
 
-_SDEI_POSITION_COMID_RE = re.compile(
-    r'^https://school\.gxjy\.sdei\.edu\.cn/([^/]+)/school/companyissueinfo/edit1/(\d+)/?$',
-    re.I,
-)
+_SDEI_POSITION_COMID_RE = collector.SDEI_POSITION_COMID_RE
+SDEI_REUSE_PILOT_SOURCES = collector.SDEI_REUSE_PILOT_SOURCES
 
 
 def _norm_reuse_token(value):
-    return re.sub(r'[\s()（）【】\[\]·•\-—]+', '', str(value or '')).lower()
+    return collector._norm_reuse_token(value)
 
 
 def _extract_iso_day(value):
-    text = str(value or '').strip().replace('/', '-')[:10]
-    return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
+    return collector._extract_reuse_iso_day(value)
 
 
 def _sdei_reuse_identity(record):
     """Extract normalized identity and consistency fields symmetrically for verified jobs and pending items."""
-    structured = record.get('structured') or {}
-    raw_comp = (
-        collector.sdei_position_company(structured)
-        or collector.sdei_position_company(record)
-        or record.get('company')
-        or ''
-    )
-    raw_role = (
-        structured.get('jobsort2')
-        or structured.get('jobName')
-        or structured.get('gwmc')
-        or ''
-    )
-    if not raw_role:
-        title_str = str(record.get('title') or '')
-        if '·' in title_str:
-            raw_role = title_str.rsplit('·', 1)[1].strip()
-    cities = set(record.get('cities') or [])
-    if not cities:
-        area = str(structured.get('areaString') or '').strip()
-        if area:
-            cities = set(collector.cities_in_text(area))
-    dl = _extract_iso_day(
-        record.get('deadline')
-        or structured.get('endtime')
-        or structured.get('endTime')
-    )
-    app_url = str(record.get('application_url') or '').strip().rstrip('/')
-    return {
-        'company': _norm_reuse_token(raw_comp),
-        'role': _norm_reuse_token(raw_role),
-        'cities': cities,
-        'deadline': dl,
-        'application_url': app_url,
-    }
+    return collector.sdei_reuse_identity(record)
 
 
 def _sdei_reuse_match_status(item_info, cand):
     """Return 'match', 'conflict', or 'missing'. Both company and role must be non-empty and identical."""
-    if not item_info['company'] or not cand['company'] or not item_info['role'] or not cand['role']:
-        return 'missing'
-    if item_info['company'] != cand['company']:
-        return 'conflict'
-    if item_info['role'] != cand['role']:
-        return 'conflict'
-    if item_info['deadline'] and cand['deadline'] and item_info['deadline'] != cand['deadline']:
-        return 'conflict'
-    if item_info['cities'] and cand['cities'] and not (item_info['cities'] & cand['cities']):
-        return 'conflict'
-    if item_info['application_url'] and cand['application_url'] and item_info['application_url'] != cand['application_url']:
-        return 'conflict'
-    return 'match'
+    return collector.sdei_reuse_match_status(item_info, cand)
 
 
 def estimate_sdei_comid_reuse(state, baseline=None, refresh_hours=72, now=None):
     """Read-only preview of cross-school SDEI comid cache hits without mutating any records."""
     now_dt = now or dt.datetime.now(TZ)
-    cutoff = (now_dt - dt.timedelta(hours=max(1, int(refresh_hours or 72)))).isoformat(timespec='seconds')
     merged_jobs = dict((baseline or {}).get('jobs') or {})
     merged_jobs.update(state.get('jobs') or {})
     merged_pending = dict((baseline or {}).get('pending') or {})
     merged_pending.update(state.get('pending') or {})
 
-    verified_by_comid = {}
-    for job in merged_jobs.values():
-        if not isinstance(job, dict):
-            continue
-        if job.get('detail_verification') != 'verified':
-            continue
-        if job.get('detail_source_mode') == 'reused':
-            continue
-        url = str(job.get('source_url') or job.get('url') or '')
-        m = _SDEI_POSITION_COMID_RE.match(url)
-        if not m:
-            continue
-        verified_at = str(job.get('detail_verified_at') or job.get('last_verified_at') or '')
-        if not verified_at or verified_at < cutoff:
-            continue
-        school, comid = m.group(1).lower(), m.group(2)
-        ident = _sdei_reuse_identity(job)
-        verified_by_comid.setdefault(comid, []).append({
-            'school': school,
-            'verified_at': verified_at,
-            **ident,
-        })
+    verified_by_comid = collector.build_sdei_comid_cache(
+        merged_jobs.values(),
+        refresh_hours=refresh_hours,
+        now=now_dt,
+    )
 
     total_pending = 0
     unique_pending_comids = set()
@@ -395,18 +328,18 @@ def estimate_sdei_comid_reuse(state, baseline=None, refresh_hours=72, now=None):
             total_pending += 1
             src_total += 1
             unique_pending_comids.add(comid)
-            candidates = [c for c in verified_by_comid.get(comid, []) if c['school'] != school]
+            all_donors = verified_by_comid.get(comid, [])
+            candidates = [c for c in all_donors if c['school'] != school]
             if not candidates:
                 continue
-            item_info = _sdei_reuse_identity(item)
-            statuses = [_sdei_reuse_match_status(item_info, cand) for cand in candidates]
-            if 'match' in statuses:
+            outcome, _ = collector.evaluate_sdei_reuse_candidates(item, candidates, all_donors=all_donors)
+            if outcome == 'conflict':
+                conflict_skipped += 1
+            elif outcome == 'match':
                 reusable_items += 1
                 src_hits += 1
                 reusable_comids.add(comid)
-            elif 'conflict' in statuses:
-                conflict_skipped += 1
-            else:
+            elif outcome == 'missing':
                 missing_field_skipped += 1
         if src_total > 0:
             per_source[sid] = {'reusable': src_hits, 'total': src_total}
@@ -719,7 +652,7 @@ def recover_source(directory, definition, prior, started, code, timed_out):
     checkpoint = read_json(checkpoint_path) if checkpoint_path.exists() else {}
     if checkpoint and checkpoint.get('source', {}).get('id') != definition['id']:
         raise ValueError('Checkpoint belongs to another source')
-    incoming, verified, terminal = {}, set(), set()
+    incoming, verified, terminal, reused = {}, set(), set(), set()
     journal = directory / 'progress.jsonl'
     if journal.exists():
         for line in journal.read_text(encoding='utf-8').splitlines(keepends=True):
@@ -732,6 +665,8 @@ def recover_source(directory, definition, prior, started, code, timed_out):
             incoming[job['id']] = job
             if event.get('verified'):
                 verified.add(event['url'])
+                if event.get('reused'):
+                    reused.add(event['url'])
             if event.get('terminal'):
                 terminal.add(event['url'])
     pending = [item for item in checkpoint.get('pending', prior.get('pending', {}).get(definition['id'], []))
@@ -761,12 +696,14 @@ def recover_source(directory, definition, prior, started, code, timed_out):
     }
     final_pending_urls = {i['url'] for i in pending if i.get('url')}
     drained_urls = prior_pending_urls - final_pending_urls
-    fetched_set = drained_urls & verified
-    cache_dequeued_set = (drained_urls - fetched_set) & set(checkpoint.get('cache_dequeued_urls') or [])
-    expired_pruned_set = (drained_urls - fetched_set - cache_dequeued_set) & (
+    fetched_set = drained_urls & (verified - reused)
+    reused_set = (drained_urls - fetched_set) & reused
+    cache_dequeued_set = (drained_urls - fetched_set - reused_set) & set(checkpoint.get('cache_dequeued_urls') or [])
+    expired_pruned_set = (drained_urls - fetched_set - reused_set - cache_dequeued_set) & (
         set(checkpoint.get('expired_pruned_urls') or []) | terminal
     )
     fetched = len(fetched_set)
+    reused_count = len(reused_set)
     cache_dequeued = len(cache_dequeued_set)
     expired_pruned = len(expired_pruned_set)
     drained_total = len(drained_urls)
@@ -777,9 +714,9 @@ def recover_source(directory, definition, prior, started, code, timed_out):
                   parsed=len(verified), pending_details=len(pending),
                   pending_before=len(prior_pending_urls),
                   pending_added=len(final_pending_urls - prior_pending_urls),
-                  pending_completed=fetched,
+                  pending_completed=fetched + reused_count,
                   pending_completed_fetched=fetched,
-                  pending_completed_reused=0,
+                  pending_completed_reused=reused_count,
                   pending_cache_dequeued=cache_dequeued,
                   pending_expired_pruned=expired_pruned,
                   pending_drained=drained_total,
@@ -809,6 +746,8 @@ def run_source(definition, prior, args, budget):
         command.extend(['--rate-state', str((args.data_dir / 'host-pacing.sqlite').resolve())])
         if getattr(args, 'sdei_session_dir', ''):
             command.extend(['--sdei-session-dir', str(args.sdei_session_dir)])
+        if getattr(args, 'sdei_reuse_cache', '') and definition['id'] in SDEI_REUSE_PILOT_SOURCES:
+            command.extend(['--sdei-reuse-cache', str(args.sdei_reuse_cache)])
         if getattr(args, 'head_only', False):
             command.append('--head-only')
         if getattr(args, 'drain_queue_only', False):
@@ -836,6 +775,17 @@ def collect(args):
 def _collect_with_session(args, sdei_session_dir):
     baseline = read_json(args.data_dir / 'state.json')
     baseline['jobs'] = collector.repair_sdu_urls(baseline['jobs'])
+    refresh_hours = max(1, int(getattr(args, 'refresh_hours', 72) or 72))
+    reuse_now = dt.datetime.now(TZ)
+    reuse_cutoff = (reuse_now - dt.timedelta(hours=refresh_hours)).isoformat(timespec='seconds')
+    sdei_comid_cache = collector.build_sdei_comid_cache(
+        (baseline.get('jobs') or {}).values(),
+        refresh_hours=refresh_hours,
+        now=reuse_now,
+    )
+    sdei_reuse_cache_path = (Path(sdei_session_dir) / 'sdei_comid_cache.json') if sdei_session_dir else None
+    if sdei_reuse_cache_path:
+        atomic_json(sdei_reuse_cache_path, {'schema_version': 1, 'by_comid': sdei_comid_cache}, pretty=False)
     source_pack = getattr(args, 'source_pack', '') or ''
     selected = set(source_pack_ids(source_pack) if source_pack else filter(None, getattr(args,'sources','').split(',')))
     definitions = [source for source in SOURCES if not selected or source['id'] in selected]
@@ -1083,6 +1033,8 @@ def _collect_with_session(args, sdei_session_dir):
             worker_args.head_only = head_only
             worker_args.drain_queue_only = use_drain_only
             worker_args.sdei_session_dir = sdei_session_dir
+            if sdei_reuse_cache_path and identifier in SDEI_REUSE_PILOT_SOURCES:
+                worker_args.sdei_reuse_cache = str(sdei_reuse_cache_path)
             result = run_source(definition, prior, worker_args, budget)
             result_status = result['sources'][identifier]
             if head_only and result_status.get('pages', 0) > 0 and result_status.get('status') in {'ok', 'partial'}:
@@ -1153,8 +1105,28 @@ def _collect_with_session(args, sdei_session_dir):
         )
         if definition.get('adapter') == 'sdei' and definition.get('channel') == 'announcements' and has_new_or_changed:
             schools_with_new_announcements.add(definition['school'])
-        if any(re.search(r'HTTP Error (?:403|420|429)', issue.get('reason','')) for issue in status.get('errors', [])):
+        if any(re.search(r'HTTP Error (?:403|420|429|483)', issue.get('reason','')) for issue in status.get('errors', [])):
             host_rejections.setdefault(host,set()).add(definition.get('school') or identifier)
+        if sdei_reuse_cache_path and definition.get('adapter') == 'sdei' and definition.get('channel') == 'positions':
+            cache_updated = False
+            for job in (result.get('jobs') or {}).values():
+                donor = collector.extract_sdei_reuse_donor(job, cutoff=reuse_cutoff)
+                if not donor:
+                    continue
+                bucket = sdei_comid_cache.setdefault(donor['comid'], [])
+                replaced = False
+                for idx, existing in enumerate(bucket):
+                    if existing.get('school') == donor['school'] and existing.get('source_url') == donor['source_url']:
+                        if donor['verified_at'] >= str(existing.get('verified_at') or ''):
+                            bucket[idx] = donor
+                            cache_updated = True
+                        replaced = True
+                        break
+                if not replaced:
+                    bucket.append(donor)
+                    cache_updated = True
+            if cache_updated:
+                atomic_json(sdei_reuse_cache_path, {'schema_version': 1, 'by_comid': sdei_comid_cache}, pretty=False)
         if status.get('total_items') is None and 'total_items' in prior_source:
             status['total_items'] = prior_source['total_items']
         if status.get('list_complete') is None and 'list_complete' in prior_source:

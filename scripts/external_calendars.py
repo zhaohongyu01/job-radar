@@ -21,7 +21,7 @@ def check_home_calendar_robots(fetch, source, user_agent):
     if not origin or source['url'] != origin + '/career/index':
         raise ValueError('Unverified school homepage calendar')
     try:
-        text = fetch(origin + '/robots.txt', timeout=6, retries=0)
+        text = fetch(origin + '/robots.txt', timeout=15, retries=1)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return
@@ -96,7 +96,7 @@ def check_jysd_robots(fetch, source, user_agent='*'):
     if source.get('id') != 'hdu-talks' or urlsplit(source['url']).hostname != 'job.hdu.edu.cn':
         raise ValueError('Unverified JYSD calendar source')
     try:
-        text = fetch(origin + '/robots.txt', timeout=6, retries=0)
+        text = fetch(origin + '/robots.txt', timeout=12, retries=1)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return

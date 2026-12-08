@@ -17,13 +17,16 @@ from scripts.collect_exams import (
     extract_dtdjzx_embedded_html,
     is_civil_exam_record,
     is_in_shandong_or_national_scope,
+    is_placeholder_exam_body,
     is_position_table_attachment,
     link_related_exam_notices,
     load_hydrated_existing_jobs,
     merge_sibling_position_table_entries,
+    parse_detail_body_and_tables,
     parse_dtdjzx_basic_lines,
     write_exam_snapshot,
 )
+from scripts.exams_guard import validate_candidate
 from scripts.snapshot_assets import EXAM_DETAIL_ASSET, EXAM_POSITIONS_ASSET, hydrate_exam_snapshot
 from scripts.stage_public import stage
 from scripts.parse_exam_positions import (
@@ -2531,6 +2534,495 @@ class ExamParserTests(unittest.TestCase):
             self.assertEqual(snap["exams"][0]["stage"], "ended")
             self.assertEqual(snap["exams"][0]["parsed_position_count"], 8)
             self.assertNotIn("positions_pending_recheck", snap["exams"][0])
+
+    def test_is_placeholder_exam_body_and_parse_detail_fetch_failed_contract(self):
+        self.assertTrue(is_placeholder_exam_body(""))
+        self.assertTrue(is_placeholder_exam_body("   "))
+        self.assertTrue(is_placeholder_exam_body("短正文" * 10))
+        self.assertTrue(
+            is_placeholder_exam_body(
+                "2026年山东省某省属重点事业单位公开招聘工作人员及高层次人才简章（含多个岗位）\n"
+                "请点击上方「查看原公告」核对完整招考简章与岗位汇总表附件。"
+            )
+        )
+        self.assertFalse(is_placeholder_exam_body("一、招聘范围及条件。本次公开招聘面向全国高校毕业生，报名时间自2026年12月1日至12月10日，请按要求如实填报个人信息并提交佐证材料。" * 2))
+
+        with patch("scripts.collect_exams.fetch_html_quick", side_effect=TimeoutError("timed out")):
+            res_soft = parse_detail_body_and_tables("https://hrss.qingdao.gov.cn/1.html", "测试公告")
+            self.assertIsNotNone(res_soft)
+            self.assertTrue(res_soft["fetch_failed"])
+            self.assertTrue(is_placeholder_exam_body(res_soft["body"]))
+            self.assertIsNone(
+                parse_detail_body_and_tables("https://hrss.qingdao.gov.cn/1.html", "测试公告", strict_fetch=True)
+            )
+
+        with patch("scripts.collect_exams.fetch_html_quick", return_value="   \n  "):
+            res_blank = parse_detail_body_and_tables("https://hrss.qingdao.gov.cn/2.html", "空白公告")
+            self.assertIsNotNone(res_blank)
+            self.assertTrue(res_blank["fetch_failed"])
+            self.assertIsNone(
+                parse_detail_body_and_tables("https://hrss.qingdao.gov.cn/2.html", "空白公告", strict_fetch=True)
+            )
+
+        real_html = '<div class="TRS_Editor"><p>' + ("公开招聘工作人员简章正文内容，报名与资格审查安排如下。" * 4) + "</p></div>"
+        with patch("scripts.collect_exams.fetch_html_quick", return_value=real_html):
+            res_ok = parse_detail_body_and_tables("https://hrss.qingdao.gov.cn/3.html", "正常公告")
+            self.assertIsNotNone(res_ok)
+            self.assertFalse(res_ok["fetch_failed"])
+            self.assertFalse(is_placeholder_exam_body(res_ok["body"]))
+
+    def test_exam_detail_hydration_round1_timeout_then_round2_success(self):
+        today = dt.datetime.now(TZ).date()
+        pub_str = today.isoformat()
+        reg_start = today.isoformat()
+        reg_end = (today + dt.timedelta(days=10)).isoformat()
+
+        url_seeded_pending = "https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/202612/t20261201_9001.html"
+        url_recheck_keep = "https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/202612/t20261201_9002.html"
+        url_fresh_timeout = "https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/202612/t20261208_9003.html"
+
+        id_seeded_pending = hashlib.sha256(url_seeded_pending.encode("utf-8")).hexdigest()[:20]
+        id_recheck_keep = hashlib.sha256(url_recheck_keep.encode("utf-8")).hexdigest()[:20]
+        id_fresh_timeout = hashlib.sha256(url_fresh_timeout.encode("utf-8")).hexdigest()[:20]
+
+        old_verified = "2026-12-01T08:00:00+08:00"
+        real_body_seeded = f"一、招聘岗位与计划：本次公开招聘工作人员10名，报名时间：{reg_start}至{reg_end}。详情请严格按照简章要求提交电子材料与资格审查表。"
+        real_body_recheck = f"一、招考安排：本次事业单位公开招聘工作人员8名，报名时间：{reg_start}至{reg_end}。笔试成绩与面试资格审查通知将在官网统一公布，请考生及时关注。"
+        old_att = {"title": "附件1：已有岗位表.xlsx", "url": "https://hrss.qingdao.gov.cn/files/old.xlsx"}
+        recheck_att = {"title": "附件1：在招岗位表.xlsx", "url": "https://hrss.qingdao.gov.cn/files/recheck.xlsx"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_dir = root / "seed"
+            round1_dir = root / "round1"
+            round2_dir = root / "round2"
+            seed_dir.mkdir(parents=True)
+
+            write_exam_snapshot(
+                {
+                    "schema_version": 1,
+                    "generated_at": old_verified,
+                    "last_success_at": old_verified,
+                    "total_exams": 2,
+                    "total_positions": 0,
+                    "total_headcount": 18,
+                    "total_exams_with_positions": 0,
+                    "cities": ["青岛"],
+                    "exams": [
+                        {
+                            "id": id_seeded_pending,
+                            "title": "2026年青岛市某区事业单位公开招聘工作人员简章",
+                            "organizer": "青岛市某区人社局",
+                            "notice_role": "招考简章",
+                            "stage": "registering",
+                            "schedule": {"reg_start": reg_start, "reg_end": reg_end, "reg_mode": "window"},
+                            "source_id": "qingdao-hrss-exam",
+                            "source_name": "青岛市人社局 · 公开招聘与引才专区",
+                            "source_url": url_seeded_pending,
+                            "published_at": pub_str,
+                            "last_verified_at": old_verified,
+                            "detail_pending": True,
+                            "positions_status": "attachment_only",
+                            "excerpt": real_body_seeded[:80],
+                            "body": real_body_seeded,
+                            "attachments": [old_att],
+                            "links": [],
+                            "positions": [],
+                        },
+                        {
+                            "id": id_recheck_keep,
+                            "title": "2026年青岛市公立医院公开招聘工作人员简章",
+                            "organizer": "青岛市卫健委",
+                            "notice_role": "招考简章",
+                            "stage": "registering",
+                            "schedule": {"reg_start": reg_start, "reg_end": reg_end, "reg_mode": "window"},
+                            "source_id": "qingdao-hrss-exam",
+                            "source_name": "青岛市人社局 · 公开招聘与引才专区",
+                            "source_url": url_recheck_keep,
+                            "published_at": pub_str,
+                            "last_verified_at": old_verified,
+                            "positions_status": "attachment_only",
+                            "excerpt": real_body_recheck[:80],
+                            "body": real_body_recheck,
+                            "attachments": [recheck_att],
+                            "links": [],
+                            "positions": [],
+                        },
+                    ],
+                    "sources": [],
+                },
+                seed_dir,
+            )
+
+            # Force recheck on url_recheck_keep via updated title in list page while detail fetch times out
+            qd_list_html = (
+                "<ul>"
+                f'<li><a href="{url_seeded_pending}">2026年青岛市某区事业单位公开招聘工作人员简章</a> {pub_str}</li>'
+                f'<li><a href="{url_recheck_keep}">2026年青岛市公立医院公开招聘工作人员简章（更新）</a> {pub_str}</li>'
+                f'<li><a href="{url_fresh_timeout}">2026年青岛市高层次人才公开招聘公告</a> {pub_str}</li>'
+                "</ul>"
+            )
+
+            def fake_fetch_r1(url: str, timeout: float = 6.0, referer: str = "") -> str:
+                if url == "https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/":
+                    return qd_list_html
+                raise TimeoutError(f"timeout fetching {url}")
+
+            with (
+                patch("scripts.collect_exams.fetch_html_quick", side_effect=fake_fetch_r1),
+                patch("scripts.collect_exams.fetch_bytes_quick", return_value=None),
+                patch("scripts.collect_exams.c.sdei_news_list", return_value=([], 1)),
+                patch("scripts.collect_exams.c.jinan_cms_list", return_value=([], 1)),
+            ):
+                collect_and_export_exams(
+                    public_dir=round1_dir,
+                    live_crawl=True,
+                    live_site="",
+                    seed_dir=seed_dir,
+                )
+
+            snap_r1 = json.loads((round1_dir / "exams.json").read_text(encoding="utf-8"))
+            hydrated_r1 = hydrate_exam_snapshot(
+                snap_r1,
+                lambda rel: json.loads((round1_dir / rel.lstrip("/")).read_text(encoding="utf-8")),
+            )
+            by_id_r1 = {e["id"]: e for e in hydrated_r1["exams"]}
+
+            # Seeded pending item keeps real body, existing attachments, detail_pending=True, and old last_verified_at
+            self.assertTrue(by_id_r1[id_seeded_pending].get("detail_pending"))
+            self.assertEqual(by_id_r1[id_seeded_pending]["body"], real_body_seeded)
+            self.assertEqual([a["url"] for a in by_id_r1[id_seeded_pending]["attachments"]], [old_att["url"]])
+            self.assertEqual(by_id_r1[id_seeded_pending]["last_verified_at"], old_verified)
+
+            # Forced recheck failure preserves real body, attachments, and old last_verified_at
+            self.assertNotIn("detail_pending", by_id_r1[id_recheck_keep])
+            self.assertEqual(by_id_r1[id_recheck_keep]["body"], real_body_recheck)
+            self.assertEqual([a["url"] for a in by_id_r1[id_recheck_keep]["attachments"]], [recheck_att["url"]])
+            self.assertEqual(by_id_r1[id_recheck_keep]["last_verified_at"], old_verified)
+
+            # Fresh timeout item gets placeholder body and detail_pending=True without advancing to now_iso
+            self.assertTrue(by_id_r1[id_fresh_timeout].get("detail_pending"))
+            self.assertTrue(is_placeholder_exam_body(by_id_r1[id_fresh_timeout]["body"]))
+            self.assertEqual(by_id_r1[id_fresh_timeout]["last_verified_at"], pub_str)
+
+            # Round 2: network recovers -> full body, new attachment + table positions, clears detail_pending, updates last_verified_at
+            recovered_body_seeded = real_body_seeded + "新增岗位明细与报名入口说明。" * 4
+            recovered_body_fresh = f"一、招聘岗位及报名时间：青岛市高层次人才公开招聘15名工作人员，报名时间：{reg_start}至{reg_end}。请于规定时间登录官网报名系统完成填报。"
+            recovered_att_url = "https://hrss.qingdao.gov.cn/files/recovered_positions.xlsx"
+            fresh_att_url = "https://hrss.qingdao.gov.cn/files/fresh_positions.xlsx"
+
+            def fake_fetch_r2(url: str, timeout: float = 6.0, referer: str = "") -> str:
+                if url == "https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/":
+                    return qd_list_html
+                if url == url_seeded_pending:
+                    return (
+                        f'<div class="TRS_Editor"><p>{recovered_body_seeded}</p>'
+                        f'<p><a href="{recovered_att_url}">附件2：补充岗位表.xlsx</a></p>'
+                        "<table><tr><th>招聘单位</th><th>岗位名称</th><th>计划人数</th><th>专业要求</th></tr>"
+                        "<tr><td>青岛市某区政务中心</td><td>综合管理岗</td><td>2</td><td>法学类</td></tr></table></div>"
+                    )
+                if url == url_fresh_timeout:
+                    return (
+                        f'<div class="TRS_Editor"><p>{recovered_body_fresh}</p>'
+                        f'<p><a href="{fresh_att_url}">附件1：人才招聘岗位汇总表.xlsx</a></p>'
+                        "<table><tr><th>招聘单位</th><th>岗位名称</th><th>计划人数</th><th>专业要求</th></tr>"
+                        "<tr><td>青岛市人才院</td><td>研发专员</td><td>3</td><td>计算机科学与技术</td></tr></table></div>"
+                    )
+                if url == url_recheck_keep:
+                    return f'<div class="TRS_Editor"><p>{real_body_recheck}</p><p><a href="{recheck_att["url"]}">附件1：在招岗位表.xlsx</a></p></div>'
+                return "<html><body><ul></ul></body></html>"
+
+            with (
+                patch("scripts.collect_exams.fetch_html_quick", side_effect=fake_fetch_r2),
+                patch("scripts.collect_exams.fetch_bytes_quick", return_value=None),
+                patch("scripts.collect_exams.c.sdei_news_list", return_value=([], 1)),
+                patch("scripts.collect_exams.c.jinan_cms_list", return_value=([], 1)),
+            ):
+                collect_and_export_exams(
+                    public_dir=round2_dir,
+                    live_crawl=True,
+                    live_site="",
+                    seed_dir=round1_dir,
+                )
+
+            snap_r2 = json.loads((round2_dir / "exams.json").read_text(encoding="utf-8"))
+            for slim in snap_r2["exams"]:
+                self.assertNotIn("detail_pending", slim)
+            hydrated_r2 = hydrate_exam_snapshot(
+                snap_r2,
+                lambda rel: json.loads((round2_dir / rel.lstrip("/")).read_text(encoding="utf-8")),
+            )
+            by_id_r2 = {e["id"]: e for e in hydrated_r2["exams"]}
+
+            ex_seeded = by_id_r2[id_seeded_pending]
+            self.assertNotIn("detail_pending", ex_seeded)
+            self.assertIn(recovered_body_seeded, ex_seeded["body"])
+            self.assertEqual(
+                {a["url"] for a in ex_seeded["attachments"]},
+                {old_att["url"], recovered_att_url},
+            )
+            self.assertEqual([p["position_name"] for p in ex_seeded["positions"]], ["综合管理岗"])
+            self.assertNotEqual(ex_seeded["last_verified_at"], old_verified)
+            self.assertIn("T", ex_seeded["last_verified_at"])
+
+            ex_fresh = by_id_r2[id_fresh_timeout]
+            self.assertNotIn("detail_pending", ex_fresh)
+            self.assertIn(recovered_body_fresh, ex_fresh["body"])
+            self.assertEqual([a["url"] for a in ex_fresh["attachments"]], [fresh_att_url])
+            self.assertEqual([p["position_name"] for p in ex_fresh["positions"]], ["研发专员"])
+            self.assertIn("T", ex_fresh["last_verified_at"])
+
+    def test_placeholder_seed_recovery_and_reserved_backlog_quota_with_many_fresh_exams(self):
+        today = dt.datetime.now(TZ).date()
+        old_pub = (today - dt.timedelta(days=15)).isoformat()
+        fresh_pub = today.isoformat()
+        reg_start = today.isoformat()
+        reg_end = (today + dt.timedelta(days=10)).isoformat()
+
+        seed_exams = []
+        backlog_urls = []
+        for idx in range(25):
+            u = f"https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/202611/t20261120_{idx:03d}.html"
+            eid = hashlib.sha256(u.encode("utf-8")).hexdigest()[:20]
+            backlog_urls.append(u)
+            title = f"2026年青岛市第{idx}区事业单位公开招聘工作人员及高层次人才简章"
+            # Mix old-snapshot placeholder (even >= 80 chars with long title) and short body, WITHOUT detail_pending
+            body = (
+                f"{title}（第一批补充）\n请点击上方「查看原公告」核对完整招考简章与岗位汇总表附件。"
+                if idx % 2 == 0
+                else "短正文占位"
+            )
+            seed_exams.append({
+                "id": eid,
+                "title": title,
+                "organizer": "青岛市人社局",
+                "notice_role": "招考简章",
+                "stage": "registering",
+                "schedule": {"reg_start": reg_start, "reg_end": reg_end, "reg_mode": "window"},
+                "source_id": "qingdao-hrss-exam",
+                "source_name": "青岛市人社局 · 公开招聘与引才专区",
+                "source_url": u,
+                "published_at": f"2026-11-{1 + (idx % 20):02d}",
+                "last_verified_at": f"{old_pub}T09:00:00+08:00",
+                "positions_status": "none",
+                "excerpt": body[:80],
+                "body": body,
+                "attachments": [],
+                "links": [],
+                "positions": [],
+            })
+
+        # Add 10 already-hydrated ended records so total exams >= 30 for exams_guard validation
+        for idx in range(10):
+            u = f"https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/202611/t20261125_{idx:03d}.html"
+            eid = hashlib.sha256(u.encode("utf-8")).hexdigest()[:20]
+            full_body = f"2026年青岛市第{idx}医院公开招聘工作人员简章正文，报名时间：2026-10-01至2026-10-10。请于规定时间完成线上报名与资格审查。" * 2
+            seed_exams.append({
+                "id": eid,
+                "title": f"2026年青岛市第{idx}医院公开招聘工作人员简章",
+                "organizer": "青岛市卫健委",
+                "notice_role": "招考简章",
+                "stage": "ended",
+                "schedule": {"reg_start": "2026-10-01", "reg_end": "2026-10-10", "reg_mode": "window"},
+                "source_id": "qingdao-hrss-exam",
+                "source_name": "青岛市人社局 · 公开招聘与引才专区",
+                "source_url": u,
+                "published_at": old_pub,
+                "last_verified_at": f"{old_pub}T09:00:00+08:00",
+                "positions_status": "table",
+                "excerpt": full_body[:80],
+                "body": full_body,
+                "attachments": [],
+                "links": [],
+                "positions": [{
+                    "row_id": f"seed-pos-{idx}",
+                    "exam_id": eid,
+                    "employer": "青岛市医院",
+                    "position_name": f"医师岗{idx}",
+                    "major_raw": "临床医学",
+                    "source": "table",
+                }],
+            })
+
+        fresh_items = []
+        fresh_urls = set()
+        for idx in range(70):
+            u = f"https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/202612/t20261208_{idx:03d}.html"
+            fresh_urls.add(u)
+            fresh_items.append({
+                "id": hashlib.sha256(u.encode("utf-8")).hexdigest()[:20],
+                "title": f"2026年青岛市第{idx}小学公开招聘教师简章",
+                "source_id": "qingdao-hrss-exam",
+                "source_name": "青岛市人社局 · 公开招聘与引才专区",
+                "source_url": u,
+                "source_city": "青岛",
+                "published_at": fresh_pub,
+            })
+
+        fetched_detail_urls = []
+
+        def fake_fetch_detail(url: str, timeout: float = 6.0, referer: str = "") -> str:
+            fetched_detail_urls.append(url)
+            body_p = f"正式招考公告正文，报名时间：{reg_start}至{reg_end}。请认真阅读报考条件并按规定提交报名材料。" * 2
+            return (
+                '<div class="TRS_Editor"><p>'
+                + body_p
+                + "</p>"
+                "<table><tr><th>招聘单位</th><th>岗位名称</th><th>计划人数</th><th>专业要求</th></tr>"
+                "<tr><td>青岛市事业单位</td><td>专业技术岗</td><td>2</td><td>计算机科学与技术</td></tr></table></div>"
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_dir = root / "seed"
+            out_dir = root / "out"
+            seed_dir.mkdir(parents=True)
+
+            write_exam_snapshot(
+                {
+                    "schema_version": 1,
+                    "generated_at": f"{old_pub}T09:00:00+08:00",
+                    "last_success_at": f"{old_pub}T09:00:00+08:00",
+                    "total_exams": len(seed_exams),
+                    "total_positions": 10,
+                    "total_headcount": 10,
+                    "total_exams_with_positions": 10,
+                    "cities": ["青岛"],
+                    "exams": seed_exams,
+                    "sources": [],
+                },
+                seed_dir,
+            )
+
+            with (
+                patch("scripts.collect_exams.crawl_generic_gov_portal", side_effect=lambda src, raise_on_error=False: fresh_items if src["id"] == "qingdao-hrss-exam" else []),
+                patch("scripts.collect_exams.crawl_sdei_exam_channel", return_value=[]),
+                patch("scripts.collect_exams.crawl_jinan_cms_exam", return_value=[]),
+                patch("scripts.collect_exams.crawl_dtdjzx_exam", return_value=[]),
+                patch("scripts.collect_exams.crawl_sd_16cities_gwy", return_value=[]),
+                patch("scripts.collect_exams.fetch_html_quick", side_effect=fake_fetch_detail),
+                patch("scripts.collect_exams.fetch_bytes_quick", return_value=None),
+            ):
+                collect_and_export_exams(
+                    public_dir=out_dir,
+                    live_crawl=True,
+                    live_site="",
+                    seed_dir=seed_dir,
+                )
+
+            backlog_fetched = [u for u in fetched_detail_urls if u in set(backlog_urls)]
+            fresh_fetched = [u for u in fetched_detail_urls if u in fresh_urls]
+            self.assertEqual(len(fetched_detail_urls), 80)
+            self.assertEqual(len(backlog_fetched), 20)
+            self.assertEqual(len(fresh_fetched), 60)
+
+            snap = json.loads((out_dir / "exams.json").read_text(encoding="utf-8"))
+            pos_payload = json.loads((out_dir / snap["positions_url"].lstrip("/")).read_text(encoding="utf-8"))
+            ok, reason = validate_candidate(
+                snap,
+                external_positions=[p for rows in pos_payload["positions_by_exam"].values() for p in rows],
+                positions_by_exam=pos_payload["positions_by_exam"],
+            )
+            self.assertTrue(ok, reason)
+            recovered_ids = {hashlib.sha256(u.encode("utf-8")).hexdigest()[:20] for u in backlog_fetched}
+            for ex in snap["exams"]:
+                if ex["id"] in recovered_ids:
+                    self.assertNotIn("detail_pending", ex)
+
+    def test_verified_short_body_with_attachment_and_positions_stays_hydrated_on_second_round(self):
+        today = dt.datetime.now(TZ).date()
+        pub_date = (today - dt.timedelta(days=1)).isoformat()
+        reg_start = pub_date
+        reg_end = (today + dt.timedelta(days=15)).isoformat()
+        exam_url = "https://hrss.qingdao.gov.cn/short-att/t20261207_short.html"
+        att_url = "https://hrss.qingdao.gov.cn/short-att/positions.xlsx"
+        list_item = {
+            "source_id": "qingdao-hrss-exam",
+            "source_name": "青岛人社局",
+            "source_url": exam_url,
+            "title": "青岛市2027年短正文带职位表公告",
+            "published_at": pub_date,
+            "region_level": "地市级",
+            "province": "山东",
+            "cities": ["青岛"],
+            "source_city": "青岛",
+            "category": "事业单位",
+            "bianzhi": "事业编",
+            "attachments": [{"title": "岗位表附件", "url": att_url}],
+        }
+        fetch_calls = []
+
+        def fake_fetch_detail(url, **kwargs):
+            fetch_calls.append(url)
+            return (
+                '<div class="TRS_Editor"><p>岗位及报名条件详见附件。</p>'
+                f'<p>报名时间：{reg_start}至{reg_end}</p>'
+                f'<a href="{att_url}">岗位表附件</a>'
+                '<table><tr><th>招聘单位</th><th>岗位名称</th><th>计划人数</th><th>专业要求</th></tr>'
+                '<tr><td>青岛市某单位</td><td>会计岗</td><td>3</td><td>会计学</td></tr></table></div>'
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            round1_dir = root / "round1"
+            round2_dir = root / "round2"
+
+            # Round 1: short body (<80 chars) + valid attachment + inline position table -> succeeds & clears detail_pending
+            with (
+                patch("scripts.collect_exams.crawl_generic_gov_portal", side_effect=lambda src, raise_on_error=False: [dict(list_item)] if src["id"] == "qingdao-hrss-exam" else []),
+                patch("scripts.collect_exams.crawl_sdei_exam_channel", return_value=[]),
+                patch("scripts.collect_exams.crawl_jinan_cms_exam", return_value=[]),
+                patch("scripts.collect_exams.crawl_dtdjzx_exam", return_value=[]),
+                patch("scripts.collect_exams.crawl_sd_16cities_gwy", return_value=[]),
+                patch("scripts.collect_exams.fetch_html_quick", side_effect=fake_fetch_detail),
+                patch("scripts.collect_exams.fetch_bytes_quick", return_value=None),
+            ):
+                collect_and_export_exams(
+                    public_dir=round1_dir,
+                    live_crawl=True,
+                    live_site="",
+                    seed_dir=None,
+                )
+
+            self.assertEqual(fetch_calls, [exam_url])
+            snap1 = json.loads((round1_dir / "exams.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(snap1["exams"]), 1)
+            ex1 = snap1["exams"][0]
+            self.assertNotIn("detail_pending", ex1)
+            self.assertTrue(ex1.get("last_verified_at"))
+            self.assertEqual(ex1["parsed_position_count"], 1)
+
+            # Round 2: seed from round1_dir + same list item + mock empty recheck -> must NOT re-enter need_detail
+            fetch_calls.clear()
+            with (
+                patch("scripts.collect_exams.crawl_generic_gov_portal", side_effect=lambda src, raise_on_error=False: [dict(list_item)] if src["id"] == "qingdao-hrss-exam" else []),
+                patch("scripts.collect_exams.crawl_sdei_exam_channel", return_value=[]),
+                patch("scripts.collect_exams.crawl_jinan_cms_exam", return_value=[]),
+                patch("scripts.collect_exams.crawl_dtdjzx_exam", return_value=[]),
+                patch("scripts.collect_exams.crawl_sd_16cities_gwy", return_value=[]),
+                patch("scripts.collect_exams.fetch_html_quick", side_effect=fake_fetch_detail),
+                patch("scripts.collect_exams.fetch_bytes_quick", return_value=None),
+                patch("scripts.collect_exams._is_active_recruitment_for_recheck", return_value=False),
+            ):
+                collect_and_export_exams(
+                    public_dir=round2_dir,
+                    live_crawl=True,
+                    live_site="",
+                    seed_dir=round1_dir,
+                )
+
+            self.assertEqual(fetch_calls, [])
+            snap2 = json.loads((round2_dir / "exams.json").read_text(encoding="utf-8"))
+            hydrated2 = hydrate_exam_snapshot(
+                snap2,
+                lambda rel: json.loads((round2_dir / rel.lstrip("/")).read_text(encoding="utf-8")),
+            )
+            ex2 = hydrated2["exams"][0]
+            self.assertNotIn("detail_pending", ex2)
+            self.assertEqual(ex2["parsed_position_count"], 1)
+            self.assertEqual(len(ex2.get("positions") or []), 1)
+            self.assertIn("岗位及报名条件详见附件", ex2["body"])
+            self.assertEqual([a["url"] for a in ex2["attachments"]], [att_url])
 
 
 if __name__ == "__main__":

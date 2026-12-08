@@ -84,8 +84,8 @@ export function useExamSnapshot({
 
   useEffect(() => {
     if (!positionsUrl || positionsState?.url === positionsUrl) return;
+    if (!eagerPositions && !forcePositionsLoad) return;
     let active = true;
-    let timerId: ReturnType<typeof setTimeout> | undefined;
 
     const triggerFetch = () => {
       if (!active) return;
@@ -107,15 +107,10 @@ export function useExamSnapshot({
         });
     };
 
-    if (eagerPositions || forcePositionsLoad) {
-      triggerFetch();
-    } else {
-      timerId = setTimeout(triggerFetch, 250);
-    }
+    triggerFetch();
 
     return () => {
       active = false;
-      if (timerId !== undefined) clearTimeout(timerId);
     };
   }, [positionsUrl, positionsState?.url, eagerPositions, forcePositionsLoad, positionsRetryTick]);
 

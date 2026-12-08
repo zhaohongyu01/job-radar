@@ -23,6 +23,8 @@ except ImportError:
 USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
 RETRY_ATTEMPTS = 4
 RETRY_BASE_DELAY = 1.0
+MAX_MANIFEST_ATTEMPTS = 3
+MANIFEST_RETRY_DELAYS = (2.0, 4.0)
 MAX_WORKERS = 6
 RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 TRANSIENT_FETCH_ERRORS = (
@@ -169,6 +171,34 @@ def repair_snapshot_zhiye_urls(public, snapshot, metadata):
     return index, metadata_raw, len(repaired_urls)
 
 
+def fetch_verified_snapshot_pair(
+    fetch,
+    *,
+    max_manifest_attempts=MAX_MANIFEST_ATTEMPTS,
+    manifest_retry_delays=MANIFEST_RETRY_DELAYS,
+):
+    """Fetch /snapshot-manifest.json and /jobs.json as a pair, retrying transient hash mismatches."""
+    attempts = max(1, int(max_manifest_attempts))
+    delays = tuple(float(d) for d in manifest_retry_delays)
+    for attempt in range(1, attempts + 1):
+        metadata_raw = fetch('/snapshot-manifest.json')
+        metadata = json.loads(metadata_raw)
+        index = fetch('/jobs.json')
+        if not isinstance(metadata, dict) or metadata.get('schema_version') != 1:
+            raise ValueError('Published snapshot manifest mismatch; deployment stopped')
+        if hashlib.sha256(index).hexdigest() == metadata.get('index_sha256'):
+            return metadata_raw, metadata, index
+        if attempt >= attempts:
+            raise ValueError('Published snapshot manifest mismatch; deployment stopped')
+        wait = delays[min(attempt - 1, len(delays) - 1)] if delays else 0.0
+        print(
+            f'Snapshot manifest mismatch on attempt {attempt}/{attempts}; '
+            f're-reading paired manifest and jobs.json (sleep {wait:.1f}s)'
+        )
+        if wait > 0:
+            time.sleep(wait)
+
+
 def download(site, public, repair_zhiye_urls=False, prefer_newer_exams_dir=None):
     if not re.fullmatch(r'https://[a-zA-Z0-9.-]+', site):
         raise ValueError('Expected a plain HTTPS origin')
@@ -177,11 +207,7 @@ def download(site, public, repair_zhiye_urls=False, prefer_newer_exams_dir=None)
     def fetch(path):
         return fetch_bytes(site, path)
 
-    metadata_raw = fetch('/snapshot-manifest.json')
-    metadata = json.loads(metadata_raw)
-    index = fetch('/jobs.json')
-    if metadata.get('schema_version') != 1 or hashlib.sha256(index).hexdigest() != metadata.get('index_sha256'):
-        raise ValueError('Published snapshot manifest mismatch; deployment stopped')
+    metadata_raw, metadata, index = fetch_verified_snapshot_pair(fetch)
     snapshot = json.loads(index)
     paths = asset_paths(snapshot)
     from concurrent.futures import ThreadPoolExecutor

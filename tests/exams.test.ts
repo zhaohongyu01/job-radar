@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   clearExamDetailShardCache,
   computeExamNextStep,
@@ -24,6 +26,7 @@ import {
   validateExamPersonal,
   validateExamProfile,
   type ExamAnnouncement,
+  type ExamPersonalStore,
   type ExamPositionRow,
   type ExamUserProfile,
 } from '../lib/exams.ts';
@@ -946,4 +949,190 @@ await test('open registration keeps recent unknown brochures (<=21d), derives st
     today,
   );
   assert.deepEqual(sortedRows.map((r) => r.row_id), ['r-big', 'r-small']);
+});
+
+await test('strict on-demand positions loading: default announcements makes 0 position requests while position flows hydrate identically', async () => {
+  const previousFetch = globalThis.fetch;
+  const positionsUrl = '/exam-assets/positions-fedcba9876543210abcd.json';
+  const today = '2026-11-10';
+
+  const inlineExam1 = makeExam({
+    id: 'ex-lazy-1',
+    title: '2026年济南市事业单位公开招聘公告',
+    cities: ['济南'],
+    parsed_position_count: 2,
+    positions: [
+      makePosition({
+        row_id: 'lazy-pos-1',
+        exam_id: 'ex-lazy-1',
+        employer: '济南市信息中心',
+        position_name: '软件开发专员',
+        education: '本科及以上',
+        majors: ['计算机科学与技术'],
+        major_raw: '计算机科学与技术',
+        political_status: '不限',
+        fresh_grad_rule: '不限',
+      }),
+      makePosition({
+        row_id: 'lazy-pos-2',
+        exam_id: 'ex-lazy-1',
+        employer: '济南市财政局所属中心',
+        position_name: '财务审计岗',
+        education: '硕士研究生及以上',
+        majors: ['会计学'],
+        major_raw: '会计学',
+        political_status: '中共党员',
+        fresh_grad_rule: '限2026届当年应届毕业生',
+      }),
+    ],
+  });
+  const inlineExam2 = makeExam({
+    id: 'ex-lazy-2',
+    title: '2026年青岛市属医院招聘公告',
+    cities: ['青岛'],
+    parsed_position_count: 1,
+    positions: [
+      makePosition({
+        row_id: 'lazy-pos-3',
+        exam_id: 'ex-lazy-2',
+        city: '青岛',
+        employer: '青岛市市立医院',
+        position_name: '医院信息科工程师',
+        education: '本科及以上',
+        majors: ['不限专业'],
+        major_raw: '不限专业',
+        political_status: '不限',
+        fresh_grad_rule: '不限',
+      }),
+    ],
+  });
+
+  const inlinePool = [inlineExam1, inlineExam2];
+  const slimPool: ExamAnnouncement[] = inlinePool.map(({ positions: _positions, ...rest }) => rest);
+
+  let positionFetchCount = 0;
+  try {
+    clearExamDetailShardCache();
+    globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === positionsUrl) {
+        positionFetchCount += 1;
+        return Response.json({
+          schema_version: 1,
+          positions_by_exam: {
+            'ex-lazy-1': inlineExam1.positions,
+            'ex-lazy-2': inlineExam2.positions,
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    const hydratePool = async (): Promise<ExamAnnouncement[]> => {
+      const asset = await loadExamPositionsAsset(positionsUrl);
+      return slimPool.map((ex) => ({
+        ...ex,
+        positions: asset.positions_by_exam[ex.id] || [],
+      }));
+    };
+
+    // 1. Default announcements view: 0 requests to positions-*.json, count fallback equals hydrated count
+    const defaultNeedsPositions =
+      DEFAULT_EXAM_FILTERS.view === 'positions' ||
+      Boolean(DEFAULT_EXAM_FILTERS.query.trim()) ||
+      DEFAULT_EXAM_PROFILE.onlyMatchProfile ||
+      isExamProfileActive(DEFAULT_EXAM_PROFILE);
+    assert.equal(defaultNeedsPositions, false);
+
+    const slimAnnouncements = filterExams(slimPool, DEFAULT_EXAM_FILTERS, DEFAULT_EXAM_PROFILE, {}, today);
+    const estimatedCount = slimAnnouncements.reduce(
+      (sum, ex) => sum + (ex.positions?.length ?? ex.parsed_position_count ?? 0),
+      0,
+    );
+    assert.equal(slimAnnouncements.length, 2);
+    assert.equal(estimatedCount, 3);
+    assert.equal(positionFetchCount, 0);
+
+    // 2. Switching to positions view hydrates and returns identical count to estimatedCount & inline snapshot
+    const hydratedPool = await hydratePool();
+    assert.equal(positionFetchCount, 1);
+    const hydratedPositions = flattenAndFilterExamPositions(
+      hydratedPool,
+      { ...DEFAULT_EXAM_FILTERS, view: 'positions' },
+      DEFAULT_EXAM_PROFILE,
+      today,
+    );
+    const inlinePositions = flattenAndFilterExamPositions(
+      inlinePool,
+      { ...DEFAULT_EXAM_FILTERS, view: 'positions' },
+      DEFAULT_EXAM_PROFILE,
+      today,
+    );
+    assert.equal(hydratedPositions.length, estimatedCount);
+    assert.equal(hydratedPositions.length, inlinePositions.length);
+
+    // 3. Search query targeting position-only field ('信息科') matches identically once hydrated
+    const queryFilters = { ...DEFAULT_EXAM_FILTERS, query: '信息科' };
+    assert.equal(Boolean(queryFilters.query.trim()), true);
+    const hydratedQueryExams = filterExams(hydratedPool, queryFilters, DEFAULT_EXAM_PROFILE, {}, today);
+    const inlineQueryExams = filterExams(inlinePool, queryFilters, DEFAULT_EXAM_PROFILE, {}, today);
+    assert.deepEqual(
+      hydratedQueryExams.map((e) => e.id),
+      inlineQueryExams.map((e) => e.id),
+    );
+    assert.deepEqual(
+      hydratedQueryExams.map((e) => e.id),
+      ['ex-lazy-2'],
+    );
+    assert.equal(
+      flattenAndFilterExamPositions(hydratedPool, queryFilters, DEFAULT_EXAM_PROFILE, today).length,
+      flattenAndFilterExamPositions(inlinePool, queryFilters, DEFAULT_EXAM_PROFILE, today).length,
+    );
+
+    // 4. Activating profile matching filters position counts identically once hydrated
+    const activeProfile: ExamUserProfile = {
+      ...DEFAULT_EXAM_PROFILE,
+      education: '本科',
+      majorQuery: '计算机科学与技术',
+      politicalStatus: '群众',
+      gradIdentity: '在职/社会人员',
+      onlyMatchProfile: true,
+    };
+    assert.equal(isExamProfileActive(activeProfile), true);
+    assert.equal(
+      flattenAndFilterExamPositions(hydratedPool, DEFAULT_EXAM_FILTERS, activeProfile, today).length,
+      flattenAndFilterExamPositions(inlinePool, DEFAULT_EXAM_FILTERS, activeProfile, today).length,
+    );
+    assert.equal(
+      flattenAndFilterExamPositions(hydratedPool, DEFAULT_EXAM_FILTERS, activeProfile, today).length,
+      2,
+    );
+
+    // 5. Saved candidate positions resolve identically once hydrated
+    const personalWithSaved: ExamPersonalStore = {
+      'ex-lazy-1': { saved: true, savedPositionIds: ['lazy-pos-1'] },
+    };
+    const hasSavedPositions = Object.values(personalWithSaved).some(
+      (rec) => (rec.savedPositionIds?.length || 0) > 0,
+    );
+    assert.equal(hasSavedPositions, true);
+    const hydratedSavedRows = hydratedPool.flatMap((ex) =>
+      (ex.positions || []).filter((p) => personalWithSaved[ex.id]?.savedPositionIds?.includes(p.row_id)),
+    );
+    assert.deepEqual(hydratedSavedRows.map((p) => p.row_id), ['lazy-pos-1']);
+    // Cached asset did not cause extra fetches
+    assert.equal(positionFetchCount, 1);
+
+    // 6. Verify hook and workspace wiring enforce strict on-demand loading without 250ms background timer
+    const hookSrc = fs.readFileSync(path.resolve('hooks/use-exam-snapshot.ts'), 'utf8');
+    assert.equal(hookSrc.includes('setTimeout(triggerFetch'), false);
+    assert.match(hookSrc, /if\s*\(!eagerPositions\s*&&\s*!forcePositionsLoad\)\s*return;/);
+
+    const workspaceSrc = fs.readFileSync(path.resolve('components/exam-workspace.tsx'), 'utf8');
+    assert.match(workspaceSrc, /Boolean\(focusedRowId\)/);
+    assert.match(workspaceSrc, /positionsReady\s*\?\s*flattenAndFilterExamPositions/);
+  } finally {
+    clearExamDetailShardCache();
+    globalThis.fetch = previousFetch;
+  }
 });

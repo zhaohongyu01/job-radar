@@ -149,6 +149,7 @@ export function ExamWorkspace() {
     filters.view === 'positions' ||
     (filters.view === 'saved' && savedSubTab === 'candidates') ||
     Boolean(filters.query.trim()) ||
+    Boolean(focusedRowId) ||
     profile.onlyMatchProfile ||
     isExamProfileActive(profile) ||
     Object.values(personal).some((rec) => (rec.savedPositionIds?.length || 0) > 0);
@@ -237,6 +238,7 @@ export function ExamWorkspace() {
       setLinkedExamId(nextExamId);
       if (!nextExamId) {
         setSelectedExam(null);
+        setFocusedRowId(null);
       } else {
         const found = allExams.find((ex) => ex.id === nextExamId);
         if (found) setSelectedExam(found);
@@ -409,14 +411,28 @@ export function ExamWorkspace() {
       ),
     [announcementExams],
   );
+  const hasParsedPositionMeta = useMemo(
+    () => allExams.some((ex) => ex.positions !== undefined || ex.parsed_position_count !== undefined),
+    [allExams],
+  );
+  const fallbackPositionCount =
+    estimatedPositionCount > 0 || hasParsedPositionMeta
+      ? estimatedPositionCount
+      : snapshot?.total_positions ?? 0;
   const flattenedPositions = useMemo(
-    () => flattenAndFilterExamPositions(allExams, filters, profile, today || undefined),
-    [allExams, filters, profile, today],
+    () =>
+      positionsReady
+        ? flattenAndFilterExamPositions(allExams, filters, profile, today || undefined)
+        : [],
+    [positionsReady, allExams, filters, profile, today],
   );
 
   const { validPositionRowIds, candidateRows, staleCandidateCount } = useMemo(() => {
     const validIds = new Set<string>();
     const cands: FlattenedExamPosition[] = [];
+    if (!positionsReady) {
+      return { validPositionRowIds: validIds, candidateRows: cands, staleCandidateCount: 0 };
+    }
     for (const exam of allExams) {
       const savedSet = new Set(personal[exam.id]?.savedPositionIds || []);
       for (const pos of exam.positions || []) {
@@ -551,7 +567,7 @@ export function ExamWorkspace() {
         positionsError && !positionsReady
           ? '—'
           : !positionsReady && snapshot
-            ? estimatedPositionCount
+            ? fallbackPositionCount
             : flattenedPositions.length,
     },
     { key: 'saved', label: '我的收藏', count: savedCount },

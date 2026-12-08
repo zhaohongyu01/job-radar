@@ -569,6 +569,44 @@ def extract_dtdjzx_embedded_html(html: str) -> str:
     return m.group(1).strip() if m else ''
 
 
+PLACEHOLDER_EXAM_BODY_MARKER = '请点击上方「查看原公告」核对完整招考简章与岗位汇总表附件。'
+
+
+def is_placeholder_exam_body(body: Optional[str]) -> bool:
+    """Return True when an exam body is empty, too short, or a fallback placeholder."""
+    text = str(body or '').strip()
+    return not text or len(text) < 80 or PLACEHOLDER_EXAM_BODY_MARKER in text
+
+
+def _has_hydrated_exam_seed(rec: Dict[str, Any]) -> bool:
+    """Treat a verified seed as hydrated if body is complete, or short with valid attachments/positions."""
+    if rec.get('detail_pending'):
+        return False
+    seed_body = str(rec.get('body') or '').strip()
+    if not seed_body or PLACEHOLDER_EXAM_BODY_MARKER in seed_body:
+        return False
+    if not is_placeholder_exam_body(seed_body):
+        return True
+    has_artifacts = bool(
+        clean_exam_attachments(rec.get('attachments') or [])
+        or rec.get('exam_positions')
+        or rec.get('positions')
+        or int(rec.get('parsed_position_count') or 0) > 0
+    )
+    return bool(rec.get('last_verified_at')) and has_artifacts
+
+
+def _merge_exam_attachments(item: Dict[str, Any], new_attachments: List[Dict[str, str]]) -> None:
+    if not new_attachments:
+        return
+    existing_atts = list(item.get('attachments') or [])
+    existing_urls = {a.get('url') for a in existing_atts}
+    for att in new_attachments:
+        if att.get('url') not in existing_urls:
+            existing_atts.append(att)
+    item['attachments'] = existing_atts
+
+
 def parse_detail_body_and_tables(
     url: str,
     fallback_title: str,
@@ -582,13 +620,21 @@ def parse_detail_body_and_tables(
         if strict_fetch:
             return None
         return {
-            'body': f'{fallback_title}\n请点击上方「查看原公告」核对完整招考简章与岗位汇总表附件。',
+            'body': f'{fallback_title}\n{PLACEHOLDER_EXAM_BODY_MARKER}',
             'attachments': [],
             'exam_positions': [],
+            'fetch_failed': True,
         }
 
-    if strict_fetch and not (html or '').strip():
-        return None
+    if not (html or '').strip():
+        if strict_fetch:
+            return None
+        return {
+            'body': f'{fallback_title}\n{PLACEHOLDER_EXAM_BODY_MARKER}',
+            'attachments': [],
+            'exam_positions': [],
+            'fetch_failed': True,
+        }
 
     embedded_html = extract_dtdjzx_embedded_html(html)
     parse_html = f'<div class="content">{embedded_html}</div>' if embedded_html else html
@@ -661,6 +707,7 @@ def parse_detail_body_and_tables(
         'body': text[:18000] if text else fallback_title,
         'attachments': attachments[:15],
         'exam_positions': exam_positions,
+        'fetch_failed': False,
     }
 
 
@@ -1789,8 +1836,11 @@ def collect_and_export_exams(
 
         rec = dict(job)
         rec['source_id'] = mapped_src
+        rec['_from_seed'] = True
+        rec['_was_detail_pending'] = bool(rec.get('detail_pending'))
         rec['_pre_crawl_attachments'] = list(rec.get('attachments') or [])
-        if str(rec.get('body') or '').strip():
+        rec['_pre_crawl_has_positions'] = bool(rec.get('exam_positions') or rec.get('positions'))
+        if _has_hydrated_exam_seed(rec):
             rec['_hydrated_seed'] = True
         raw_by_url[url] = rec
 
@@ -1870,13 +1920,44 @@ def collect_and_export_exams(
         if 'campus-exam-hub' in source_stats and live_site:
             source_stats['campus-exam-hub']['last_success_at'] = now_iso
 
-        # Fetch details for newly discovered items that lack full body text (bounded to top 80 newest)
-        need_detail = [
+        # Fetch details for pending backlog + newly discovered items (bounded to 80 total, reserving backlog slots)
+        detail_candidates = [
             it for it in raw_by_url.values()
-            if not it.get('_hydrated_seed') and len(str(it.get('body') or '')) < 80
+            if not it.get('_hydrated_seed')
+            and (bool(it.get('detail_pending')) or is_placeholder_exam_body(it.get('body') or ''))
         ]
-        need_detail.sort(key=lambda x: x.get('published_at') or '', reverse=True)
-        need_detail_batch = need_detail[:80]
+        backlog_pending = [
+            it for it in detail_candidates
+            if bool(it.get('detail_pending'))
+            or bool(it.get('_from_seed'))
+            or PLACEHOLDER_EXAM_BODY_MARKER in str(it.get('body') or '')
+        ]
+        fresh_missing = [
+            it for it in detail_candidates
+            if not (
+                bool(it.get('detail_pending'))
+                or bool(it.get('_from_seed'))
+                or PLACEHOLDER_EXAM_BODY_MARKER in str(it.get('body') or '')
+            )
+        ]
+        backlog_pending.sort(key=lambda x: (str(x.get('published_at') or ''), str(x.get('id') or '')), reverse=True)
+        fresh_missing.sort(key=lambda x: (str(x.get('published_at') or ''), str(x.get('id') or '')), reverse=True)
+
+        detail_batch_cap = 80
+        backlog_reserved = 20
+        fresh_reserved = 60
+        backlog_take = backlog_pending[:backlog_reserved]
+        fresh_take = fresh_missing[:fresh_reserved]
+        remaining_slots = detail_batch_cap - len(backlog_take) - len(fresh_take)
+        if remaining_slots > 0:
+            extra_fresh = fresh_missing[len(fresh_take) : len(fresh_take) + remaining_slots]
+            fresh_take.extend(extra_fresh)
+            remaining_slots = detail_batch_cap - len(backlog_take) - len(fresh_take)
+        if remaining_slots > 0:
+            extra_backlog = backlog_pending[len(backlog_take) : len(backlog_take) + remaining_slots]
+            backlog_take.extend(extra_backlog)
+
+        need_detail_batch = backlog_take + fresh_take
         need_detail_urls = {it['source_url'] for it in need_detail_batch if it.get('source_url')}
 
         def enrich_one(item: Dict[str, Any]) -> None:
@@ -1885,17 +1966,28 @@ def collect_and_export_exams(
                 item['title'],
                 source_city=item.get('source_city', ''),
             )
-            if not detail_info:
+            new_body = str((detail_info or {}).get('body') or '').strip()
+            existing_body = str(item.get('body') or '').strip()
+            has_real_detail_artifacts = bool(
+                detail_info
+                and not detail_info.get('fetch_failed')
+                and PLACEHOLDER_EXAM_BODY_MARKER not in new_body
+                and (detail_info.get('attachments') or detail_info.get('exam_positions'))
+            )
+            if (
+                detail_info is None
+                or detail_info.get('fetch_failed')
+                or (is_placeholder_exam_body(new_body) and not has_real_detail_artifacts)
+            ):
+                item['detail_pending'] = True
+                if not existing_body:
+                    item['body'] = new_body or f"{item['title']}\n{PLACEHOLDER_EXAM_BODY_MARKER}"
                 return
-            if len(detail_info.get('body') or '') >= len(str(item.get('body') or '')):
-                item['body'] = detail_info['body']
-            if detail_info.get('attachments'):
-                existing_atts = list(item.get('attachments') or [])
-                existing_urls = {a.get('url') for a in existing_atts}
-                for att in detail_info['attachments']:
-                    if att.get('url') not in existing_urls:
-                        existing_atts.append(att)
-                item['attachments'] = existing_atts
+
+            item.pop('detail_pending', None)
+            if is_placeholder_exam_body(existing_body) or len(new_body) >= len(existing_body):
+                item['body'] = new_body
+            _merge_exam_attachments(item, detail_info.get('attachments') or [])
             if detail_info.get('exam_positions') and not item.get('exam_positions'):
                 item['exam_positions'] = detail_info['exam_positions']
             item['last_verified_at'] = now_iso
@@ -1904,9 +1996,21 @@ def collect_and_export_exams(
             list(pool.map(enrich_one, need_detail_batch))
 
         # Bounded re-verification for signal-triggered updates + up to 8 active recruitments per round (cap 16 total)
+        def _can_recheck_item(it: Dict[str, Any]) -> bool:
+            if it.get('detail_pending'):
+                return False
+            if it.get('source_url') not in need_detail_urls:
+                return True
+            return bool(
+                not it.get('_was_detail_pending')
+                and it.get('_from_seed')
+                and it.get('_pre_crawl_attachments')
+                and it.get('_pre_crawl_has_positions')
+            )
+
         forced_recheck = [
             it for it in raw_by_url.values()
-            if it.get('source_url') not in need_detail_urls and it.get('_force_refresh_detail')
+            if _can_recheck_item(it) and it.get('_force_refresh_detail')
         ]
         forced_recheck.sort(key=lambda x: (str(x.get('published_at') or ''), str(x.get('id') or '')), reverse=True)
         forced_batch = forced_recheck[:16]
@@ -1914,8 +2018,16 @@ def collect_and_export_exams(
         routine_quota = min(8, max(0, 16 - len(forced_batch)))
         routine_candidates = [
             it for it in raw_by_url.values()
-            if it.get('source_url') not in need_detail_urls
+            if _can_recheck_item(it)
             and not it.get('_force_refresh_detail')
+            and (
+                it.get('_hydrated_seed')
+                or (
+                    not is_placeholder_exam_body(it.get('body') or '')
+                    and it.get('source_url') not in need_detail_urls
+                )
+                or bool(it.get('_pre_crawl_attachments') or it.get('_pre_crawl_has_positions'))
+            )
             and _is_active_recruitment_for_recheck(it, today_str)
         ]
         routine_candidates.sort(
@@ -1934,12 +2046,17 @@ def collect_and_export_exams(
                 source_city=item.get('source_city', ''),
                 strict_fetch=True,
             )
-            if detail_info is None:
+            if detail_info is None or detail_info.get('fetch_failed'):
                 return
 
-            item['last_verified_at'] = now_iso
             new_body = str(detail_info.get('body') or '').strip()
             old_body = str(item.get('body') or '').strip()
+            if is_placeholder_exam_body(new_body) and not is_placeholder_exam_body(old_body):
+                return
+
+            if not is_placeholder_exam_body(new_body):
+                item.pop('detail_pending', None)
+            item['last_verified_at'] = now_iso
             gov_m = re.search(r'https?://[a-z0-9.-]+\.gov\.cn(?::\d+)?', f'{new_body}\n{old_body}', re.I)
             gov_origin = gov_m.group(0) if gov_m else ''
 
@@ -1969,7 +2086,7 @@ def collect_and_export_exams(
             )
 
             if att_changed or body_changed:
-                if new_body:
+                if new_body and (not is_placeholder_exam_body(new_body) or is_placeholder_exam_body(old_body)):
                     item['body'] = new_body
                 if merged_new_atts or not old_atts:
                     item['attachments'] = merged_new_atts
@@ -2039,6 +2156,9 @@ def collect_and_export_exams(
             '_pre_crawl_attachments',
             '_list_attachments',
             '_hydrated_seed',
+            '_from_seed',
+            '_was_detail_pending',
+            '_pre_crawl_has_positions',
             '_needs_att_reparse',
             '_force_reparse_parser_upgrade',
             '_att_or_body_changed',
@@ -2049,6 +2169,8 @@ def collect_and_export_exams(
     deduped_exams: Dict[str, Dict[str, Any]] = {}
     for raw_item in raw_by_url.values():
         exam_obj = enrich_exam_record(raw_item, today_str=today_str)
+        if raw_item.get('detail_pending'):
+            exam_obj['detail_pending'] = True
         # Re-verify scope after title/organizer enrichment
         if not is_in_shandong_or_national_scope(
             f"{exam_obj['title']} {exam_obj['organizer']}",

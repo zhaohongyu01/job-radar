@@ -3,6 +3,22 @@ import type { ReputationEntity, ReputationIndex } from './reputation.ts';
 
 const entityPath = new RegExp(REPUTATION_ASSET_PATTERN);
 export const validReputationFile = (file: string) => file === 'index.json' || entityPath.test(file);
+export const REPUTATION_STATIC_FRESH_MS = 6 * 3600 * 1000;
+
+/**
+ * Decide whether the independent reputation-data Worker branch should be polled
+ * after reading the static `/reputation/index.json` asset.
+ */
+export function shouldRefreshReputationRemote(
+  staticIndex: ReputationIndex | null,
+  nowMs: number,
+  forceRemote = false,
+): boolean {
+  if (forceRemote || !staticIndex) return true;
+  const generatedMs = Date.parse(staticIndex.generated_at);
+  if (!Number.isFinite(generatedMs)) return true;
+  return nowMs - generatedMs > REPUTATION_STATIC_FRESH_MS;
+}
 
 export async function loadReputationFile(file: string, remote: boolean, signal?: AbortSignal): Promise<ReputationIndex | ReputationEntity> {
   if (!validReputationFile(file)) throw Error('口碑数据地址不正确');

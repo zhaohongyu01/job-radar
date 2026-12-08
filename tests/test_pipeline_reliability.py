@@ -121,6 +121,42 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(reappeared[a]['listing_status'],'active')
         self.assertEqual(set(reappeared),set(jobs))
 
+    def test_reconcile_listings_skips_redundant_active_timestamp_churn_within_24h(self):
+        jobs = fixture()['jobs']
+        source_id = 'fixture'
+        a, b = list(jobs)
+        t0 = '2026-09-14T06:00:00+08:00'
+        first = c.reconcile_listings(jobs, source_id, {a, b}, True, t0)
+        self.assertEqual(first[a]['listing_checked_at'], t0)
+
+        # Re-seen 6h later with no status or lifecycle change: preserves identical dict so delta stays empty
+        t1 = '2026-09-14T12:00:00+08:00'
+        within_window = c.reconcile_listings(first, source_id, {a, b}, True, t1)
+        self.assertEqual(within_window[a], first[a])
+        self.assertEqual(within_window[a]['listing_checked_at'], t0)
+
+        # Re-seen >= 24h later: refreshes listing_checked_at as expected
+        t2 = '2026-09-15T07:00:00+08:00'
+        after_window = c.reconcile_listings(within_window, source_id, {a, b}, True, t2)
+        self.assertEqual(after_window[a]['listing_checked_at'], t2)
+
+    def test_reconcile_listings_recomputes_lifecycle_stage_when_withdrawn_job_reappears(self):
+        jobs = fixture()['jobs']
+        source_id = 'fixture'
+        a, b = list(jobs)
+        jobs[a]['deadline'] = '2026-10-30'
+        first = c.reconcile_listings(jobs, source_id, {a, b}, True, '2026-09-14T06:00:00+08:00')
+        self.assertEqual(first[a]['lifecycle_stage'], 'accepting')
+        missing = c.reconcile_listings(first, source_id, {b}, True, '2026-09-14T18:00:00+08:00')
+        self.assertEqual(missing[a]['listing_status'], 'unconfirmed')
+        removed = c.reconcile_listings(missing, source_id, {b}, True, '2026-09-15T06:00:00+08:00')
+        self.assertEqual(removed[a]['listing_status'], 'withdrawn')
+        self.assertEqual(removed[a]['lifecycle_stage'], 'expired')
+        # Reappears before deadline: must restore BOTH listing_status='active' AND lifecycle_stage='accepting'
+        reappeared = c.reconcile_listings(removed, source_id, {a, b}, True, '2026-09-15T18:00:00+08:00')
+        self.assertEqual(reappeared[a]['listing_status'], 'active')
+        self.assertEqual(reappeared[a]['lifecycle_stage'], 'accepting')
+
     def test_recover_journal_after_timeout_preserves_details_and_pending_discoveries(self):
         with TemporaryDirectory() as temp:
             directory = Path(temp)

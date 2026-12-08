@@ -1,5 +1,5 @@
 import type { Job, Personal } from './jobs.ts';
-import { personalFor } from './jobs.ts';
+import { personalFor } from './personal-records.ts';
 import { deadlineTime } from './opportunity-validity.ts';
 import type { ExamAnnouncement, ExamPersonalStore } from './exams.ts';
 import { isTerminalTrackStatus } from './exams.ts';

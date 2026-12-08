@@ -1,6 +1,5 @@
 'use client';
-import { loadSnapshotParts, supportedBrowseIndex } from '../lib/snapshot-loader';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   SlidersHorizontal,
@@ -21,11 +20,9 @@ import {
 import {
   defaultFilters,
   filterJobs,
-  filterJobsByContent,
+  filterJobsByContentWithLocationCounts,
   applyPersonalView,
-  buildJobSearchMap,
-  buildJobSearchText,
-  countByLocationScope,
+  eventDisplayTitle,
   isExpired,
   mergeDuplicateOpportunities,
   resetFilters as resetJobFilters,
@@ -39,7 +36,6 @@ import { restoreBrowsing } from '@/lib/browsing';
 import { buildGroupNavigationIds, groupJobs, resolveGroupedPageForJob } from '@/lib/grouping';
 import type { JobGroup } from '@/lib/grouping';
 import { FilterSidebar } from '@/components/filter-sidebar';
-import { DetailDrawer } from '@/components/detail-drawer';
 import { ActionRail } from '@/components/action-rail';
 import { JobTable } from '@/components/job-table';
 import { personalViewFilters } from '@/lib/workspace';
@@ -48,8 +44,6 @@ import { patchPersonalRecord } from '@/lib/personal-store';
 import { EmployerWorkspace, useEmployerRecords, useEmployerReputation, useEmployerNavigation } from '@/components/employer-workspace';
 import { filterByReputation } from '@/lib/reputation';
 import { ApplicationOverview } from '@/components/application-overview';
-import { BackupImportSheet } from '@/components/backup-import-sheet';
-import { SourceStatusSheet } from '@/components/source-status-sheet';
 import { ResultsPagination, ResultsToolbar } from '@/components/jobs/results-toolbar';
 import { GroupedResults } from '@/components/jobs/grouped-results';
 import { JobsEmptyStates } from '@/components/jobs/empty-states';
@@ -68,10 +62,21 @@ import {
   writeUnifiedProfileFromWorkspace,
 } from '@/lib/unified-profile';
 import { useJobSnapshot } from '@/hooks/use-job-snapshot';
+import { useJobSearch } from '@/hooks/use-job-search';
 import { usePersonalRecords } from '@/hooks/use-personal-records';
 import { useJobDetail } from '@/hooks/use-job-detail';
 import { useBackup } from '@/hooks/use-backup';
 import { PAGE_SIZE_STORAGE, PAGE_SIZES, useUrlSync, useVisibleOpportunitiesTool } from '@/hooks/use-url-sync';
+
+const LazyDetailDrawer = lazy(() =>
+  import('@/components/detail-drawer').then((m) => ({ default: m.DetailDrawer })),
+);
+const LazyBackupImportSheet = lazy(() =>
+  import('@/components/backup-import-sheet').then((m) => ({ default: m.BackupImportSheet })),
+);
+const LazySourceStatusSheet = lazy(() =>
+  import('@/components/source-status-sheet').then((m) => ({ default: m.SourceStatusSheet })),
+);
 
 export default function Home() {
   return (
@@ -132,10 +137,7 @@ function HomeContent() {
       return next;
     });
   }, []);
-  const [searchIndex, setSearchIndex] = useState<Record<string, string> | null>(null);
-  const [searchError, setSearchError] = useState('');
-  const [searchAttempt, setSearchAttempt] = useState(0);
-  const previousSearchQuery = useRef('');
+  const resetSearchRef = useRef<() => void>(() => {});
 
   const {
     personal,
@@ -196,8 +198,7 @@ function HomeContent() {
   const handleActivateSnapshot = useCallback(
     (snapshot: Snapshot | null) => {
       activateDetailSnapshot(snapshot);
-      setSearchIndex(null);
-      setSearchError('');
+      resetSearchRef.current();
     },
     [activateDetailSnapshot],
   );
@@ -370,51 +371,30 @@ function HomeContent() {
     [allJobs, personal, today],
   );
 
-  const needsSearch = !!filters.query.trim() && !!data?.search_url;
-  useEffect(() => {
-    if (!needsSearch || !data?.search_url || searchIndex) return;
-    const controller = new AbortController();
-    const paths = supportedBrowseIndex(data) ? data.browse_index!.search_shards : [data.search_url, ...(data.search_shards ?? [])];
-    const timer = setTimeout(() => {
-      setSearchError('');
-      void loadSnapshotParts<{ jobs: Record<string, string> }>(paths, 'search', controller.signal)
-        .then((parts) => {
-          if (parts.some((part) => !part.jobs || Array.isArray(part.jobs) || typeof part.jobs !== 'object'))
-            throw Error('全文索引格式异常。');
-          const jobs = Object.assign({}, ...parts.map((part) => part.jobs)) as Record<string, string>;
-          if (data.jobs.some((j) => typeof jobs[j.id] !== 'string'))
-            throw Error('全文索引不完整，请点击刷新重试。');
-          if (!controller.signal.aborted && isCurrentData(data)) setSearchIndex(jobs);
-        }).catch((e) => { if (!controller.signal.aborted && isCurrentData(data)) setSearchError(e.message); });
-    }, 0);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [needsSearch, data, searchIndex, searchAttempt, isCurrentData]);
+  const {
+    searchPending,
+    searchError,
+    matchedQueryIds,
+    retrySearch,
+    resetSearch,
+  } = useJobSearch(data, allJobs, filters.query, isCurrentData);
 
   useEffect(() => {
-    const query = filters.query.trim(), previous = previousSearchQuery.current;
-    previousSearchQuery.current = query;
-    if (query !== previous && searchError) {
-      setSearchError('');
-      // A new nonempty word retries a failed fetch, but normal typing does not
-      // cancel or redownload an already-running/full cached text index.
-      if (previous && query) setSearchAttempt((attempt) => attempt + 1);
-    }
-  }, [filters.query, searchError]);
+    resetSearchRef.current = resetSearch;
+  }, [resetSearch]);
 
-  const searchPending = needsSearch && !searchIndex;
-  // Build the pre-lowercased full-text lookup Map once per searchIndex load without cloning allJobs.
-  const searchMap = useMemo(
-    () => (searchIndex ? buildJobSearchMap(allJobs, searchIndex) : null),
-    [allJobs, searchIndex],
-  );
-  const getSearchText = useCallback(
-    (job: Job) => searchMap?.get(job.id) ?? buildJobSearchText(job),
-    [searchMap],
-  );
-
-  const contentFiltered = useMemo(
-    () => filterJobsByContent(allJobs, filters, today, since, getSearchText),
-    [allJobs, filters, today, since, getSearchText],
+  const { contentFiltered, locationCounts } = useMemo(
+    () =>
+      filterJobsByContentWithLocationCounts(
+        allJobs,
+        filters,
+        personal,
+        today,
+        since,
+        undefined,
+        matchedQueryIds,
+      ),
+    [allJobs, filters, personal, today, since, matchedQueryIds],
   );
   const baseFiltered = useMemo(
     () => applyPersonalView(contentFiltered, filters, personal, today),
@@ -519,7 +499,8 @@ function HomeContent() {
 
   // Snapshot-wide facts used to hide filters that currently cannot match and
   // to explain filters that only apply to explicitly stated values.
-  const { filterFacts, cityCounts } = useMemo(() => {
+  // Keep reputation.index out of the 38k-job scan so async reputation arrival never rescans allJobs.
+  const { baseFilterFacts, cityCounts } = useMemo(() => {
     let verified = 0, salaryKnown = 0;
     const cCounts: Record<string, number> = {};
     for (const job of allJobs) {
@@ -532,17 +513,25 @@ function HomeContent() {
         }
       }
     }
-    const scored = !!reputation.index?.entities.some((item) => item.score !== null && Date.parse(item.valid_until) > today);
     return {
-      filterFacts: {
+      baseFilterFacts: {
         verified,
         salaryKnown,
         total: allJobs.length,
-        hasReputationScores: scored,
       },
       cityCounts: !data && serverFacets ? serverFacets.cities : cCounts,
     };
-  }, [allJobs, data, serverFacets, today, reputation.index]);
+  }, [allJobs, data, serverFacets, today]);
+
+  const hasReputationScores = useMemo(
+    () => !!reputation.index?.entities.some((item) => item.score !== null && Date.parse(item.valid_until) > today),
+    [reputation.index, today],
+  );
+
+  const filterFacts = useMemo(
+    () => ({ ...baseFilterFacts, hasReputationScores }),
+    [baseFilterFacts, hasReputationScores],
+  );
 
   const handleFilterChange = useCallback(
     <K extends keyof Filters>(key: K, value: Filters[K]) => {
@@ -590,18 +579,18 @@ function HomeContent() {
 
   const locationOptions = useMemo(() => {
     if (!workCities.length) return [];
-    const counts = countByLocationScope(allJobs, filters, personal, since, today, getSearchText);
+    const labelSuffix = workCitiesLabel(filters);
     return (['exact', 'possible', 'unknown'] as const).map((scope) => ({
       scope,
       label:
         scope === 'exact'
-          ? `明确在${workCitiesLabel(filters)}`
+          ? `明确在${labelSuffix}`
           : scope === 'possible'
             ? '全省 / 全国通用'
             : '地点待核实',
-      count: counts[scope],
+      count: locationCounts[scope],
     }));
-  }, [workCities, allJobs, filters, personal, since, today, getSearchText]);
+  }, [workCities, filters, locationCounts]);
 
   const selectedGroupJobs = useMemo(() => {
     if (!selected || !groupCompanies) return [];
@@ -707,6 +696,7 @@ function HomeContent() {
         now={now}
         ready={ready && !!data}
         onDetail={(job) => void openDetail(job)}
+        formatJobTitle={eventDisplayTitle}
       />
 
       <main className="page">
@@ -872,10 +862,7 @@ function HomeContent() {
               progressiveProgress={progressiveProgress}
               searchPending={searchPending}
               searchError={searchError}
-              onRetrySearch={() => {
-                setSearchError('');
-                setSearchAttempt((attempt) => attempt + 1);
-              }}
+              onRetrySearch={retrySearch}
               filtered={filtered}
               groupsCount={groups.length}
               filters={filters}
@@ -1228,36 +1215,40 @@ function HomeContent() {
         </SheetContent>
       </Sheet>
 
-      <DetailDrawer
-        selected={splitView && isDesktopSplit && !splitFullOpen ? null : selected}
-        filters={filters}
-        city={workCities}
-        now={now}
-        personal={personal}
-        ready={ready}
-        detailLoading={detailLoading}
-        detailError={detailError}
-        currentIndex={selectedIndex}
-        totalCount={detailNavIds ? detailNavIds.length : groupCompanies ? groups.length : filtered.length}
-        onNavigate={navigateDetail}
-        siblingJobs={selectedGroupJobs}
-        onSelectJob={selectSiblingJob}
-        initialChannelKey={initialChannelKey}
-        focusChannelsNonce={focusChannelsNonce}
-        onClose={() => {
-          if (splitFullOpen) {
-            setSplitFullOpen(false);
-          } else {
-            closeDetail();
-          }
-        }}
-        onRead={markRead}
-        onReadChange={setRead}
-        onToggle={toggle}
-        onCopy={copyJob}
-        setNotice={setNotice}
-        onPersonalSave={(job, patch, expected) => save((latest) => patchPersonalRecord(latest, job, patch, new Date().toISOString(), expected))}
-      />
+      {(splitView && isDesktopSplit && !splitFullOpen ? null : selected) ? (
+        <Suspense fallback={null}>
+          <LazyDetailDrawer
+            selected={splitView && isDesktopSplit && !splitFullOpen ? null : selected}
+            filters={filters}
+            city={workCities}
+            now={now}
+            personal={personal}
+            ready={ready}
+            detailLoading={detailLoading}
+            detailError={detailError}
+            currentIndex={selectedIndex}
+            totalCount={detailNavIds ? detailNavIds.length : groupCompanies ? groups.length : filtered.length}
+            onNavigate={navigateDetail}
+            siblingJobs={selectedGroupJobs}
+            onSelectJob={selectSiblingJob}
+            initialChannelKey={initialChannelKey}
+            focusChannelsNonce={focusChannelsNonce}
+            onClose={() => {
+              if (splitFullOpen) {
+                setSplitFullOpen(false);
+              } else {
+                closeDetail();
+              }
+            }}
+            onRead={markRead}
+            onReadChange={setRead}
+            onToggle={toggle}
+            onCopy={copyJob}
+            setNotice={setNotice}
+            onPersonalSave={(job, patch, expected) => save((latest) => patchPersonalRecord(latest, job, patch, new Date().toISOString(), expected))}
+          />
+        </Suspense>
+      ) : null}
 
       {showBackTop && (
         <button
@@ -1272,22 +1263,30 @@ function HomeContent() {
         </button>
       )}
 
-      <BackupImportSheet
-        importPreview={importPreview}
-        importing={importing}
-        personal={personal}
-        employerRecords={employerRecords}
-        allJobs={allJobs}
-        onClose={() => setImportPreview(null)}
-        onExport={exportPersonal}
-        onConfirm={(preferImported) => void confirmImport(preferImported)}
-      />
+      {importPreview ? (
+        <Suspense fallback={null}>
+          <LazyBackupImportSheet
+            importPreview={importPreview}
+            importing={importing}
+            personal={personal}
+            employerRecords={employerRecords}
+            allJobs={allJobs}
+            onClose={() => setImportPreview(null)}
+            onExport={exportPersonal}
+            onConfirm={(preferImported) => void confirmImport(preferImported)}
+          />
+        </Suspense>
+      ) : null}
 
-      <SourceStatusSheet
-        open={sourceOpen}
-        onOpenChange={setSourceOpen}
-        data={data}
-      />
+      {sourceOpen ? (
+        <Suspense fallback={null}>
+          <LazySourceStatusSheet
+            open={sourceOpen}
+            onOpenChange={setSourceOpen}
+            data={data}
+          />
+        </Suspense>
+      ) : null}
 
       <CommandPalette
         workspace="jobs"

@@ -8,7 +8,7 @@ import { formatUrlQuery, parseUrlState, restoreBrowsing } from '../lib/browsing.
 import { currentReputationScore, dedupeEvidence, filterByReputation, matchReputation, mergeReputationIndexes,
   publicReputationUrl, summarizeReputation, summarizeReputationEntity, validateReputationEntity, validateReputationIndex } from '../lib/reputation.ts';
 import type { Dimension, Evidence, ReputationEntity, ReputationIndex } from '../lib/reputation.ts';
-import { loadReputationFile } from '../lib/reputation-loader.ts';
+import { loadReputationFile, REPUTATION_STATIC_FRESH_MS, shouldRefreshReputationRemote } from '../lib/reputation-loader.ts';
 import { GET } from '../app/api/reputation/route.ts';
 import { mergeReputationHistory } from '../lib/reputation-history.ts';
 
@@ -229,4 +229,13 @@ await test('edge cache hits return mutable route headers and cache failures stil
     if (originalCache) Object.defineProperty(globalThis, 'caches', originalCache);
     else Reflect.deleteProperty(globalThis, 'caches');
   }
+});
+
+await test('static-first reputation refresh skips remote API when static index is fresh, and refreshes when stale, missing or forced', () => {
+  const freshIndex = index([entity()], new Date(now - 30 * 60 * 1000).toISOString());
+  const staleIndex = index([entity()], new Date(now - REPUTATION_STATIC_FRESH_MS - 60 * 1000).toISOString());
+  assert.equal(shouldRefreshReputationRemote(freshIndex, now, false), false);
+  assert.equal(shouldRefreshReputationRemote(freshIndex, now, true), true);
+  assert.equal(shouldRefreshReputationRemote(staleIndex, now, false), true);
+  assert.equal(shouldRefreshReputationRemote(null, now, false), true);
 });

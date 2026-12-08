@@ -1,6 +1,6 @@
 import { fold, stamp, text } from './calendar-export.ts';
 import type { ExamAnnouncement } from './exams.ts';
-import { shanghaiDay } from './jobs.ts';
+import { shanghaiDay } from './china-date.ts';
 import type { Job } from './jobs.ts';
 
 export type DateCalendarItem = {

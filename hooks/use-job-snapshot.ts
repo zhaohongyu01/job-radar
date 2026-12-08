@@ -5,6 +5,7 @@ import { loadIndexSnapshot, supportedBrowseIndex } from '@/lib/snapshot-loader';
 import type { SnapshotIndexCache } from '@/lib/snapshot-loader';
 import {
   buildSnapshotCacheSignature,
+  createIndexedDbShardStore,
   readCachedSnapshotJobs,
   writeCachedSnapshotJobs,
 } from '@/lib/snapshot-idb';
@@ -130,7 +131,7 @@ export function useJobSnapshot({
         }
       });
 
-      const r = await fetch('/jobs.json', { cache: 'no-store', signal: controller.signal });
+      const r = await fetch('/jobs.json', { cache: 'no-cache', signal: controller.signal });
       if (!r.ok) throw Error('招聘信息暂时无法读取，请稍后重试。');
       const origin =
         r.headers.get('x-job-radar-data-origin') ||
@@ -177,6 +178,7 @@ export function useJobSnapshot({
             },
             indexCache,
             getPreferredCities?.(),
+            createIndexedDbShardStore(),
           );
           if (!json.partial && json.jobs.length > 0) {
             void writeCachedSnapshotJobs(signature, json.jobs);

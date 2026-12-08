@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Bookmark, CheckCircle2, ExternalLink, EyeOff, MapPin, MoreHorizontal } from 'lucide-react';
 import {
   Popover,
@@ -34,7 +34,7 @@ interface ExamCardProps {
   onToggleHide?: (examId: string) => void;
 }
 
-export function ExamCard({ exam, profile, personal, today = '', onSelect, onToggleSave, onToggleHide }: ExamCardProps) {
+export const ExamCard = memo(function ExamCard({ exam, profile, personal, today = '', onSelect, onToggleSave, onToggleHide }: ExamCardProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const isSaved = Boolean(personal?.saved);
   const isHidden = Boolean(personal?.hidden);
@@ -43,11 +43,21 @@ export function ExamCard({ exam, profile, personal, today = '', onSelect, onTogg
   const isNotice = exam.notice_role !== '招考简章';
   const isRegistering = exam.stage === 'registering' || exam.stage === 'closing_soon';
   const regDaysLeft = isRegistering ? computeDaysLeft(exam.schedule.reg_end, today) : null;
-  const positions = exam.positions || [];
+  const positions = exam.positions;
   const profileActive = isExamProfileActive(profile);
-  const eligList = profileActive ? positions.map((row) => evaluateExamPositionEligibility(row, profile)) : [];
-  const eligibleCount = eligList.filter((r) => r.status === 'eligible').length;
-  const unknownCount = eligList.filter((r) => r.status === 'unknown').length;
+  const { eligibleCount, unknownCount } = useMemo(() => {
+    if (!profileActive || !positions?.length) {
+      return { eligibleCount: 0, unknownCount: 0 };
+    }
+    let eligible = 0;
+    let unknown = 0;
+    for (const row of positions) {
+      const status = evaluateExamPositionEligibility(row, profile).status;
+      if (status === 'eligible') eligible += 1;
+      else if (status === 'unknown') unknown += 1;
+    }
+    return { eligibleCount: eligible, unknownCount: unknown };
+  }, [profileActive, positions, profile]);
   const regWindow = formatRegWindow(exam.schedule);
   const rollingRegistration = formatRollingRegistration(exam.schedule);
   const cityLabel = exam.cities.length
@@ -137,7 +147,7 @@ export function ExamCard({ exam, profile, personal, today = '', onSelect, onTogg
         {profileActive && !isNotice && !isEnded && (
           exam.positions === undefined && (exam.parsed_position_count ?? 0) > 0 ? (
             <p className="exw-card-match is-unknown">正在核对岗位条件…</p>
-          ) : positions.length === 0 ? (
+          ) : !positions?.length ? (
             <p className="exw-card-match is-unknown">? 岗位需核实</p>
           ) : eligibleCount > 0 || unknownCount > 0 ? (
             <p className={`exw-card-match ${eligibleCount > 0 ? 'is-ok' : 'is-unknown'}`}>
@@ -214,4 +224,4 @@ export function ExamCard({ exam, profile, personal, today = '', onSelect, onTogg
       </div>
     </article>
   );
-}
+});

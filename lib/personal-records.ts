@@ -1,4 +1,4 @@
-import type { Personal, PersonalRecord } from './jobs.ts';
+import type { Job, Personal, PersonalRecord } from './jobs.ts';
 
 export const APPLICATION_STAGES = { planned: '待投递', applied: '已投递', test: '笔试 / 测评', interview: '面试中', offer: '已获 Offer', rejected: '未通过', withdrawn: '主动结束' };
 export const PERSONAL_DETAIL_FIELDS = ['application_stage', 'applied_at', 'next_action_at', 'next_action_note', 'notes', 'personal_updated_at'] as const;
@@ -56,4 +56,51 @@ export function mergePersonalRecords(current: Personal, imported: Personal, pref
     result[id] = merged;
   }
   return result;
+}
+
+export function personalFor(job: Pick<Job, 'id' | 'duplicate_ids'>, personal: Personal) {
+  const master = personal[job.id];
+  const duplicateRecords = (job.duplicate_ids ?? [])
+    .map((id) => personal[id])
+    .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+  let saved: boolean;
+  if (master && typeof master.saved === 'boolean') {
+    saved = master.saved;
+  } else {
+    saved = duplicateRecords.some((r) => r.saved);
+  }
+
+  let applied: boolean;
+  if (master && typeof master.applied === 'boolean') {
+    applied = master.applied;
+  } else {
+    applied = duplicateRecords.some((r) => r.applied);
+  }
+
+  let hidden: boolean;
+  if (master && typeof master.hidden === 'boolean') {
+    hidden = master.hidden;
+  } else {
+    hidden = duplicateRecords.some((r) => r.hidden);
+  }
+
+  let readAt: string | undefined;
+  if (master && 'readAt' in master) {
+    readAt = master.readAt ?? undefined;
+  } else {
+    readAt = duplicateRecords.flatMap((r) => (r.readAt ? [r.readAt] : [])).sort().at(-1);
+  }
+
+  const details: Partial<PersonalRecord> = {};
+  for (const record of [...duplicateRecords].sort((a, b) => (a.personal_updated_at || '').localeCompare(b.personal_updated_at || '')).concat(master ? [master] : [])) {
+    for (const field of PERSONAL_DETAIL_FIELDS) if (Object.hasOwn(record, field)) Object.assign(details, { [field]: record[field] });
+  }
+  return {
+    ...details,
+    saved,
+    applied,
+    hidden,
+    ...(readAt ? { readAt } : {}),
+  };
 }

@@ -130,6 +130,7 @@ export function TopActionCard({
             personal={personal}
             now={now}
             onDetail={onDetail}
+            formatJobTitle={eventDisplayTitle}
           />
         </>
       )}

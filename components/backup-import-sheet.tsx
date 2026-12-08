@@ -1,5 +1,6 @@
 'use client';
 
+import { useMemo } from 'react';
 import {
   Sheet,
   SheetContent,
@@ -10,9 +11,10 @@ import {
 import type { Job, Personal, PersonalRecord } from '@/lib/jobs';
 import type { PersonalBackup } from '@/lib/personal-backup';
 import { APPLICATION_STAGES, personalConflicts } from '@/lib/personal-records';
+import { readPersonalRecords } from '@/lib/personal-store';
 import { employerFromId, employerLabel } from '@/lib/employers';
 import type { EmployerRecords } from '@/lib/employer-personal';
-import { employerRecordConflicts } from '@/lib/employer-personal';
+import { employerRecordConflicts, readEmployerRecords } from '@/lib/employer-personal';
 import { examPersonalConflicts, isExamProfileActive } from '@/lib/exams';
 import type { ExamPersonalStore } from '@/lib/exams';
 import { formatDate as date } from '@/components/job-card';
@@ -27,8 +29,8 @@ function personalStatusText(record: PersonalRecord) {
 export function BackupImportSheet({
   importPreview,
   importing,
-  personal,
-  employerRecords,
+  personal: personalProp,
+  employerRecords: employerRecordsProp,
   examPersonal,
   allJobs,
   onClose,
@@ -37,14 +39,34 @@ export function BackupImportSheet({
 }: {
   importPreview: PersonalBackup | null;
   importing: boolean;
-  personal: Personal;
-  employerRecords: EmployerRecords;
+  personal?: Personal;
+  employerRecords?: EmployerRecords;
   examPersonal?: ExamPersonalStore;
   allJobs: Job[];
   onClose: () => void;
   onExport: () => void;
   onConfirm: (preferImported: boolean) => void;
 }) {
+  const personal = useMemo(() => {
+    if (personalProp) return personalProp;
+    if (typeof window === 'undefined' || !importPreview) return {};
+    try {
+      return readPersonalRecords(window.localStorage);
+    } catch {
+      return {};
+    }
+  }, [personalProp, importPreview]);
+
+  const employerRecords = useMemo(() => {
+    if (employerRecordsProp) return employerRecordsProp;
+    if (typeof window === 'undefined' || !importPreview) return {};
+    try {
+      return readEmployerRecords(window.localStorage);
+    } catch {
+      return {};
+    }
+  }, [employerRecordsProp, importPreview]);
+
   const examConflictCount =
     importPreview?.exam_records && examPersonal
       ? examPersonalConflicts(examPersonal, importPreview.exam_records).length

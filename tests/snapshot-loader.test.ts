@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadIndexSnapshot, loadSnapshotParts } from '../lib/snapshot-loader.ts';
-import type { SnapshotIndexCache } from '../lib/snapshot-loader.ts';
+import type { SnapshotIndexCache, SnapshotShardStore } from '../lib/snapshot-loader.ts';
 import type { Snapshot } from '../lib/jobs.ts';
 import { fixtureJob } from './fixtures/job.ts';
 
@@ -176,6 +176,117 @@ await test('snapshot parts support progressive loading through onProgress callba
       { batchCount: 4, loaded: 5, total: 6 },
       { batchCount: 1, loaded: 6, total: 6 },
     ]);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+await test('per-shard store serves unchanged shards with zero network requests, fetches only changed shards, prunes stale entries and recovers from corrupt cache', async () => {
+  const previous = globalThis.fetch;
+  const fivePaths = Array.from({ length: 5 }, (_, i) => `/job-assets/index-${(i + 10).toString(16).padStart(20, '0')}.json`);
+  const rows = fivePaths.map((_, i) => fixtureJob({ id: `shard-job-${i}` }));
+  const backing = new Map<string, ReturnType<typeof fixtureJob>[]>([
+    [fivePaths[0], [rows[0]]],
+    [fivePaths[1], [rows[1]]],
+    [fivePaths[2], [rows[2]]],
+    [fivePaths[3], [{ id: '' } as unknown as ReturnType<typeof fixtureJob>]], // corrupt cached shard -> must auto-fallback to network
+    ['/job-assets/index-deadbeefdeadbeefdead.json', [fixtureJob({ id: 'stale-old' })]],
+  ]);
+  const store: SnapshotShardStore = {
+    async readMany(reqPaths) {
+      const out = new Map<string, ReturnType<typeof fixtureJob>[]>();
+      for (const p of reqPaths) {
+        const hit = backing.get(p);
+        if (hit) out.set(p, hit);
+      }
+      return out;
+    },
+    async writeMany(entries, activePaths) {
+      for (const [p, jobs] of entries) backing.set(p, jobs);
+      if (activePaths) {
+        const keep = new Set(activePaths);
+        for (const k of backing.keys()) {
+          if (!keep.has(k)) backing.delete(k);
+        }
+      }
+    },
+  };
+  const fetched: string[] = [];
+  const snap: Snapshot = {
+    schema_version: 3,
+    generated_at: '2026-12-08T10:00:00+08:00',
+    last_success_at: '2026-12-08T10:00:00+08:00',
+    schedule_enabled: true,
+    cities: [],
+    sources: [],
+    jobs: [],
+    index_count: 5,
+    index_shards: fivePaths,
+  };
+  try {
+    globalThis.fetch = async (input) => {
+      const p = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      fetched.push(p);
+      return Response.json({ jobs: [rows[fivePaths.indexOf(p)]] });
+    };
+    const loaded = await loadIndexSnapshot(snap, undefined, undefined, undefined, [], store);
+    assert.equal(loaded.length, 5);
+    // Shards 0, 1, 2 served from cache; only corrupt shard 3 and missing shard 4 hit the network!
+    assert.deepEqual(fetched.sort(), [fivePaths[3], fivePaths[4]].sort());
+    // Stale shard pruned, new/repaired shards persisted
+    assert.equal(backing.has('/job-assets/index-deadbeefdeadbeefdead.json'), false);
+    assert.equal(backing.get(fivePaths[3])?.[0]?.id, 'shard-job-3');
+    assert.equal(backing.get(fivePaths[4])?.[0]?.id, 'shard-job-4');
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+await test('truncated cached shard with valid rows bypasses cache, refetches complete shard and heals cache', async () => {
+  const previous = globalThis.fetch;
+  const shardPath = '/job-assets/index-11111111111111111111.json';
+  const rowA = fixtureJob({ id: 'heal-row-a' });
+  const rowB = fixtureJob({ id: 'heal-row-b' });
+  // Cache has only 1 valid row even though the shard actually contains 2 rows
+  const backing = new Map<string, ReturnType<typeof fixtureJob>[]>([[shardPath, [rowA]]]);
+  const store: SnapshotShardStore = {
+    async readMany(reqPaths) {
+      const out = new Map<string, ReturnType<typeof fixtureJob>[]>();
+      for (const p of reqPaths) {
+        const hit = backing.get(p);
+        if (hit) out.set(p, hit);
+      }
+      return out;
+    },
+    async writeMany(entries) {
+      for (const [p, jobs] of entries) backing.set(p, jobs);
+    },
+  };
+  let fetchCount = 0;
+  const snap: Snapshot = {
+    schema_version: 3,
+    generated_at: '2026-12-08T10:00:00+08:00',
+    last_success_at: '2026-12-08T10:00:00+08:00',
+    schedule_enabled: true,
+    cities: [],
+    sources: [],
+    jobs: [],
+    index_count: 2,
+    index_shards: [shardPath],
+  };
+  try {
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      return Response.json({ jobs: [rowA, rowB] });
+    };
+    const first = await loadIndexSnapshot(snap, undefined, undefined, undefined, [], store);
+    assert.deepEqual(first.map((j) => j.id), ['heal-row-a', 'heal-row-b']);
+    assert.equal(fetchCount, 1);
+    // Cache is now healed with both rows -> subsequent load needs 0 network fetches
+    assert.deepEqual(backing.get(shardPath)?.map((j) => j.id), ['heal-row-a', 'heal-row-b']);
+    const second = await loadIndexSnapshot(snap, undefined, undefined, undefined, [], store);
+    assert.deepEqual(second.map((j) => j.id), ['heal-row-a', 'heal-row-b']);
+    assert.equal(fetchCount, 1);
   } finally {
     globalThis.fetch = previous;
   }

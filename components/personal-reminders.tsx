@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bell, Clock3, X } from 'lucide-react';
 import type { Job, Personal } from '@/lib/jobs';
-import { eventDisplayTitle } from '@/lib/jobs';
 import { extractSalary } from '@/lib/salary-display';
 import { buildExamPersonalReminders, buildPersonalReminders } from '@/lib/reminders';
 import { EXAM_PERSONAL_STORAGE, validateExamPersonal } from '@/lib/exams';
@@ -15,6 +14,7 @@ export interface PersonalRemindersProps {
   personal?: Personal;
   now: number;
   onDetail?: (job: Job) => void;
+  formatJobTitle?: (job: Job) => string;
   exams?: ExamAnnouncement[];
   examPersonal?: ExamPersonalStore;
   onSelectExam?: (exam: ExamAnnouncement) => void;
@@ -29,10 +29,13 @@ export function PersonalReminders({
   personal = {},
   now,
   onDetail,
+  formatJobTitle,
   exams,
   examPersonal,
   onSelectExam,
 }: PersonalRemindersProps) {
+  const resolveJobTitle = (job: Job) =>
+    formatJobTitle ? formatJobTitle(job) : job.company || job.title || '校园活动';
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState('');
@@ -205,14 +208,14 @@ export function PersonalReminders({
                               window.location.assign(`/?job=${encodeURIComponent(job.id)}`);
                             }
                           }}
-                          title={`点击查看「${eventDisplayTitle(job)}」`}
+                          title={`点击查看「${resolveJobTitle(job)}」`}
                         >
                           <span className={`top-reminder-tag ${isFollowup ? 'is-followup' : 'is-deadline'}`}>
                             {time < now ? '已逾期' : label}
                           </span>
                           <div className="top-reminder-item-main">
                             <span className="top-reminder-item-title">
-                              {eventDisplayTitle(job)} · {extractSalary(job).cleanTitle}
+                              {resolveJobTitle(job)} · {extractSalary(job).cleanTitle}
                             </span>
                             <span className="top-reminder-item-time">
                               <Clock3 size={11} />

@@ -208,3 +208,94 @@ await test('a selected city is read first and every shard still loads exactly on
     globalThis.fetch = previous;
   }
 });
+
+await test('stable browse buckets keep historical shards hash-identical across daily additions and localize historical edits', () => {
+  const root = mkdtempSync(join(tmpdir(), 'job-radar-browse-'));
+  try {
+    const writeCanonical = (jobs: Job[], generatedAt: string) => {
+      mkdirSync(join(root, 'job-assets'), { recursive: true });
+      const asset = (kind: string, payload: unknown) => {
+        const bytes = JSON.stringify(payload);
+        const path = `/job-assets/${kind}-${sha(bytes).slice(0, 20)}.json`;
+        writeFileSync(join(root, path), bytes);
+        return path;
+      };
+      const idx = asset('index', { jobs });
+      const search = asset('search', { jobs: Object.fromEntries(jobs.map((j) => [j.id, `${j.title} ${j.excerpt}`])) });
+      const snap = {
+        schema_version: 3,
+        generated_at: generatedAt,
+        jobs: [],
+        sources: [],
+        index_count: jobs.length,
+        index_shards: [idx],
+        search_url: search,
+        detail_shards: {},
+      };
+      const bytes = JSON.stringify(snap);
+      writeFileSync(join(root, 'jobs.json'), bytes);
+      writeFileSync(join(root, 'snapshot-manifest.json'), JSON.stringify({ index_sha256: sha(bytes), generated_at: generatedAt }));
+    };
+
+    const months = ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'];
+    const baseJobs: Job[] = [];
+    for (const month of months) {
+      for (let i = 0; i < 6; i++) {
+        const id = sha(`${month}-${i}`).slice(0, 20);
+        baseJobs.push(fixtureJob({
+          id,
+          title: `${month} 招聘岗位 ${i}`,
+          company: `企业-${month}-${i}`,
+          cities: ['烟台'],
+          published_at: `${month}-10`,
+          updated_at: `${month}-10T08:00:00+08:00`,
+          deadline: '2027-06-01',
+        }));
+      }
+    }
+
+    // Round 1: initial build
+    writeCanonical(baseJobs, '2026-12-07T08:00:00+08:00');
+    buildBrowseIndex(root);
+    const snap1 = JSON.parse(readFileSync(join(root, 'jobs.json'), 'utf8')) as Snapshot;
+    const shards1 = new Set(snap1.browse_index!.shards);
+    assert.ok(shards1.size >= 7, `expected at least 7 monthly/hot shards, got ${shards1.size}`);
+
+    // Round 2: add 10 new current-month jobs (2026-12) -> ALL 6 historical months must retain identical shard hashes!
+    const round2Jobs = [
+      ...baseJobs,
+      ...Array.from({ length: 10 }, (_, i) => fixtureJob({
+        id: sha(`2026-12-new-${i}`).slice(0, 20),
+        title: `2026-12 新增岗位 ${i}`,
+        company: `新企业-${i}`,
+        cities: ['烟台'],
+        published_at: '2026-12-08',
+        updated_at: '2026-12-08T08:00:00+08:00',
+        deadline: '2027-06-01',
+      })),
+    ];
+    writeCanonical(round2Jobs, '2026-12-08T08:00:00+08:00');
+    buildBrowseIndex(root);
+    const snap2 = JSON.parse(readFileSync(join(root, 'jobs.json'), 'utf8')) as Snapshot;
+    const reusedAfterAdd = snap2.browse_index!.shards.filter((s) => shards1.has(s));
+    assert.ok(reusedAfterAdd.length >= 6, `expected >= 6 historical shards reused after adding new jobs, got ${reusedAfterAdd.length}`);
+
+    // Round 3: edit deadline on 1 historical job in 2026-08 -> only its 1 bucket changes, >= 5 other historical buckets stay identical!
+    const shards2 = new Set(snap2.browse_index!.shards);
+    const targetId = sha('2026-08-2').slice(0, 20);
+    const round3Jobs = round2Jobs.map((j) =>
+      j.id === targetId ? { ...j, deadline: '2027-09-30', updated_at: '2026-12-08T12:00:00+08:00' } : j,
+    );
+    writeCanonical(round3Jobs, '2026-12-08T12:00:00+08:00');
+    buildBrowseIndex(root);
+    const snap3 = JSON.parse(readFileSync(join(root, 'jobs.json'), 'utf8')) as Snapshot;
+    const changedAfterHistEdit = snap3.browse_index!.shards.filter((s) => !shards2.has(s));
+    const reusedAfterHistEdit = snap3.browse_index!.shards.filter((s) => shards2.has(s));
+    assert.equal(changedAfterHistEdit.length, 1, `editing 1 historical job must only invalidate 1 bucket, got ${changedAfterHistEdit.length}`);
+    assert.ok(reusedAfterHistEdit.length >= 6);
+    const updatedShardRows = JSON.parse(readFileSync(join(root, changedAfterHistEdit[0]), 'utf8')).jobs as Job[];
+    assert.equal(updatedShardRows.find((j) => j.id === targetId)?.deadline, '2027-09-30');
+  } finally {
+    cleanup(root);
+  }
+});

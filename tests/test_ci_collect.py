@@ -1331,7 +1331,9 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(reused_events[0]['verified'])
             self.assertTrue(reused_events[0]['reused'])
 
-            # 2) Non-pilot source qlu-positions must STILL perform real HTTP fetch even when --sdei-reuse-cache is passed
+            # 2) All 24 SDEI -positions sources (including qlu-positions) now enable cross-school reuse when cache is passed
+            self.assertEqual(len(c.SDEI_REUSE_ENABLED_SOURCES), len(c.SDEI_SCHOOLS))
+            self.assertIn('qlu-positions', c.SDEI_REUSE_ENABLED_SOURCES)
             qlu_dir = root / 'qlu'
             qlu_dir.mkdir()
             qlu_pending = [{
@@ -1354,10 +1356,33 @@ class PipelineTests(unittest.TestCase):
             )
             with patch.object(c, 'fetch', side_effect=lambda url, **kw: (qlu_fetched.append(url) or '<div class="info-item"><strong>单位名称</strong>青云智能有限公司</div><div class="info-item"><strong>工作地点</strong>山东省济南市高新区</div>')):
                 self.assertEqual(c.run(qlu_args), 0)
-            self.assertEqual(qlu_fetched, [qlu_pending[0]['url']])
+            self.assertEqual(qlu_fetched, [])
             qlu_state = json.loads((qlu_dir / 'state.json').read_text(encoding='utf-8'))
             qlu_job = qlu_state['jobs'][c.item_id(qlu_pending[0])]
-            self.assertNotEqual(qlu_job.get('detail_source_mode'), 'reused')
+            self.assertEqual(qlu_job.get('detail_source_mode'), 'reused')
+            self.assertEqual(qlu_job['source_url'], qlu_pending[0]['url'])
+            self.assertEqual(qlu_job['detail_verified_at'], orig_verified_at)
+            self.assertEqual(qlu_state['sources']['qlu-positions']['pending_completed_reused'], 1)
+
+            # 3) Without --sdei-reuse-cache, qlu-positions still performs a real HTTP fetch
+            qlu_nocache_dir = root / 'qlu-nocache'
+            qlu_nocache_dir.mkdir()
+            c.atomic_json(qlu_nocache_dir / 'state.json', {
+                'jobs': {}, 'sources': {}, 'pending': {'qlu-positions': qlu_pending}, 'last_run_at': recent_str,
+            })
+            qlu_nocache_fetched = []
+            qlu_nocache_args = SimpleNamespace(
+                data_dir=str(qlu_nocache_dir), public_dir=str(qlu_nocache_dir),
+                sources='qlu-positions', pages=1, days=30,
+                refresh_hours=72, nankai_area=0, target_city='',
+                offerjack_pages=1, probe_budget=0, state_only=True,
+                drain_queue_only=True, sdei_reuse_cache='',
+            )
+            with patch.object(c, 'fetch', side_effect=lambda url, **kw: (qlu_nocache_fetched.append(url) or '<div class="info-item"><strong>单位名称</strong>青云智能有限公司</div><div class="info-item"><strong>工作地点</strong>山东省济南市高新区</div>')):
+                self.assertEqual(c.run(qlu_nocache_args), 0)
+            self.assertEqual(qlu_nocache_fetched, [qlu_pending[0]['url']])
+            qlu_nocache_state = json.loads((qlu_nocache_dir / 'state.json').read_text(encoding='utf-8'))
+            self.assertNotEqual(qlu_nocache_state['jobs'][c.item_id(qlu_pending[0])].get('detail_source_mode'), 'reused')
 
     def test_recover_source_splits_reused_and_fetched_counts_on_timeout(self):
         with TemporaryDirectory() as tmp:
@@ -1476,7 +1501,7 @@ class PipelineTests(unittest.TestCase):
 
             args = SimpleNamespace(
                 data_dir=data, public_dir=data,
-                sources='ujn-positions,jobsdufe-positions',
+                sources='ujn-announcements,ujn-positions,jobsdufe-positions',
                 source_pack='', pages=1, days=30, refresh_hours=72,
                 probe_budget=0, detail_timeout=5, detail_retries=0, detail_failure_limit=3,
                 source_budget=60, shard_budget=180,
@@ -1485,7 +1510,9 @@ class PipelineTests(unittest.TestCase):
                  patch.object(ci.collector, 'get_active_sdei_schools', return_value=({'ujn', 'jobsdufe'}, 0)):
                 ci.collect(args)
 
-            self.assertIsNone(observed['ujn-positions'])
+            self.assertIsNone(observed['ujn-announcements'])
+            self.assertTrue(observed['ujn-positions'])
+            self.assertTrue(observed['ujn-positions'].endswith('sdei_comid_cache.json'))
             self.assertTrue(observed['jobsdufe-positions'])
             self.assertTrue(observed['jobsdufe-positions'].endswith('sdei_comid_cache.json'))
 

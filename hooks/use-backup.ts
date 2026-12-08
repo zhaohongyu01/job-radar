@@ -1,33 +1,10 @@
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
-import { externalUrl, formatCompanyDisplay, locationSummary } from '@/lib/jobs';
 import type { Filters, Job } from '@/lib/jobs';
 import type { ViewMode } from '@/lib/browsing';
-import { formatDate as date, extractSalary } from '@/components/job-card';
-import { createBackup, mergeRadarPresets, mergeUnifiedProfile, validateBackup, writeBackup } from '@/lib/personal-backup';
 import type { PersonalBackup } from '@/lib/personal-backup';
-import { mergePersonalRecords } from '@/lib/personal-records';
-import { readPersonalRecords, withPersonalLock } from '@/lib/personal-store';
-import { EVENT_PERSONAL_STORAGE, validateEventPersonal } from '@/lib/agenda';
-import { mergeEmployerRecords, readEmployerRecords } from '@/lib/employer-personal';
-import { RADAR_ACTIVE_PRESET_STORAGE, RADAR_PRESETS_STORAGE } from '@/lib/radar';
 import type { RadarPreset } from '@/lib/radar';
-import {
-  DEFAULT_UNIFIED_PROFILE,
-  UNIFIED_PROFILE_STORAGE,
-  validateUnifiedProfile,
-} from '@/lib/unified-profile';
-import {
-  DEFAULT_EXAM_PROFILE,
-  EXAM_PERSONAL_STORAGE,
-  EXAM_PROFILE_STORAGE,
-  mergeExamPersonal,
-  mergeExamProfile,
-  validateExamPersonal,
-  validateExamProfile,
-} from '@/lib/exams';
-import { readStore } from '@/lib/local-store';
 import { report } from '@/lib/rum';
 
 export interface UseBackupOptions {
@@ -55,29 +32,35 @@ export function useBackup({
   }, []);
 
   const exportPersonal = useCallback(() => {
-    try {
-      const content = JSON.stringify(
-        createBackup(readPersonalRecords(localStorage), localStorage),
-        null,
-        2,
-      );
-      if (new TextEncoder().encode(content).length > 5000000) {
-        throw Error(
-          '备份超过当前 5 MB 导入上限，请先减少不需要的备注或记录后导出；未截断任何数据。',
+    void (async () => {
+      try {
+        const [{ createBackup }, { readPersonalRecords }] = await Promise.all([
+          import('@/lib/personal-backup'),
+          import('@/lib/personal-store'),
+        ]);
+        const content = JSON.stringify(
+          createBackup(readPersonalRecords(localStorage), localStorage),
+          null,
+          2,
         );
+        if (new TextEncoder().encode(content).length > 5000000) {
+          throw Error(
+            '备份超过当前 5 MB 导入上限，请先减少不需要的备注或记录后导出；未截断任何数据。',
+          );
+        }
+        const blob = new Blob([content], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = '职讯雷达-个人记录.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        report('event', 'export_backup');
+        onNotice('个人记录已导出。');
+      } catch (error) {
+        onNotice(error instanceof Error ? error.message : '导出失败');
       }
-      const blob = new Blob([content], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = '职讯雷达-个人记录.json';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      report('event', 'export_backup');
-      onNotice('个人记录已导出。');
-    } catch (error) {
-      onNotice(error instanceof Error ? error.message : '导出失败');
-    }
+    })();
   }, [onNotice]);
 
   const importPersonal = useCallback(
@@ -85,7 +68,11 @@ export function useBackup({
       if (!file) return;
       try {
         if (file.size > 5000000) throw Error('备份文件不能超过 5 MB');
-        const backup = JSON.parse(await file.text());
+        const [{ validateBackup }, rawText] = await Promise.all([
+          import('@/lib/personal-backup'),
+          file.text(),
+        ]);
+        const backup = JSON.parse(rawText);
         setImportPreview(validateBackup(backup));
       } catch (e) {
         onNotice(e instanceof Error ? e.message : '无法读取备份文件');
@@ -100,6 +87,36 @@ export function useBackup({
       if (!importPreview || importing) return;
       setImporting(true);
       try {
+        const [
+          { mergeRadarPresets, mergeUnifiedProfile, validateBackup, writeBackup },
+          { mergePersonalRecords },
+          { readPersonalRecords, withPersonalLock },
+          { EVENT_PERSONAL_STORAGE, validateEventPersonal },
+          { mergeEmployerRecords, readEmployerRecords },
+          { RADAR_ACTIVE_PRESET_STORAGE, RADAR_PRESETS_STORAGE },
+          { DEFAULT_UNIFIED_PROFILE, UNIFIED_PROFILE_STORAGE, validateUnifiedProfile },
+          {
+            DEFAULT_EXAM_PROFILE,
+            EXAM_PERSONAL_STORAGE,
+            EXAM_PROFILE_STORAGE,
+            mergeExamPersonal,
+            mergeExamProfile,
+            validateExamPersonal,
+            validateExamProfile,
+          },
+          { readStore },
+        ] = await Promise.all([
+          import('@/lib/personal-backup'),
+          import('@/lib/personal-records'),
+          import('@/lib/personal-store'),
+          import('@/lib/agenda'),
+          import('@/lib/employer-personal'),
+          import('@/lib/radar'),
+          import('@/lib/unified-profile'),
+          import('@/lib/exams'),
+          import('@/lib/local-store'),
+        ]);
+
         const validated = await withPersonalLock(() => {
           const records = mergePersonalRecords(
             readPersonalRecords(localStorage),
@@ -208,29 +225,31 @@ export function useBackup({
 
   const copyJob = useCallback(
     (job: Job) => {
-      const { cleanTitle, salary } = extractSalary(job);
-      const salaryText = salary ? ` (${salary})` : '';
-      const comp = formatCompanyDisplay(job.company, job.title, job.source_id).displayCompany;
-      const companyText = comp && comp !== '企业名称待核实' ? `\n【企业】${comp}` : '';
-      const loc = locationSummary(job);
-      const locText = loc ? `\n【地点】${loc}` : '';
-      const deadlineText = job.deadline ? `\n【截止】${date(job.deadline, true)}` : '';
-      const url = externalUrl(job.application_url || job.source_url) || '';
-      const urlText = url ? `\n【来源】${url}` : '';
-      const shareUrl =
-        typeof window !== 'undefined'
-          ? `${window.location.origin}${window.location.pathname}?job=${job.id}`
-          : '';
-      const shareText = shareUrl ? `\n【直达链接】${shareUrl}` : '';
-      const content = `【岗位】${cleanTitle}${salaryText}${companyText}${locText}${deadlineText}${urlText}${shareText}\n—— 来自职讯雷达`;
-      navigator.clipboard
-        .writeText(content)
-        .then(() => {
+      void (async () => {
+        try {
+          const [{ externalUrl, formatCompanyDisplay, locationSummary }, { formatDate: date, extractSalary }] =
+            await Promise.all([import('@/lib/jobs'), import('@/components/job-card')]);
+          const { cleanTitle, salary } = extractSalary(job);
+          const salaryText = salary ? ` (${salary})` : '';
+          const comp = formatCompanyDisplay(job.company, job.title, job.source_id).displayCompany;
+          const companyText = comp && comp !== '企业名称待核实' ? `\n【企业】${comp}` : '';
+          const loc = locationSummary(job);
+          const locText = loc ? `\n【地点】${loc}` : '';
+          const deadlineText = job.deadline ? `\n【截止】${date(job.deadline, true)}` : '';
+          const url = externalUrl(job.application_url || job.source_url) || '';
+          const urlText = url ? `\n【来源】${url}` : '';
+          const shareUrl =
+            typeof window !== 'undefined'
+              ? `${window.location.origin}${window.location.pathname}?job=${job.id}`
+              : '';
+          const shareText = shareUrl ? `\n【直达链接】${shareUrl}` : '';
+          const content = `【岗位】${cleanTitle}${salaryText}${companyText}${locText}${deadlineText}${urlText}${shareText}\n—— 来自职讯雷达`;
+          await navigator.clipboard.writeText(content);
           onNotice(`已复制「${cleanTitle}」的招聘信息与直达链接，可直接粘贴分享！`);
-        })
-        .catch(() => {
+        } catch {
           onNotice('复制失败，请手动选择复制。');
-        });
+        }
+      })();
     },
     [onNotice],
   );

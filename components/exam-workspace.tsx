@@ -1,7 +1,7 @@
 'use client';
 
 import '@/app/exams.css';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
   ChevronLeft,
@@ -43,7 +43,6 @@ import {
 import { ExamPositionTable } from '@/components/exams/exam-position-table';
 import { ExamTrackerBoard } from '@/components/exams/exam-tracker-board';
 import { ExamSourcesSheet } from '@/components/exams/exam-sources-sheet';
-import { BackupImportSheet } from '@/components/backup-import-sheet';
 import { ShortcutsDialog } from '@/components/shortcuts-dialog';
 import { BottomTabBar } from '@/components/bottom-tab-bar';
 import { WorkspaceSwitch } from '@/components/workspace-switch';
@@ -57,9 +56,13 @@ import { useToast } from '@/components/toast-provider';
 import { useExamSnapshot } from '@/hooks/use-exam-snapshot';
 import { useExamPersonal } from '@/hooks/use-exam-personal';
 import { useBackup } from '@/hooks/use-backup';
-import { readPersonalRecords } from '@/lib/personal-store';
-import { readEmployerRecords } from '@/lib/employer-personal';
 import { report } from '@/lib/rum';
+
+const LazyBackupImportSheet = lazy(() =>
+  import('@/components/backup-import-sheet').then((m) => ({
+    default: m.BackupImportSheet,
+  })),
+);
 
 const PAGE_SIZE = 20;
 
@@ -306,24 +309,6 @@ export function ExamWorkspace() {
     importPersonal,
     confirmImport,
   } = useBackup({ onNotice: setNotice });
-
-  const jobPersonalForBackup = useMemo(() => {
-    if (!importPreview || typeof window === 'undefined') return {};
-    try {
-      return readPersonalRecords(window.localStorage);
-    } catch {
-      return {};
-    }
-  }, [importPreview]);
-
-  const employerPersonalForBackup = useMemo(() => {
-    if (!importPreview || typeof window === 'undefined') return {};
-    try {
-      return readEmployerRecords(window.localStorage);
-    } catch {
-      return {};
-    }
-  }, [importPreview]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchDebounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1082,17 +1067,19 @@ export function ExamWorkspace() {
         sources={snapshot?.sources || []}
       />
 
-      <BackupImportSheet
-        importPreview={importPreview}
-        importing={importing}
-        personal={jobPersonalForBackup}
-        employerRecords={employerPersonalForBackup}
-        examPersonal={personal}
-        allJobs={[]}
-        onClose={() => setImportPreview(null)}
-        onExport={exportPersonal}
-        onConfirm={(preferImported) => void confirmImport(preferImported)}
-      />
+      {importPreview ? (
+        <Suspense fallback={null}>
+          <LazyBackupImportSheet
+            importPreview={importPreview}
+            importing={importing}
+            examPersonal={personal}
+            allJobs={[]}
+            onClose={() => setImportPreview(null)}
+            onExport={exportPersonal}
+            onConfirm={(preferImported) => void confirmImport(preferImported)}
+          />
+        </Suspense>
+      ) : null}
 
       <CommandPalette
         workspace="exams"

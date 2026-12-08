@@ -1984,7 +1984,8 @@ def parse_sdei_position_detail(html, item, source):
     return job
 
 
-SDEI_REUSE_PILOT_SOURCES = frozenset({'jobsdufe-positions'})
+SDEI_REUSE_ENABLED_SOURCES = frozenset(f'{school}-positions' for school, _ in SDEI_SCHOOLS)
+SDEI_REUSE_PILOT_SOURCES = SDEI_REUSE_ENABLED_SOURCES
 
 SDEI_POSITION_COMID_RE = re.compile(
     r'^https://school\.gxjy\.sdei\.edu\.cn/([^/]+)/school/companyissueinfo/edit1/(\d+)/?$',
@@ -3078,30 +3079,52 @@ def item_id(item):
 
 
 LISTING_FIELDS = ('listing_status', 'listing_checked_at', 'listing_missing_count', 'listing_missing_at')
+LISTING_CHECK_REFRESH_SECONDS = 24 * 3600
+
+
+def _listing_check_fresh(old_checked_at, now_dt):
+    if not old_checked_at:
+        return False
+    try:
+        delta = (now_dt - dt.datetime.fromisoformat(old_checked_at)).total_seconds()
+    except ValueError:
+        return False
+    return 0 <= delta < LISTING_CHECK_REFRESH_SECONDS
 
 
 def reconcile_listings(jobs, source_id, seen_ids, complete, now):
     """Only consecutive complete inventories can establish an official removal."""
     result = dict(jobs)
+    now_dt = dt.datetime.fromisoformat(now)
     for identifier, old in jobs.items():
         if old.get('source_id') != source_id:
             continue
-        job = dict(old)
         if identifier in seen_ids:
+            if (
+                old.get('listing_status') == 'active'
+                and old.get('listing_missing_count', 0) == 0
+                and 'listing_missing_at' not in old
+                and _listing_check_fresh(old.get('listing_checked_at'), now_dt)
+                and old.get('lifecycle_stage') == compute_lifecycle_stage(old, now)
+            ):
+                continue
+            job = dict(old)
             job.update(listing_status='active', listing_checked_at=now, listing_missing_count=0)
             job.pop('listing_missing_at', None)
+            job['lifecycle_stage'] = compute_lifecycle_stage(job, now)
         elif complete:
+            job = dict(old)
             last_missing = old.get('listing_missing_at')
             count = old.get('listing_missing_count', 0)
             # A manual rerun minutes later is not an independent verification.
-            if not last_missing or (dt.datetime.fromisoformat(now) - dt.datetime.fromisoformat(last_missing)).total_seconds() >= 6 * 3600:
+            if not last_missing or (now_dt - dt.datetime.fromisoformat(last_missing)).total_seconds() >= 6 * 3600:
                 count += 1
                 job['listing_missing_at'] = now
             job.update(listing_status='withdrawn' if count >= 2 else 'unconfirmed',
                        listing_missing_count=count, listing_checked_at=now)
+            job['lifecycle_stage'] = compute_lifecycle_stage(job, now)
         else:
             continue
-        job['lifecycle_stage'] = compute_lifecycle_stage(job, now)
         result[identifier] = job
     return result
 

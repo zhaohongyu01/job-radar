@@ -25,6 +25,7 @@ export interface AppHeaderProps {
   now: number;
   ready: boolean;
   onDetail: (job: Job) => void;
+  formatJobTitle?: (job: Job) => string;
 }
 
 function formatStatusTime(iso?: string | null): string {
@@ -98,6 +99,7 @@ export function AppHeader({
   now,
   ready,
   onDetail,
+  formatJobTitle,
 }: AppHeaderProps) {
   const isSavedSection =
     activeView === 'planned' || activeView === 'saved' || activeView === 'hidden';
@@ -164,7 +166,7 @@ export function AppHeader({
             </button>
           )}
           {ready && (
-            <PersonalReminders jobs={jobs} personal={personal} now={now} onDetail={onDetail} />
+            <PersonalReminders jobs={jobs} personal={personal} now={now} onDetail={onDetail} formatJobTitle={formatJobTitle} />
           )}
           <FeedSubscribePopover />
           <StatusButton

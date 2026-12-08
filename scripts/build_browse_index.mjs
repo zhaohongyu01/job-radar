@@ -9,20 +9,120 @@ import { compareJobsByNewest, isExpired } from '../lib/jobs.ts';
 
 const hash = (buffer) => createHash('sha256').update(buffer).digest('hex');
 const limit = 25 * 1024 * 1024;
+const DEFAULT_SHARD_BUDGET = 4 * 1024 * 1024;
+const STABLE_BUCKET_TARGET = 3.5 * 1024 * 1024;
+const HOT_SHARD_BUDGET = 256 * 1024;
 const previewCities = ['济南', '青岛', '北京', '成都'];
 const cityPreviewLimit = 120;
 const assetPattern = /^\/job-assets\/(?:index|search)-([a-f0-9]{20})\.json$/;
 const managedAssetPattern = /^\/job-assets\/(?:detail-[0-9a-f]{2}|search|index|coverage)-[0-9a-f]{20}\.json$/;
 const within = (root, path) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../'); };
 
-export function splitRows(rows, firstBudget = 4 * 1024 * 1024) {
+export function splitRows(rows, firstBudget = DEFAULT_SHARD_BUDGET) {
   const batches = []; let batch = [], size = 32, budget = firstBudget;
   for (const row of rows) {
     const length = Buffer.byteLength(JSON.stringify(row)) + 1;
-    if (batch.length && size + length > budget) { batches.push(batch); batch = []; size = 32; budget = 4 * 1024 * 1024; }
+    if (batch.length && size + length > budget) { batches.push(batch); batch = []; size = 32; budget = DEFAULT_SHARD_BUDGET; }
     batch.push(row); size += length;
   }
   if (batch.length) batches.push(batch);
+  return batches;
+}
+
+function stableMonthKey(job) {
+  const raw = String(job.published_at || job.first_seen_at || job.updated_at || '').trim();
+  const match = raw.match(/^(\d{4}-\d{2})/);
+  return match ? match[1] : 'undated';
+}
+
+function stableHashSlot(id, bucketCount) {
+  const hex = String(id || '').slice(0, 8);
+  const parsed = Number.parseInt(hex, 16);
+  const num = Number.isFinite(parsed)
+    ? parsed
+    : Number.parseInt(hash(String(id || '')).slice(0, 8), 16);
+  return num % bucketCount;
+}
+
+/**
+ * Partition browsing rows into a small recent hot shard (for instant progressive preview)
+ * plus deterministic month-based historical buckets (sub-sharded by stable job ID hash
+ * only when a single month exceeds the target shard size). Adding new jobs or editing a
+ * single historical job only changes the affected bucket(s) instead of shifting every shard.
+ */
+export function partitionStableBrowseBatches(orderedJobs, snapshotNow) {
+  if (!orderedJobs.length) return [];
+  const currentMonth = new Date(snapshotNow + 8 * 3600000).toISOString().slice(0, 7);
+  const hotBatch = [];
+  let hotBytes = 32;
+  const bucketMap = new Map();
+
+  for (const job of orderedJobs) {
+    const month = stableMonthKey(job);
+    const rowBytes = Buffer.byteLength(JSON.stringify(job)) + 1;
+    // Only pull hot-shard rows from the active month so newly added jobs never push
+    // older historical-month rows across bucket boundaries.
+    if (month === currentMonth && hotBytes + rowBytes <= HOT_SHARD_BUDGET) {
+      hotBatch.push(job);
+      hotBytes += rowBytes;
+      continue;
+    }
+    let list = bucketMap.get(month);
+    if (!list) {
+      list = [];
+      bucketMap.set(month, list);
+    }
+    list.push(job);
+  }
+
+  // Fallback if the active month has no rows (e.g. archived test fixtures): keep a small
+  // first preview shard from the newest month only.
+  const monthsDesc = [...bucketMap.keys()].sort((a, b) => b.localeCompare(a));
+  if (!hotBatch.length && monthsDesc.length) {
+    const newestMonth = monthsDesc[0];
+    const newestRows = bucketMap.get(newestMonth);
+    const keepInBucket = [];
+    for (const job of newestRows) {
+      const rowBytes = Buffer.byteLength(JSON.stringify(job)) + 1;
+      if (hotBatch.length === 0 || hotBytes + rowBytes <= HOT_SHARD_BUDGET) {
+        hotBatch.push(job);
+        hotBytes += rowBytes;
+      } else {
+        keepInBucket.push(job);
+      }
+    }
+    if (keepInBucket.length) bucketMap.set(newestMonth, keepInBucket);
+    else bucketMap.delete(newestMonth);
+  }
+
+  const batches = [];
+  if (hotBatch.length) batches.push(hotBatch);
+
+  for (const month of [...bucketMap.keys()].sort((a, b) => b.localeCompare(a))) {
+    const rows = bucketMap.get(month);
+    // Sort deterministically by ID within each stable historical bucket so bucket hashes
+    // never depend on volatile upstream ordering.
+    rows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    let totalBytes = 32;
+    for (const row of rows) totalBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (totalBytes <= DEFAULT_SHARD_BUDGET) {
+      batches.push(rows);
+      continue;
+    }
+    // Power-of-two deterministic sub-bucketing by ID keeps each sub-shard independent
+    // when a single historical job is edited or withdrawn.
+    const rawSubCount = Math.ceil(totalBytes / STABLE_BUCKET_TARGET);
+    let subCount = 1;
+    while (subCount < rawSubCount) subCount *= 2;
+    const subBuckets = Array.from({ length: subCount }, () => []);
+    for (const row of rows) {
+      subBuckets[stableHashSlot(row.id, subCount)].push(row);
+    }
+    for (const sub of subBuckets) {
+      if (!sub.length) continue;
+      for (const part of splitRows(sub, DEFAULT_SHARD_BUDGET)) batches.push(part);
+    }
+  }
   return batches;
 }
 
@@ -87,7 +187,7 @@ export function buildBrowseIndex(directory) {
     if (city) previews.get(city).push(job);
     else remainingJobs.push(job);
   }
-  const shards = splitRows(remainingJobs, 256 * 1024).map(batch => asset('index', { jobs: batch }));
+  const shards = partitionStableBrowseBatches(remainingJobs, snapshotNow).map(batch => asset('index', { jobs: batch }));
   for (const [city, batch] of previews) {
     if (!batch.length) continue;
     const paths = splitRows(batch, 256 * 1024).map(part => asset('index', { jobs: part }));

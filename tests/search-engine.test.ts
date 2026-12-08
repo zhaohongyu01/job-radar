@@ -1,0 +1,316 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {
+  buildJobSearchMap,
+  countByLocationScope,
+  defaultFilters,
+  filterJobsByContent,
+  filterJobsByContentWithLocationCounts,
+} from '../lib/jobs.ts';
+import type { Filters, Job, Personal } from '../lib/jobs.ts';
+import {
+  extractJobSearchMeta,
+  isQueryNarrowing,
+  JobSearchIndexEngine,
+  SEARCH_WORKER_SOURCE,
+} from '../lib/search-engine.ts';
+import { fixtureJob } from './fixtures/job.ts';
+
+const NOW = Date.parse('2026-12-08T12:00:00+08:00');
+
+function buildFixtureDataset(): { jobs: Job[]; rawSearchIndex: Record<string, string> } {
+  const jobs: Job[] = [
+    fixtureJob({
+      id: 'aaaa0000000000000001',
+      source_id: 'haier-campus',
+      company: '海尔智家股份有限公司',
+      title: '2027届嵌入式软件开发工程师',
+      cities: ['青岛'],
+      majors: ['计算机科学与技术', '电子信息工程'],
+      education: '硕士及以上',
+      excerpt: '负责智能家居嵌入式系统研发，熟悉 C++ / RTOS。',
+      deadline: '2027-03-31',
+    }),
+    fixtureJob({
+      id: 'aaaa0000000000000002',
+      source_id: 'hisense-campus',
+      company: '海信集团控股股份有限公司',
+      title: '财务管培生（校招）',
+      cities: ['青岛', '济南'],
+      majors: ['会计学', '财务管理'],
+      education: '本科及以上',
+      positions: [
+        { name: '财务分析专员', majors: ['会计学', '审计学'], city: '济南' },
+      ],
+      deadline: '2027-04-15',
+    }),
+    fixtureJob({
+      id: 'aaaa0000000000000003',
+      source_id: 'jobsdufe-positions',
+      company: '山东高速集团有限公司',
+      title: '电气工程技术岗',
+      cities: ['济南'],
+      majors: ['电气工程及其自动化'],
+      education: '本科及以上',
+      sectors: ['国企'],
+      deadline: '2027-05-01',
+    }),
+    fixtureJob({
+      id: 'aaaa0000000000000004',
+      source_id: 'icbc-campus',
+      company: '中国工商银行山东省分行',
+      title: '科技菁英岗（Python / 数据分析）',
+      cities: ['全国'],
+      location_evidence: ['工作地点：山东省内各地市（含济南、青岛）'],
+      majors: ['统计学', '计算机类'],
+      education: '本科及以上',
+      sectors: ['银行 / 金融'],
+      talk_events: [
+        {
+          id: 'talk-1',
+          date: '2026-12-20',
+          start_time: '14:00',
+          end_time: '16:00',
+          city: '济南',
+          school: '山东大学',
+          venue: '中心校区知新楼',
+          url: 'https://example.org/talk-1',
+          status: 'scheduled',
+        },
+      ],
+      deadline: '2027-03-01',
+    }),
+    fixtureJob({
+      id: 'aaaa0000000000000005',
+      source_id: 'sdnu-positions',
+      company: '未知地点科技有限责任公司',
+      title: 'Java 后端研发工程师',
+      cities: [],
+      location_evidence: [],
+      majors: ['软件工程'],
+      education: '本科及以上',
+      deadline: '2027-06-01',
+    }),
+  ];
+
+  const rawSearchIndex: Record<string, string> = {
+    aaaa0000000000000001: '福利待遇：六险二金、提供青岛人才公寓、餐补交通补，熟悉 C++ 与嵌入式驱动开发。',
+    aaaa0000000000000002: '2027校园招聘财务方向，CPA通过部分科目者免笔试直通面试。',
+    aaaa0000000000000003: '山东省属骨干国企，要求本科及以上学历，电气工程相关专业，提供带薪年假。',
+    aaaa0000000000000004: '工行春招秋招科技序列，Python SQL 大数据建模，山东大学宣讲会现场接收简历。',
+    aaaa0000000000000005: '高并发微服务架构，Spring Cloud 分布式系统开发，弹性打卡。',
+  };
+
+  return { jobs, rawSearchIndex };
+}
+
+await test('off-main-thread search engine achieves 100% zero-recall-loss parity with legacy buildJobSearchMap across abbreviations, multi-term, majors, body prose and incremental typing', () => {
+  const { jobs, rawSearchIndex } = buildFixtureDataset();
+  const legacyMap = buildJobSearchMap(jobs, rawSearchIndex);
+  const legacyGetText = (j: Job) => legacyMap.get(j.id) ?? '';
+
+  const engine = new JobSearchIndexEngine(jobs.map(extractJobSearchMeta), rawSearchIndex);
+
+  // Real-world query sequence exercising abbreviations, brand names, multi-term, majors, prose snippets,
+  // case-insensitivity, incremental narrowing, backspace widening, and full query switches.
+  const queries = [
+    '',
+    '海',
+    '海尔',
+    '海尔 C++',
+    'c++ 人才公寓',
+    '海', // widen back after narrowing
+    '工行',
+    '工商银行 python',
+    'python 工商银行',
+    '会计学',
+    '会计学 济南',
+    '审计学 免笔试',
+    '电气工程 国企',
+    '六险二金',
+    '山大',
+    '山东大学 宣讲会',
+    'spring cloud',
+    '完全不存在的关键词xyz',
+  ];
+
+  const baseFilter: Filters = { ...defaultFilters, city: '全部城市', workCities: [], year: '全部' };
+
+  for (const query of queries) {
+    const f: Filters = { ...baseFilter, query };
+    const expectedIds = filterJobsByContent(jobs, f, NOW, null, legacyGetText).map((j) => j.id);
+    const matchedIds = query.trim() ? engine.search(query) : null;
+    const actualIds = filterJobsByContent(jobs, f, NOW, null, undefined, matchedIds).map((j) => j.id);
+    assert.deepEqual(actualIds, expectedIds, `mismatch for query="${query}"`);
+  }
+
+  // Sanity-check key positive recalls so the test cannot pass trivially with empty sets
+  assert.deepEqual([...engine.search('六险二金')], ['aaaa0000000000000001']);
+  assert.deepEqual([...engine.search('审计学 免笔试')], ['aaaa0000000000000002']);
+  assert.deepEqual([...engine.search('工行 python')], ['aaaa0000000000000004']);
+  assert.equal(isQueryNarrowing(['海'], ['海尔']), true);
+  assert.equal(isQueryNarrowing(['海尔'], ['海']), false);
+  assert.equal(isQueryNarrowing(['海尔'], ['海尔', 'c++']), true);
+});
+
+await test('single-pass filterJobsByContentWithLocationCounts matches legacy filterJobsByContent + countByLocationScope identically', () => {
+  const { jobs, rawSearchIndex } = buildFixtureDataset();
+  const legacyMap = buildJobSearchMap(jobs, rawSearchIndex);
+  const legacyGetText = (j: Job) => legacyMap.get(j.id) ?? '';
+  const engine = new JobSearchIndexEngine(jobs.map(extractJobSearchMeta), rawSearchIndex);
+
+  const personal: Personal = {
+    aaaa0000000000000001: { saved: true },
+    aaaa0000000000000003: { hidden: true },
+  };
+
+  const cases: Partial<Filters>[] = [
+    { workCities: ['济南'], city: '济南', locationScope: 'exact', includeRelatedTalks: false },
+    { workCities: ['济南'], city: '济南', locationScope: 'exact', includeRelatedTalks: true },
+    { workCities: ['济南'], city: '济南', locationScope: 'possible', includeRelatedTalks: true },
+    { workCities: ['济南'], city: '济南', locationScope: 'unknown', includeRelatedTalks: false },
+    { workCities: ['青岛', '济南'], city: '全部城市', locationScope: 'exact', query: '会计' },
+    { workCities: ['青岛'], city: '青岛', locationScope: 'exact', view: 'saved' },
+    { workCities: [], city: '全部城市', query: 'python' },
+  ];
+
+  for (const overrides of cases) {
+    const f: Filters = { ...defaultFilters, year: '全部', ...overrides };
+    const matchedIds = f.query.trim() ? engine.search(f.query) : null;
+
+    const legacyContent = filterJobsByContent(jobs, f, NOW, null, legacyGetText).map((j) => j.id);
+    const legacyCounts = countByLocationScope(jobs, f, personal, null, NOW, legacyGetText);
+
+    const singlePass = filterJobsByContentWithLocationCounts(
+      jobs,
+      f,
+      personal,
+      NOW,
+      null,
+      undefined,
+      matchedIds,
+    );
+
+    assert.deepEqual(
+      singlePass.contentFiltered.map((j) => j.id),
+      legacyContent,
+      `contentFiltered mismatch for ${JSON.stringify(overrides)}`,
+    );
+    assert.deepEqual(
+      singlePass.locationCounts,
+      legacyCounts,
+      `locationCounts mismatch for ${JSON.stringify(overrides)}`,
+    );
+  }
+});
+
+await test('search worker ignores out-of-order late snapshot init so newer snapshot queries never stall with stale', async () => {
+  const pathA = '/job-assets/search-aaaaaaaaaaaaaaaaaaaa.json';
+  const pathB = '/job-assets/search-bbbbbbbbbbbbbbbbbbbb.json';
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+
+  const posted: Array<Record<string, unknown>> = [];
+  const workerSelf: {
+    onmessage: ((ev: { data: unknown }) => Promise<void> | void) | null;
+    postMessage: (msg: Record<string, unknown>) => void;
+  } = {
+    onmessage: null,
+    postMessage(msg) {
+      posted.push(structuredClone(msg));
+    },
+  };
+
+  const fakeFetch = async (url: string) => {
+    if (url.endsWith(pathA)) {
+      await gateA;
+      return {
+        ok: true,
+        async json() {
+          return { jobs: { 'job-a': '旧快照独有关键词 alpha' } };
+        },
+      };
+    }
+    if (url.endsWith(pathB)) {
+      return {
+        ok: true,
+        async json() {
+          return { jobs: { 'job-b': '新快照独有关键词 beta' } };
+        },
+      };
+    }
+    return { ok: false, async json() { return {}; } };
+  };
+
+  vm.runInNewContext(SEARCH_WORKER_SOURCE, {
+    self: workerSelf,
+    fetch: fakeFetch,
+    Promise,
+    Error,
+    Object,
+    Array,
+    String,
+    RegExp,
+  });
+
+  assert.equal(typeof workerSelf.onmessage, 'function');
+
+  // Start slow init A (reqId=1), then fast init B (reqId=2)
+  const initAPromise = Promise.resolve(
+    workerSelf.onmessage!({
+      data: {
+        type: 'init',
+        reqId: 1,
+        key: 'snap-A',
+        origin: 'https://example.test',
+        paths: [pathA],
+        meta: [{ id: 'job-a', prefix: '旧公司', suffix: '' }],
+        requiredIds: ['job-a'],
+      },
+    }),
+  );
+
+  const initBPromise = Promise.resolve(
+    workerSelf.onmessage!({
+      data: {
+        type: 'init',
+        reqId: 2,
+        key: 'snap-B',
+        origin: 'https://example.test',
+        paths: [pathB],
+        meta: [{ id: 'job-b', prefix: '新公司', suffix: '' }],
+        requiredIds: ['job-b'],
+      },
+    }),
+  );
+
+  // Snapshot B finishes first
+  await initBPromise;
+  assert.deepEqual(posted, [{ type: 'ready', reqId: 2, key: 'snap-B', count: 1 }]);
+
+  // Late snapshot A finishes afterwards -> must NOT overwrite snapshot B or emit ready!
+  releaseA();
+  await initAPromise;
+  assert.equal(posted.length, 1);
+
+  // Querying snapshot B must return B's match, never stale
+  await workerSelf.onmessage!({
+    data: { type: 'query', reqId: 10, key: 'snap-B', query: 'beta' },
+  });
+  assert.deepEqual(posted[1], {
+    type: 'result',
+    reqId: 10,
+    key: 'snap-B',
+    query: 'beta',
+    matchedIds: ['job-b'],
+  });
+
+  // Querying an unloaded key still reports stale so the hook can trigger recovery
+  await workerSelf.onmessage!({
+    data: { type: 'query', reqId: 11, key: 'snap-C', query: 'beta' },
+  });
+  assert.deepEqual(posted[2], { type: 'stale', reqId: 11, key: 'snap-C' });
+});

@@ -2,16 +2,13 @@ import { PROVINCE_CITIES, citiesInText, workplaceEvidence } from './cities.ts';
 import { assessOpportunityValidity, deadlineTime } from './opportunity-validity.ts';
 import { matchesEducationRequirement, positionMatches } from './eligibility.ts';
 import { jobMatchesMajor, MAX_EXTRACTED_MAJORS } from './job-major-matcher.ts';
-import { PERSONAL_DETAIL_FIELDS, validatePersonalDetails, mergePersonalRecords } from './personal-records.ts';
+import { PERSONAL_DETAIL_FIELDS, validatePersonalDetails, mergePersonalRecords, personalFor } from './personal-records.ts';
 import employerBrands from '../config/employer-brands.json' with { type: 'json' };
 import campusLocations from '../config/campus-locations.json' with { type: 'json' };
 import type { CardSummaryMeta } from './card-summary.ts';
 
-export function shanghaiDay(value: string | number): string {
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  const timestamp = typeof value === 'number' ? value : Date.parse(value);
-  return Number.isFinite(timestamp) ? new Date(timestamp + 8 * 3600000).toISOString().slice(0, 10) : '';
-}
+import { shanghaiDay } from './china-date.ts';
+export { shanghaiDay };
 
 export function chinaDayStart(ms: number): number {
   if (!Number.isFinite(ms) || ms <= 0) return 0;
@@ -1373,52 +1370,7 @@ export function mergeDuplicateOpportunities(jobs: Job[]): Job[] {
   }
   return result;
 }
-export function personalFor(job: Job, personal: Personal) {
-  const master = personal[job.id];
-  const duplicateRecords = (job.duplicate_ids ?? [])
-    .map((id) => personal[id])
-    .filter((r): r is NonNullable<typeof r> => Boolean(r));
-
-  let saved: boolean;
-  if (master && typeof master.saved === 'boolean') {
-    saved = master.saved;
-  } else {
-    saved = duplicateRecords.some((r) => r.saved);
-  }
-
-  let applied: boolean;
-  if (master && typeof master.applied === 'boolean') {
-    applied = master.applied;
-  } else {
-    applied = duplicateRecords.some((r) => r.applied);
-  }
-
-  let hidden: boolean;
-  if (master && typeof master.hidden === 'boolean') {
-    hidden = master.hidden;
-  } else {
-    hidden = duplicateRecords.some((r) => r.hidden);
-  }
-
-  let readAt: string | undefined;
-  if (master && 'readAt' in master) {
-    readAt = master.readAt ?? undefined;
-  } else {
-    readAt = duplicateRecords.flatMap((r) => (r.readAt ? [r.readAt] : [])).sort().at(-1);
-  }
-
-  const details: Partial<PersonalRecord> = {};
-  for (const record of [...duplicateRecords].sort((a, b) => (a.personal_updated_at || '').localeCompare(b.personal_updated_at || '')).concat(master ? [master] : [])) {
-    for (const field of PERSONAL_DETAIL_FIELDS) if (Object.hasOwn(record, field)) Object.assign(details, { [field]: record[field] });
-  }
-  return {
-    ...details,
-    saved,
-    applied,
-    hidden,
-    ...(readAt ? { readAt } : {}),
-  };
-}
+export { personalFor };
 export function isUnread(job: Job, personal: Personal) {
   const readAt = personalFor(job, personal).readAt;
   if (!readAt) return true;
@@ -2151,6 +2103,7 @@ function matchesContentConditions(
   now: number,
   ignoreLocationScope = false,
   searchText?: (job: Job) => string,
+  matchedQueryIds?: ReadonlySet<string> | null,
 ): boolean {
   if (f.view === 'all' && j.talk_attached_to) return false;
   if (!f.showExpired && isExpired(j, now)) return false;
@@ -2293,8 +2246,12 @@ function matchesContentConditions(
     }
   }
   if (keywords.length) {
-    const searchable = searchText ? searchText(j) : buildJobSearchText(j);
-    if (!keywords.every((kw) => searchable.includes(kw))) return false;
+    if (matchedQueryIds) {
+      if (!matchedQueryIds.has(j.id)) return false;
+    } else {
+      const searchable = searchText ? searchText(j) : buildJobSearchText(j);
+      if (!keywords.every((kw) => searchable.includes(kw))) return false;
+    }
   }
   if (
     f.onlyNew &&
@@ -2313,12 +2270,64 @@ export function filterJobsByContent(
   now = Date.now(),
   since: string | null = null,
   searchText?: (job: Job) => string,
+  matchedQueryIds?: ReadonlySet<string> | null,
 ): Job[] {
   const workCities = selectedWorkCities(f);
   const keywords = f.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return jobs.filter((j) =>
-    matchesContentConditions(j, f, workCities, keywords, since, now, false, searchText),
+    matchesContentConditions(j, f, workCities, keywords, since, now, false, searchText, matchedQueryIds),
   );
+}
+
+/**
+ * Single-pass content filter + work-location scope counter.
+ * Avoids scanning the entire 38k+ dataset twice when a work city is selected,
+ * while guaranteeing exact parity with `filterJobsByContent` + `countByLocationScope`.
+ */
+export function filterJobsByContentWithLocationCounts(
+  jobs: Job[],
+  f: Filters,
+  personal: Personal,
+  now = Date.now(),
+  since: string | null = null,
+  searchText?: (job: Job) => string,
+  matchedQueryIds?: ReadonlySet<string> | null,
+): {
+  contentFiltered: Job[];
+  locationCounts: { exact: number; possible: number; unknown: number };
+} {
+  const workCities = selectedWorkCities(f);
+  const keywords = f.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const locationCounts = { exact: 0, possible: 0, unknown: 0 };
+  const contentFiltered: Job[] = [];
+
+  if (!workCities.length) {
+    for (const j of jobs) {
+      if (matchesContentConditions(j, f, workCities, keywords, since, now, false, searchText, matchedQueryIds)) {
+        contentFiltered.push(j);
+      }
+    }
+    return { contentFiltered, locationCounts };
+  }
+
+  for (const j of jobs) {
+    if (!matchesContentConditions(j, f, workCities, keywords, since, now, true, searchText, matchedQueryIds)) {
+      continue;
+    }
+    const location = jobLocation(j, workCities);
+    const talkInCity = Boolean(f.includeRelatedTalks && hasUpcomingTalkIn(j, workCities, now));
+    const matchesScope =
+      location === f.locationScope || (f.locationScope === 'exact' && talkInCity);
+    if (matchesScope) {
+      contentFiltered.push(j);
+    }
+    if (matchesPersonalConditions(j, f, personal, now)) {
+      if (location === 'exact' || talkInCity) locationCounts.exact++;
+      if (location === 'possible') locationCounts.possible++;
+      if (location === 'unknown') locationCounts.unknown++;
+    }
+  }
+  return { contentFiltered, locationCounts };
 }
 
 export function applyPersonalView(

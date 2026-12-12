@@ -998,6 +998,7 @@ class ExamParserTests(unittest.TestCase):
             f"2026年青岛市市属事业单位公开招聘工作人员简章。"
             f"报名时间：{reg_start[:4]}年{int(reg_start[5:7])}月{int(reg_start[8:10])}日9:00—"
             f"{int(reg_end[5:7])}月{int(reg_end[8:10])}日16:00。详见附件岗位汇总表。"
+            "报考人员应按所报岗位的要求准备资格审查材料，具体条件和招聘计划见岗位汇总表。"
         )
         flaky_body_text = (
             f"2026年淄博市市属事业单位公开招聘工作人员简章。"
@@ -1095,7 +1096,7 @@ class ExamParserTests(unittest.TestCase):
             """
             updated_detail_html = f"""
             <div class="TRS_Editor">
-              <p>{body_text}</p>
+              <p>岗位及招聘人数已更正，请以新附件为准。</p>
               <p><a href="{new_xlsx_url}">附件1：公开招聘岗位汇总表（修订版）.xls</a></p>
             </div>
             """
@@ -1141,6 +1142,7 @@ class ExamParserTests(unittest.TestCase):
 
             # 1. Updated Qingdao notice replaced old .xls with new .xls and parsed the 2 new positions
             qd_exam = by_id[id_updated]
+            self.assertEqual(qd_exam["body"], body_text)
             self.assertEqual([a["url"] for a in qd_exam["attachments"]], [new_xlsx_url])
             self.assertEqual(len(qd_exam["positions"]), 2)
             self.assertEqual(

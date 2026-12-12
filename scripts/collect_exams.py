@@ -2052,7 +2052,11 @@ def collect_and_export_exams(
             new_body = str(detail_info.get('body') or '').strip()
             old_body = str(item.get('body') or '').strip()
             if is_placeholder_exam_body(new_body) and not is_placeholder_exam_body(old_body):
-                return
+                has_position_table = detail_info.get('exam_positions') or any(
+                    is_position_table_attachment(att) for att in detail_info.get('attachments') or []
+                )
+                if PLACEHOLDER_EXAM_BODY_MARKER in new_body or not has_position_table:
+                    return
 
             if not is_placeholder_exam_body(new_body):
                 item.pop('detail_pending', None)

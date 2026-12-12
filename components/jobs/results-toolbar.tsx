@@ -403,22 +403,17 @@ export function ResultsToolbar({
                     : '正在加载完整索引…'
                   : '索引未完成，请重试加载'}
               </output>
+            ) : searchError ? (
+              <div role="alert">
+                <span>{searchError} 当前仅显示标题、企业等字段匹配的 {filtered.length} 条。</span>{' '}
+                <button className="btn btn-secondary btn-sm" onClick={onRetrySearch}>
+                  重试全文搜索
+                </button>
+              </div>
             ) : searchPending ? (
-              searchError ? (
-                <div role="alert">
-                  <span>{searchError}</span>{' '}
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={onRetrySearch}
-                  >
-                    重试全文搜索
-                  </button>
-                </div>
-              ) : (
-                <output>
-                  正在读取全文索引，先显示标题/企业/岗位名称匹配的 {filtered.length} 条，完整结果稍后更新…
-                </output>
-              )
+              <output>
+                正在读取全文索引，先显示标题/企业/岗位名称匹配的 {filtered.length} 条，完整结果稍后更新…
+              </output>
             ) : (
               <>
                 <div className="result-count-main">

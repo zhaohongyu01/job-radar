@@ -1860,6 +1860,8 @@ def refine_facts(job):
     expires,evidence,precision=deadline(text)
     if expires or deadline_candidates(text):
         row.update(deadline=expires,deadline_evidence=evidence,deadline_precision=precision)
+    if row.get('detail_source_mode') == 'reused':
+        _apply_sdei_listing_deadline(row)
     application=[]
     emails=list(row.get('emails') or [])
     for line in labelled_lines(text):
@@ -1914,6 +1916,11 @@ def requires_verified_detail(job):
             or job.get('source_id', '').endswith('-talks'))
 
 
+def _sdei_listing_deadline_line(structured):
+    value = structured.get('endtime') or structured.get('endTime')
+    return '报名截止：' + str(value).replace('T', ' ') if value else ''
+
+
 def parse_sdei_position_detail(html, item, source):
     if not html or len(html.strip()) < 80:
         raise ValueError('详情页内容为空或过短；无法访问')
@@ -1960,8 +1967,9 @@ def parse_sdei_position_detail(html, item, source):
     display_title = (company + ' · ' + role) if company else item['title']
 
     body = '<div id="zoom">' + (''.join(str(node) for node in nodes) if nodes else str(soup.find('body') or html[:2000]))
-    if structured.get('endtime'):
-        body += '<p>报名截止：' + html_lib.escape(str(structured['endtime'])) + '</p>'
+    cutoff_line = _sdei_listing_deadline_line(structured)
+    if cutoff_line:
+        body += '<p>' + html_lib.escape(cutoff_line) + '</p>'
     body += '</div>'
 
     job = parse_detail(body, dict(item, title=display_title, structured=structured, kind='具体岗位'), source)
@@ -2011,6 +2019,26 @@ def _extract_reuse_iso_day(value):
     return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
 
 
+def _apply_sdei_listing_deadline(job):
+    value, evidence, precision = deadline(_sdei_listing_deadline_line(job.get('structured') or {}))
+    if value:
+        job.update(deadline=value, deadline_evidence=evidence, deadline_precision=precision)
+        # parse_sdei_position_detail appends the school's list deadline as the last line.
+        body = re.sub(r'(?:^|\n)报名截止：[^\n]*\Z', '', job.get('body') or '')
+        job['body'] = (body + '\n' + evidence).strip()
+
+
+def _sdei_deadline_key(value, precision):
+    if value and precision == 'minute':
+        return str(value)[:19].replace(' ', 'T')
+    return _extract_reuse_iso_day(value)
+
+
+def _sdei_deadlines_conflict(a, b):
+    # A day-only date and a time on that day are compatible.
+    return bool(a and b) and not (a.startswith(b) or b.startswith(a))
+
+
 def sdei_reuse_identity(record):
     """Extract normalized identity and consistency fields symmetrically for verified jobs and pending items."""
     structured = record.get('structured') or {}
@@ -2041,11 +2069,11 @@ def sdei_reuse_identity(record):
         area = str(structured.get('areaString') or '').strip()
         if area:
             cities = set(cities_in_text(area))
-    dl = _extract_reuse_iso_day(
-        record.get('deadline')
-        or structured.get('endtime')
-        or structured.get('endTime')
-    )
+    if record.get('deadline'):
+        dl = _sdei_deadline_key(record['deadline'], record.get('deadline_precision'))
+    else:
+        value, _, precision = deadline(_sdei_listing_deadline_line(structured))
+        dl = _sdei_deadline_key(value, precision)
     app_url = str(record.get('application_url') or '').strip().rstrip('/')
     return {
         'company': comp,
@@ -2063,7 +2091,7 @@ def _cand_reuse_identity(cand):
             'company': ident.get('company', ''),
             'role': ident.get('role', ''),
             'cities': set(ident.get('cities') or ()),
-            'deadline': ident.get('deadline', ''),
+            'deadline': _sdei_deadline_key(cand.get('deadline'), cand.get('deadline_precision')) or ident.get('deadline', ''),
             'application_url': ident.get('application_url', ''),
         }
     if all(k in cand for k in ('company', 'role', 'cities', 'deadline', 'application_url')) and 'structured' not in cand:
@@ -2086,7 +2114,7 @@ def sdei_reuse_match_status(item_info, cand):
         return 'conflict'
     if item_info['role'] != cand_info['role']:
         return 'conflict'
-    if item_info['deadline'] and cand_info['deadline'] and item_info['deadline'] != cand_info['deadline']:
+    if _sdei_deadlines_conflict(item_info['deadline'], cand_info['deadline']):
         return 'conflict'
     item_cities = set(item_info.get('cities') or ())
     cand_cities = set(cand_info.get('cities') or ())
@@ -2110,7 +2138,7 @@ def sdei_reuse_donors_conflict(donors):
                 return True
             if a['role'] and b['role'] and a['role'] != b['role']:
                 return True
-            if a['deadline'] and b['deadline'] and a['deadline'] != b['deadline']:
+            if _sdei_deadlines_conflict(a['deadline'], b['deadline']):
                 return True
             if a['cities'] and b['cities'] and not (a['cities'] & b['cities']):
                 return True
@@ -2233,6 +2261,7 @@ def apply_sdei_reuse_donor(item, source, donor, now, listing_signature_fn=None):
     job['deadline'] = donor.get('deadline')
     job['deadline_evidence'] = donor.get('deadline_evidence')
     job['deadline_precision'] = donor.get('deadline_precision')
+    _apply_sdei_listing_deadline(job)
     job['application_url'] = donor.get('application_url')
     job['emails'] = list(donor.get('emails') or [])
     job['graduation_years'] = list(donor.get('graduation_years') or [])

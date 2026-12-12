@@ -422,7 +422,7 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
     if reuse_preview and reuse_preview.get('total_pending_positions', 0) > 0:
         lines.extend([
             '',
-            '### 跨校 comid 复用命中预估（只读统计，当前未启用复用）',
+            '### 待采岗位的跨校复用预估',
             f"- 待采具体岗位总数：{reuse_preview['total_pending_positions']} 条（对应 {reuse_preview['unique_pending_comids']} 个唯一 comid）",
             f"- 可命中 {reuse_preview['refresh_hours']}h 内跨校实抓缓存：{reuse_preview['reusable_pending_items']} 条"
             f"（对应 {reuse_preview['reusable_unique_comids']} 个唯一 comid；"

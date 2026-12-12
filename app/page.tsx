@@ -1025,7 +1025,7 @@ function HomeContent() {
                     filteredCount={filtered.length}
                     loading={loading}
                     searchPending={searchPending}
-                    error={error}
+                    error={error || searchError}
                     filters={filters}
                     locationOptions={locationOptions}
                     onOpenView={openView}
@@ -1174,7 +1174,7 @@ function HomeContent() {
           </div>
           <div className="mobile-filter-footer">
             <button type="button" className="btn btn-primary" onClick={() => setMobileFilterOpen(false)}>
-              {data && !searchPending ? `查看 ${filtered.length} 条结果` : '查看结果'}
+              {data && !searchPending && !searchError ? `查看 ${filtered.length} 条结果` : '查看结果'}
             </button>
           </div>
         </SheetContent>

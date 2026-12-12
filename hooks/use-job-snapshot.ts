@@ -3,12 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadIndexSnapshot, supportedBrowseIndex } from '@/lib/snapshot-loader';
 import type { SnapshotIndexCache } from '@/lib/snapshot-loader';
-import {
-  buildSnapshotCacheSignature,
-  createIndexedDbShardStore,
-  readCachedSnapshotJobs,
-  writeCachedSnapshotJobs,
-} from '@/lib/snapshot-idb';
+import { createIndexedDbShardStore } from '@/lib/snapshot-idb';
 import type { RadarJobFacets, RadarJobsQueryResponse } from '@/lib/server/radar-db';
 import type { Job, Snapshot } from '@/lib/jobs';
 import type { CoverageReport } from '@/lib/city-coverage';
@@ -156,34 +151,25 @@ export function useJobSnapshot({
         activateSnapshot(json);
       }
       if (json.index_shards?.length || supportedBrowseIndex(json)) {
-        const signature = buildSnapshotCacheSignature(json);
-        const cachedJobs = await readCachedSnapshotJobs(signature);
-        if (cachedJobs && cachedJobs.length > 0) {
-          json.jobs = cachedJobs;
-        } else {
-          json.jobs = await loadIndexSnapshot(
-            json,
-            controller.signal,
-            (jobs, total) => {
-              if (!current()) return;
-              setProgress({ loaded: jobs.length, total });
-              if (!dataRef.current) {
-                if (!previewActivated) {
-                  activateSnapshot(json);
-                  previewActivated = true;
-                }
-                const ids = edgeJobs.length ? new Set(jobs.map(job => job.id)) : null;
-                setPreviewData({ ...json, jobs: ids ? [...jobs, ...edgeJobs.filter(job => !ids.has(job.id))] : jobs });
+        json.jobs = await loadIndexSnapshot(
+          json,
+          controller.signal,
+          (jobs, total) => {
+            if (!current()) return;
+            setProgress({ loaded: jobs.length, total });
+            if (!dataRef.current) {
+              if (!previewActivated) {
+                activateSnapshot(json);
+                previewActivated = true;
               }
-            },
-            indexCache,
-            getPreferredCities?.(),
-            createIndexedDbShardStore(),
-          );
-          if (!json.partial && json.jobs.length > 0) {
-            void writeCachedSnapshotJobs(signature, json.jobs);
-          }
-        }
+              const ids = edgeJobs.length ? new Set(jobs.map(job => job.id)) : null;
+              setPreviewData({ ...json, jobs: ids ? [...jobs, ...edgeJobs.filter(job => !ids.has(job.id))] : jobs });
+            }
+          },
+          indexCache,
+          getPreferredCities?.(),
+          createIndexedDbShardStore(),
+        );
       }
       if (!current()) return;
       if (new Set(json.jobs.map((job) => job.id)).size !== json.jobs.length) {

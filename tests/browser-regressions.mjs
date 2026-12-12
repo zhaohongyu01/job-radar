@@ -52,7 +52,7 @@ async function setup(options = {}) {
     ...(projection ? { search_url: searchPath, browse_index: { version: options.browseVersion || 2, count: projection.jobs.length, shards: [lean1, lean2], search_shards: [searchPath] } } : {}),
     detail_shards: { aa: options.detailPath || detail }, sources: [{ id: 'fixture', name: '回归来源', status: 'ok', pages: 1, parsed: 2, cached: 0 }],
   } }));
-  await page.route('**/job-assets/**', async (route) => {
+  await context.route('**/job-assets/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     requests.push(path);
     const rows = options.rows || [jobA, jobB];
@@ -63,6 +63,7 @@ async function setup(options = {}) {
     }
     if (path === searchPath) {
       if (options.searchGate) await options.searchGate.promise;
+      if (options.failSearch) return route.fulfill({ status: 503, body: 'unavailable' });
       return route.fulfill({ json: { jobs: Object.fromEntries(rows.map(row => [row.id, row.excerpt || ''])) } });
     }
     if ([p1, warm1].includes(path)) return route.fulfill({ json: { jobs: [rows[0]] } });
@@ -122,22 +123,27 @@ try {
   });
   const searchGate = deferred();
   await run('lightweight list defers full text and details while preserving tail salary and search', {
-    lightweight: true, searchGate,
+    lightweight: true, searchGate, failSearch: true,
     rows: [{ ...jobA, excerpt: '招聘介绍'.repeat(100) + ' 薪资：20k-30k 罕见尾部关键词', duplicate_sources: [{ title: '学校来源乙', url: 'https://example.org/repost' }] }, jobB],
-  }, async ({ page, requests }) => {
+  }, async ({ page, requests, options }) => {
     await complete(page);
     assert.ok(requests.includes(lean1) && requests.includes(lean2));
     assert.ok(!requests.includes(p1) && !requests.includes(p2));
     assert.ok(!requests.includes(searchPath) && !requests.includes(detail));
     const card = page.locator('.opp-card').filter({ hasText: jobA.title });
     assert.match(await card.innerText(), /20k-30k/);
-    assert.match(await card.innerText(), /2 渠道同步/);
+    assert.match(await card.innerText(), /等 2 源/);
     assert.doesNotMatch(await card.locator('.opp-excerpt').innerText(), /罕见尾部关键词/);
     await page.getByLabel('搜索岗位、企业或专业').fill('罕见尾部关键词');
     searchGate.release();
+    const retry = page.getByRole('button', { name: '重试全文搜索' });
+    await retry.waitFor();
+    assert.equal(await page.getByText('没有符合当前条件的公告', { exact: true }).count(), 0);
+    options.failSearch = false;
+    await retry.click();
     await page.waitForFunction(() => document.querySelectorAll('.opp-card').length === 1);
     assert.ok(requests.includes(searchPath));
-    await card.getByRole('button', { name: '详情', exact: true }).click();
+    await card.getByRole('button', { name: jobA.title, exact: true }).click();
     await drawer(page).getByText('FULL_BODY_SUCCESS', { exact: true }).waitFor();
     // Publication channels are folded below the announcement; open them to read every source.
     await drawer(page).locator('details.drawer-fold-channels > summary').click();

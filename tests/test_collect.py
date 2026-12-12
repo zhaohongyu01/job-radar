@@ -2865,5 +2865,33 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(reused_sdufe.get('city'), fetched_sdufe.get('city'))
         self.assertEqual(reused_sdufe['cities'], fetched_sdufe['cities'])
 
+    def test_cross_school_reuse_respects_target_deadline(self):
+        source = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-positions')
+        item = {
+            'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/88001',
+            'title': '示例公司 · 工程师', 'kind': '具体岗位',
+            'structured': {'companyName': '示例公司', 'jobsort2': '工程师', 'endtime': '2027-01-15 12:00'},
+        }
+        now = '2026-12-12T08:00:00+08:00'
+        other = dict(item, url=item['url'].replace('jobsdufe', 'sdfmu'))
+        for cutoff in ('2027-01-15 17:00', '2027-01-15', ''):
+            with self.subTest(other_school=cutoff):
+                other['structured'] = dict(item['structured'], endtime=cutoff)
+                donor = c.parse_sdei_position_detail(
+                    '<div class="info-item"><strong>单位名称</strong>示例公司</div>'
+                    '<div class="info-item"><strong>工作地点</strong>济南</div>', other,
+                    next(s for s in c.SOURCES if s['id'] == 'sdfmu-positions'),
+                )
+                donor['detail_verified_at'] = now
+                cached = {'88001': [c.extract_sdei_reuse_donor(donor)]}
+                reused = c.try_reuse_sdei_position(item, source, cached, now)
+                if cutoff.endswith('17:00'):
+                    self.assertIsNone(reused)
+                else:
+                    public = c.public_record(reused)
+                    self.assertEqual(public['deadline'], '2027-01-15T12:00:00+08:00')
+                    self.assertEqual(public['deadline_precision'], 'minute')
+                    self.assertIn('2027-01-15 12:00', public['deadline_evidence'])
+
 
 if __name__=='__main__': unittest.main()

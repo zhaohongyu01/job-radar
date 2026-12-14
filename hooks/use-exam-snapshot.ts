@@ -177,7 +177,7 @@ export function useExamSnapshot({
     if (!Number.isFinite(ms)) return null;
     const hours = Math.max(0, Math.round((nowMs - ms) / 3600_000));
     const stale = hours > 36;
-    const label = hours < 1 ? '刚刚更新' : `更新于 ${hours} 小时前`;
+    const label = hours < 1 ? '刚刚更新' : hours < 24 ? `${hours} 小时前更新` : `${Math.floor(hours / 24)} 天前更新`;
     return { hours, stale, label };
   }, [snapshot, nowMs]);
 

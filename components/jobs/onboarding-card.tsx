@@ -71,7 +71,7 @@ export function OnboardingCard({ onComplete, onDismiss }: OnboardingCardProps) {
         <div className="onboarding-bar-label">
           <UserCheck size={15} className="text-brand" />
           <span>
-            已同步你的跨端画像：<strong>{formatUnifiedProfileSummary(unified)}</strong>
+            本机已保存的求职偏好为 <strong>{formatUnifiedProfileSummary(unified)}</strong>
           </span>
         </div>
         <div className="onboarding-bar-actions">
@@ -96,7 +96,7 @@ export function OnboardingCard({ onComplete, onDismiss }: OnboardingCardProps) {
     <section className="onboarding-bar" aria-label="首次访问快速设置">
       <div className="onboarding-bar-label">
         <Sparkles size={14} className="text-brand" />
-        <strong>快速偏好：</strong>
+        <strong>选择城市和招聘类型</strong>
       </div>
 
       <div className="onboarding-bar-chips">

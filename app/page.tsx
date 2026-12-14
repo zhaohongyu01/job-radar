@@ -1,11 +1,9 @@
 'use client';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Search,
   SlidersHorizontal,
   CalendarDays,
   Clock3,
-  X,
   ChevronDown,
   ArrowUp,
   Info,
@@ -51,6 +49,8 @@ import { AppHeader } from '@/components/jobs/app-header';
 import { SavedViewHeader } from '@/components/jobs/saved-view-header';
 import { BottomTabBar } from '@/components/bottom-tab-bar';
 import { OnboardingCard } from '@/components/jobs/onboarding-card';
+import { JobSearchField } from '@/components/jobs/job-search-field';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { JobSplitPreview } from '@/components/jobs/job-split-preview';
 import { CommandPalette } from '@/components/command-palette';
 import { ShortcutsDialog } from '@/components/shortcuts-dialog';
@@ -99,6 +99,7 @@ function HomeContent() {
   const [ready, setReady] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const agendaTitleRef = useRef<HTMLHeadingElement>(null);
   const [mobileAgendaOpen, setMobileAgendaOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [splitView, setSplitView] = useState(false);
@@ -352,10 +353,10 @@ function HomeContent() {
       filters,
       personal,
       since,
-      today,
+      now,
     );
     return groupJobs(previewFiltered, groupCompanies).slice(0, 10);
-  }, [data, previewData, filters, personal, since, today, groupCompanies]);
+  }, [data, previewData, filters, personal, since, now, groupCompanies]);
 
   const previewDisplayBlocks = useMemo(
     () =>
@@ -367,8 +368,8 @@ function HomeContent() {
     [previewGroups],
   );
   const personalCounts = useMemo(
-    () => computePersonalCounts(allJobs, personal, today),
-    [allJobs, personal, today],
+    () => computePersonalCounts(allJobs, personal, now),
+    [allJobs, personal, now],
   );
 
   const {
@@ -389,16 +390,16 @@ function HomeContent() {
         allJobs,
         filters,
         personal,
-        today,
+        now,
         since,
         undefined,
         matchedQueryIds,
       ),
-    [allJobs, filters, personal, today, since, matchedQueryIds],
+    [allJobs, filters, personal, now, since, matchedQueryIds],
   );
   const baseFiltered = useMemo(
-    () => applyPersonalView(contentFiltered, filters, personal, today),
-    [contentFiltered, filters, personal, today],
+    () => applyPersonalView(contentFiltered, filters, personal, now),
+    [contentFiltered, filters, personal, now],
   );
   const filtered = useMemo(() => filterByReputation(baseFiltered, filters, reputation.index, employerRecords, today),
     [baseFiltered, filters, reputation.index, employerRecords, today]);
@@ -753,64 +754,13 @@ function HomeContent() {
           />
 
           <section className="results-col" id="opportunities" aria-label="招聘机会">
-            {filters.view === 'all' && showOnboarding && (
-              <OnboardingCard
-                onDismiss={dismissOnboarding}
-                onComplete={(patch) => {
-                  const next = restoreBrowsing({
-                    filters: { ...defaultFilters, ...filters, ...patch, view: 'all' },
-                  }).filters;
-                  setFilters(next);
-                  setPage(1);
-                  try {
-                    writeUnifiedProfileFromWorkspace(
-                      'jobs',
-                      jobFiltersToUnified(next, readUnifiedProfile()),
-                    );
-                  } catch {
-                    // ignore
-                  }
-                  const currentPresets = loadRadarPresets();
-                  const defaultPreset = {
-                    id: `preset-default-${Date.now()}`,
-                    name: '我的默认方案',
-                    filters: next,
-                    createdAt: new Date().toISOString(),
-                  };
-                  saveRadarPresets([defaultPreset, ...currentPresets]);
-                  try {
-                    localStorage.setItem(RADAR_ACTIVE_PRESET_STORAGE, defaultPreset.id);
-                  } catch {
-                    // ignore
-                  }
-                  dismissOnboarding();
-                }}
-              />
-            )}
-
             <div className="search-box-wrap">
               <div className="search-row">
-                <div className="search-field">
-                  <Search size={18} />
-                  <input
-                    ref={searchRef}
-                    aria-label="搜索岗位、企业或专业"
-                    placeholder="搜索企业、岗位、专业，找到你的下一站"
-                    value={queryDraft}
-                    onChange={(e) => updateQuery(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') updateQuery(queryDraft, true); }}
-                  />
-                  {!queryDraft && <kbd className="kbd">/</kbd>}
-                  {queryDraft && (
-                    <button
-                      className="icon-btn"
-                      aria-label="清空搜索"
-                      onClick={() => updateQuery('', true)}
-                    >
-                      <X size={15} />
-                    </button>
-                  )}
-                </div>
+                <JobSearchField
+                  inputRef={searchRef}
+                  value={queryDraft}
+                  onChange={updateQuery}
+                />
                 <button
                   type="button"
                   className="btn btn-secondary filters-trigger"
@@ -835,6 +785,66 @@ function HomeContent() {
                 </button>
               </div>
             </div>
+            {filters.view === 'all' && (
+              <div className="discovery-nav">
+                <fieldset aria-label="机会速选" className="discovery-tabs">
+                  {([
+                    ['none', '全部机会', '全部'],
+                    ['today', '今日上新', '今日上新'],
+                    ['urgent', '3 天内截止', '3天内截止'],
+                    ['supplement', '补录机会', '补录'],
+                    ['change', '近期变更', '变更'],
+                  ] as const).map(([value, label, shortLabel]) => (
+                    <button key={value} type="button" aria-pressed={filters.radarFocus === value}
+                      title={value === 'today' ? '今天发布、首次收录或实质更新的机会' : label}
+                      onClick={() => handleFilterChange('radarFocus', value)}>
+                      <span>{label}</span><span>{shortLabel}</span>
+                    </button>
+                  ))}
+                </fieldset>
+                {showOnboarding && (
+                  <Popover>
+                    <PopoverTrigger className="text-btn preferences-trigger">
+                      <span>快速</span>偏好<ChevronDown size={14} />
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="preferences-popup">
+                      <OnboardingCard
+                        onDismiss={dismissOnboarding}
+                        onComplete={(patch) => {
+                          const next = restoreBrowsing({
+                            filters: { ...defaultFilters, ...filters, ...patch, view: 'all' },
+                          }).filters;
+                          setFilters(next);
+                          setPage(1);
+                          try {
+                            writeUnifiedProfileFromWorkspace(
+                              'jobs',
+                              jobFiltersToUnified(next, readUnifiedProfile()),
+                            );
+                          } catch {
+                            // ignore
+                          }
+                          const currentPresets = loadRadarPresets();
+                          const defaultPreset = {
+                            id: `preset-default-${Date.now()}`,
+                            name: '我的默认方案',
+                            filters: next,
+                            createdAt: new Date().toISOString(),
+                          };
+                          saveRadarPresets([defaultPreset, ...currentPresets]);
+                          try {
+                            localStorage.setItem(RADAR_ACTIVE_PRESET_STORAGE, defaultPreset.id);
+                          } catch {
+                            // ignore
+                          }
+                          dismissOnboarding();
+                        }}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                )}
+              </div>
+            )}
 
             {filters.view !== 'all' && (
               <p className="note-line">
@@ -984,7 +994,7 @@ function HomeContent() {
               </div>
             ) : (
               <>
-                <div ref={resultsTopRef} tabIndex={-1} />
+                <div className="results-start" ref={resultsTopRef} tabIndex={-1} />
                 <div className="opp-list">
                   {viewMode === 'table' && visibleGroups.length > 0 ? (
                     <JobTable
@@ -1123,9 +1133,8 @@ function HomeContent() {
             </SheetDescription>
           </SheetHeader>
           <div className="mobile-filter-scroll">
-            {/* On phones, sorting and layout live here instead of above the list. */}
-            <section className="mobile-display-options" aria-label="显示与排序">
-              <h3>显示与排序</h3>
+            <details className="mobile-display-options">
+              <summary>显示与排序 · {viewMode === 'table' ? '表格' : cardDensity === 'compact' ? '紧凑卡片' : '标准卡片'}</summary>
               <label className="field">
                 <span className="field-label">排序</span>
                 <select className="field-select" aria-label="排序方式（筛选面板）" value={filters.sort}
@@ -1157,7 +1166,7 @@ function HomeContent() {
                 <input type="checkbox" checked={groupCompanies} onChange={(event) => { setGroupCompanies(event.target.checked); setPage(1); }} />
                 <span>合并同企业</span>
               </label>
-            </section>
+            </details>
             <FilterSidebar
               className="mobile-filter-panel"
               filters={filters}
@@ -1173,7 +1182,10 @@ function HomeContent() {
             />
           </div>
           <div className="mobile-filter-footer">
-            <button type="button" className="btn btn-primary" onClick={() => setMobileFilterOpen(false)}>
+            <button type="button" className="btn btn-primary" onClick={() => {
+              setMobileFilterOpen(false);
+              document.getElementById('opportunities')?.scrollIntoView({ block: 'start' });
+            }}>
               {data && !searchPending && !searchError ? `查看 ${filtered.length} 条结果` : '查看结果'}
             </button>
           </div>
@@ -1181,11 +1193,11 @@ function HomeContent() {
       </Sheet>
 
       <Sheet open={mobileAgendaOpen} onOpenChange={setMobileAgendaOpen}>
-        <SheetContent side="right" className="mobile-agenda-sheet">
+        <SheetContent side="right" className="mobile-agenda-sheet" initialFocus={agendaTitleRef}>
           <SheetHeader className="detail-header">
-            <SheetTitle>校园日程</SheetTitle>
+            <SheetTitle ref={agendaTitleRef} tabIndex={-1}>校园日程</SheetTitle>
             <SheetDescription>
-              宣讲会与校园活动 · 按举办地点筛选
+              按举办地点筛选 · 北京时间
             </SheetDescription>
           </SheetHeader>
           <div className="mobile-agenda-scroll">

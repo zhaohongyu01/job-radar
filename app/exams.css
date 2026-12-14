@@ -674,6 +674,7 @@
   min-width: 0;
 }
 .exw-results-head {
+  scroll-margin-top: calc(var(--header-h) + 16px);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -922,12 +923,11 @@
 }
 .exw-facts dd {
   margin: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--ink-2);
   font-size: 13px;
   font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 .exw-facts dd strong {
   color: var(--ink);

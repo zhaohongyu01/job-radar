@@ -46,6 +46,11 @@ export function JobsEmptyStates({
             ? '没有与搜索词匹配的个人记录，可清空搜索后再看。'
             : '在「发现机会」里收藏或标记岗位后，会出现在这里。'}
         </EmptyDescription>
+        {filters.query.trim() && (
+          <Button variant="outline" onClick={() => onRelaxFilters({ ...filters, query: '' })}>
+            清空搜索
+          </Button>
+        )}
         <Button variant="outline" onClick={() => onOpenView('all')}>
           去发现机会
         </Button>
@@ -56,10 +61,22 @@ export function JobsEmptyStates({
   return (
     <Empty className="empty-state">
       <Search size={30} />
-      <EmptyTitle className="text-lg">没有符合当前条件的公告</EmptyTitle>
+      <EmptyTitle className="text-lg">暂时没有匹配的机会</EmptyTitle>
       <EmptyDescription>
-        当前来源尚未收录符合这些条件的公告，不代表没有招聘。可切换地点范围，或清除岗位方向、学历和关键词限制。
+        {filters.radarFocus !== 'none'
+          ? '试试取消速选，保留城市和其他筛选条件。'
+          : '可以改用更短的关键词，或扩大工作地点范围。'}
       </EmptyDescription>
+      {filters.radarFocus !== 'none' && (
+        <Button onClick={() => onRelaxFilters({ ...filters, radarFocus: 'none' })}>
+          取消速选
+        </Button>
+      )}
+      {filters.query.trim() && (
+        <Button variant="outline" onClick={() => onRelaxFilters({ ...filters, query: '' })}>
+          仅清空关键词
+        </Button>
+      )}
       {selectedWorkCities(filters).length > 0 &&
         locationOptions
           .filter((option) => option.scope !== filters.locationScope && option.count > 0)
@@ -69,7 +86,7 @@ export function JobsEmptyStates({
               variant="outline"
               onClick={() => onSelectLocationScope(option.scope)}
             >
-              另有 {option.count} 条匹配信息：{option.label}，点击查看
+              查看{option.label}的 {option.count} 条机会
             </Button>
           ))}
       <Button
@@ -86,7 +103,7 @@ export function JobsEmptyStates({
           );
         }}
       >
-        放宽条件，保留当前城市
+        {selectedWorkCities(filters).length ? '放宽条件，保留当前城市' : '重置筛选条件'}
       </Button>
     </Empty>
   );

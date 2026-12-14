@@ -271,6 +271,27 @@ try {
     assert.deepEqual(selectedWorkCities((await preferences(page)).filters), []);
     assert.equal((await preferences(page)).filters.salary, '全部');
   });
+  await run('discovery tabs filter deadlines and recent searches can be reused and cleared', {
+    rows: [{ ...jobA, deadline: new Date(Date.now() + 86400000).toISOString() }, jobB],
+  }, async ({ page }) => {
+    await complete(page);
+    const tabs = page.getByRole('group', { name: '机会速选' });
+    await tabs.getByRole('button', { name: '3 天内截止' }).click();
+    await page.locator('.result-count-num', { hasText: '1' }).waitFor();
+    assert.match(await page.locator('.opp-card').innerText(), /甲职位/);
+    await tabs.getByRole('button', { name: '全部机会' }).click();
+    const input = page.getByLabel('搜索岗位、企业或专业');
+    await input.fill('乙职位');
+    await input.press('Enter');
+    await page.locator('.opp-card', { hasText: '乙职位' }).waitFor();
+    await page.getByRole('button', { name: '清空搜索' }).click();
+    await page.getByRole('button', { name: '乙职位', exact: true }).click();
+    assert.equal(await input.inputValue(), '乙职位');
+    await page.getByRole('button', { name: '清空搜索' }).click();
+    await page.getByRole('button', { name: '清空记录' }).click();
+    assert.equal(await page.getByLabel('最近搜索').count(), 0);
+  });
+
   const event = fixtureJob({ id: B, source_id: 'pku-talks', kind: '宣讲会', company: '', title: '中粮集团校园宣讲会', cities: [], location_evidence: [],
     talk_event: { id: 'regression-event', date: '2099-11-01', start_time: '14:00', end_time: '16:00', school: '北京大学', city: '北京', venue: '英杰交流中心', url: 'https://example.org/event', status: 'scheduled', mode: 'offline', event_type: 'talk' } });
   await run('calendar preserves the known title when the company is empty', { rows: [jobA, event] }, async ({ page }) => {
@@ -293,6 +314,7 @@ try {
     await rail.locator('.agenda-event strong').waitFor();
     assert.equal(await rail.locator('.agenda-more').getAttribute('open'), null);
     await rail.getByLabel('参加活动城市').fill('北京');
+    await page.getByRole('option', { name: '北京', exact: true }).click();
     await rail.getByLabel('筛选宣讲学校').selectOption('北京大学');
     await rail.locator('.agenda-quick').getByRole('button', { name: '今天', exact: true }).click();
     await rail.locator('.plan-empty').waitFor();
@@ -329,6 +351,11 @@ try {
     assert.ok((await rail.locator('.agenda').boundingBox()).height < 320, 'One event must not reserve a large blank panel');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (output) await page.screenshot({ path: resolve(output, `calendar-${width}.png`), fullPage: false });
+    await rail.getByLabel('参加活动城市').fill('济南');
+    await page.getByRole('option', { name: '济南', exact: true }).click();
+    assert.equal(await rail.getByLabel('筛选宣讲学校').inputValue(), '');
+    await rail.getByRole('button', { name: '查看所有城市日程' }).click();
+    await rail.locator('.agenda-event strong').waitFor();
   });
   await run('multi-city hints name only cities matched by this job', { stored: { ...stored, filters: { ...defaultFilters, city: '全部城市', workCities: ['北京', '上海'] } } }, async ({ page }) => {
     await complete(page);

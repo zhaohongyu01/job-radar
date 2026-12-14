@@ -1,6 +1,6 @@
 'use client';
 
-import { Command, Radar, RefreshCw } from 'lucide-react';
+import { Command, Database, Radar, RefreshCw } from 'lucide-react';
 import type { Filters, Job, Personal } from '@/lib/jobs';
 import { WorkspaceSwitch } from '@/components/workspace-switch';
 import { PersonalReminders } from '@/components/personal-reminders';
@@ -32,8 +32,10 @@ function formatStatusTime(iso?: string | null): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  });
 }
 
 export function StatusButton({
@@ -73,8 +75,9 @@ export function StatusButton({
       className={`btn btn-ghost btn-sm status-btn ${!lastSuccessAt || stale ? 'is-stale' : ''}`}
       onClick={onClick}
       aria-label={`查看信息来源与更新状态（${label}）`}
-      title="查看信息来源与更新状态"
+      title={`查看信息来源与更新状态（${label}）`}
     >
+      <Database className="status-icon" size={15} />
       <span className="freshness-dot" aria-hidden="true" />
       <span className="status-btn-label">{label}</span>
     </button>

@@ -68,12 +68,19 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
     try { localStorage.setItem(AGENDA_STORAGE, JSON.stringify(next)); window.dispatchEvent(new Event(SYNC)); }
     catch { setNotice('本次筛选已生效，但浏览器未能保存安排设置。'); }
   };
-  const update = <K extends keyof AgendaFilters>(key: K, value: AgendaFilters[K]) => saveFilters({ ...filters, [key]: value });
+  const update = <K extends keyof AgendaFilters>(key: K, value: AgendaFilters[K]) => {
+    setAllTalks(false);
+    saveFilters({
+      ...filters,
+      ...(key === 'city' && value !== filters.city ? { school: '' } : {}),
+      [key]: value,
+    });
+  };
   const advancedLabels = [
     filters.range === 'custom' ? `${filters.dateFrom || '不限起日'} 至 ${filters.dateTo || '不限止日'}` : '',
     filters.mode !== 'all' ? ({ offline: '线下', online: '线上', hybrid: '线上＋线下', unknown: '形式待确认' }[filters.mode]) : '',
     filters.eventType !== 'all' ? EVENT_TYPES[filters.eventType] : '',
-    filters.includeOnline ? '含异地线上' : '', onlySaved ? '我的日程' : '',
+    filters.includeOnline ? '含异地线上' : '',
   ].filter(Boolean);
   const toggleSaved = (event: TalkEvent) => {
     const next = { ...saved, [event.id]: { saved: !saved[event.id]?.saved,
@@ -82,8 +89,13 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
     try { localStorage.setItem(EVENT_PERSONAL_STORAGE, JSON.stringify(next)); window.dispatchEvent(new Event(SYNC)); }
     catch { setNotice('活动收藏未持久保存，请导出备份。'); }
   };
-  const talks = useMemo(() => agendaEntries(jobs, personal, filters, now, saved, onlySaved), [jobs, personal, filters, now, saved, onlySaved]);
-  const schools = useMemo(() => [...new Set([...(coverage?.schools || []), ...jobs.flatMap((job) => (job.talk_events ?? (job.talk_event ? [job.talk_event] : [])).map((event) => event.school)), filters.school].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')), [jobs, coverage, filters.school]);
+  const cityTalks = useMemo(
+    () => agendaEntries(jobs, personal, { ...filters, school: '' }, now, saved, onlySaved),
+    [jobs, personal, filters, now, saved, onlySaved],
+  );
+  const schools = [...new Set([...cityTalks.map(({ event }) => event.school), filters.school].filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  const talks = filters.school ? cityTalks.filter(({ event }) => event.school === filters.school) : cityTalks;
   const displayed = allTalks ? talks : talks.slice(0, 4);
   const changes = talks.filter(({ event }) => saved[event.id]?.saved && eventChanged(event, saved[event.id]));
   const cityOptions = [...new Set(['全部城市', filters.city, ...loadedCities].filter(Boolean))];
@@ -112,7 +124,7 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
             )}
           </div>
         </div>
-        <p className="plan-caption">按举办地点 · 北京时间；与工作城市独立设置</p>
+        <p className="plan-caption">按举办城市筛选 · 北京时间</p>
         <div className="agenda-controls">
           <div className="agenda-primary">
           <div className="agenda-field">
@@ -158,12 +170,13 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
             </Combobox>
           </div>
           <label>学校<select aria-label="筛选宣讲学校" value={filters.school} onChange={(event) => update('school', event.target.value)}>
-            <option value="">全部高校（含地点待确认）</option>{schools.map((school) => <option key={school} value={school}>{school}</option>)}
+            <option value="">全部高校</option>{schools.map((school) => <option key={school} value={school}>{school}</option>)}
           </select></label>
           </div>
           <fieldset className="agenda-quick" aria-label="日程日期快捷筛选">
-            {([['all', '全部'], ['today', '今天'], ['week', '未来 7 天']] as const).map(([value, label]) =>
+            {([['all', '全部'], ['today', '今天'], ['week', '未来7天']] as const).map(([value, label]) =>
               <button key={value} type="button" aria-pressed={filters.range === value} onClick={() => update('range', value)}>{label}</button>)}
+            <button type="button" aria-pressed={onlySaved} title="我的收藏，含已结束或取消的场次" onClick={() => setOnlySaved(!onlySaved)}>已收藏</button>
           </fieldset>
           <details className="agenda-more">
           <summary>更多筛选{advancedLabels.length ? ` · ${advancedLabels.length} 项生效` : ''}</summary>
@@ -178,11 +191,10 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
             {Object.entries(EVENT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label></div>
           <label className="check-row"><input type="checkbox" checked={filters.includeOnline} onChange={(event) => update('includeOnline', event.target.checked)} />包含不限城市的线上活动</label>
-          <label className="check-row"><input type="checkbox" checked={onlySaved} onChange={(event) => setOnlySaved(event.target.checked)} />我的日程（含已结束 / 取消）</label>
           </div>
           </details>
           {!!advancedLabels.length && <div className="agenda-active"><span>{advancedLabels.join(' · ')}</span><button type="button" onClick={() => {
-            saveFilters({ ...defaultAgenda(filters.city), school: filters.school }); setOnlySaved(false);
+            saveFilters({ ...defaultAgenda(filters.city), school: filters.school });
           }}>清除附加筛选</button></div>}
         </div>
         {!!changes.length && <output className="plan-caption">已收藏的 {changes.length} 场活动发生改期、换地点或取消，请核对。</output>}
@@ -200,14 +212,20 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
         )}
         {notice && <output className="plan-caption">{notice}</output>}
         <p className="plan-caption">{filters.city === '全部城市' ? '全部城市包含地点待确认活动；可按学校筛选。' : agendaCoverageMessage(coverage?.cities[filters.city], now)}</p>
-        {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>{isPreview ? '近期日程预览中暂未命中当前筛选，完整索引同步后将自动更新。' : '当前条件下暂无已收录日程。地点待确认场次可切换“全部城市”并按学校找。'}</span></div> :
+        {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>{isPreview ? '近期日程预览中暂未命中当前筛选，完整索引同步后将自动更新。' : '当前条件下暂无已收录日程。'}</span>
+          {(filters.city !== '全部城市' || filters.school || filters.range !== 'all' || onlySaved || advancedLabels.length > 0) && (
+            <button type="button" className="text-btn" onClick={() => {
+              saveFilters(defaultAgenda('全部城市'));
+              setOnlySaved(false);
+            }}>查看所有城市日程</button>
+          )}</div> :
           <ol id={agendaId} className={`agenda${allTalks ? ' is-expanded' : ''}`}>
             {displayed.map(({ job, event }) => <li key={event.id}>
               <div className="agenda-date"><span>{Number(event.date.slice(5, 7))}月</span><strong>{event.date.slice(8)}</strong></div>
               <div className="agenda-event">
                 <button onClick={() => onDetail(job)}><strong>{eventDisplayTitle(job)}</strong><span>{event.start_time || '时间待确认'} · {event.school}</span><small><MapPin size={11} />{sanitizeVenueDisplay(event.venue, event.school) || '地点待核实'}</small></button>
                 <small>{EVENT_TYPES[event.event_type || 'unknown']} · {event.status === 'cancelled' ? '已取消' : event.mode === 'online' ? '线上' : event.mode === 'offline' ? '线下' : '形式待核实'}</small>
-                <small>入场：{event.access_policy || '原文未说明，请向学校核对'}</small>
+                {event.access_policy && <small>入场要求 {event.access_policy}</small>}
                 {eventChanged(event, saved[event.id]) && <small className="agenda-changed">安排有变化，请重新核对来源</small>}
                 <div className="agenda-event-actions">
                   <button type="button" aria-label={saved[event.id]?.saved ? '取消收藏活动' : '收藏活动'} onClick={() => toggleSaved(event)}><Bookmark size={12} />{saved[event.id]?.saved ? '已收藏' : '收藏场次'}</button>
@@ -234,7 +252,7 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
           <Download size={14} />
           {isPartial ? '索引未完整，重试后可导出' : isPreview ? '完整日程同步后可导出' : '导出当前日程到日历'}
         </button>
-        <p className="plan-caption">文件导入后不会自动同步改期。宣讲城市不等于工作城市，出发前核对原公告。</p>
+        <p className="plan-caption">出发前请向学校确认入场要求。导入日历后，改期不会自动同步。</p>
       </section>
       <p className="plan-privacy">收藏和投递跟进保存在当前浏览器；换设备前请导出备份。</p>
     </aside>

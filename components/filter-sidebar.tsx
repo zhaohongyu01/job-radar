@@ -189,6 +189,7 @@ export function FilterSidebar({
 }) {
   const cityListId = useId();
   const majorId = useId();
+  const [moreCities, setMoreCities] = useState(false);
   const [cityQuery, setCityQuery] = useState('');
   const [loadedCities, setLoadedCities] = useState<string[]>([]);
   const citiesRequestedRef = useRef(false);
@@ -253,14 +254,14 @@ export function FilterSidebar({
           <h2>筛选</h2>
           {activeCount > 0 && <span className="filter-active-badge">{activeCount} 项生效</span>}
         </div>
-        <button className="text-btn" aria-label="重置筛选" title="重置筛选" onClick={onReset}>
+        <button className="text-btn" aria-label="重置筛选" title="重置其他条件，保留工作城市" onClick={onReset}>
           <RotateCcw />
           重置
         </button>
       </div>
       <div className="field">
         <label className="field-label" htmlFor={cityListId}>
-          意向工作城市（可多选）
+          工作城市（可多选）
         </label>
         <div className="city-input-row">
           <Combobox<string>
@@ -285,7 +286,7 @@ export function FilterSidebar({
           >
             <ComboboxInput
               id={cityListId}
-              placeholder="输入城市名称后添加"
+              placeholder="搜索城市"
               onFocus={ensureCitiesLoaded}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !event.defaultPrevented && canAddCity) {
@@ -317,7 +318,7 @@ export function FilterSidebar({
           </button>
         </div>
         <fieldset className="quick-filter-pills" aria-label="热门城市快捷选择">
-          {QUICK_CITIES.map((city) => {
+          {(moreCities ? QUICK_CITIES : QUICK_CITIES.slice(0, 8)).map((city) => {
             const active = selectedCities.includes(city);
             const cnt = cityCounts?.[city];
             return (
@@ -335,6 +336,9 @@ export function FilterSidebar({
               </button>
             );
           })}
+          <button type="button" className="text-btn" aria-expanded={moreCities} onClick={() => setMoreCities(!moreCities)}>
+            {moreCities ? '收起' : '更多城市'}
+          </button>
         </fieldset>
         <div className="chip-row">
           {!selectedCities.length && <span className="filter-help">未限定城市，显示全部</span>}
@@ -360,7 +364,6 @@ export function FilterSidebar({
             </button>
           )}
         </div>
-        <small className="filter-help">按岗位工作地筛选；各城市的本地来源覆盖程度不同。</small>
       </div>
       <PillChoice
         label="招聘类型"

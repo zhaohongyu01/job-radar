@@ -433,7 +433,7 @@ export function ResultsToolbar({
                       : undefined
                   }
                 >
-                  （{toolbarStats.roleCount} 岗位 / {toolbarStats.noticeCount} 公告 / {toolbarStats.talkCount} 宣讲{groupCompanies ? ` · ${groupsCount} 组` : ''}）
+                  （{toolbarStats.roleCount} 岗位 / {toolbarStats.noticeCount} 公告{toolbarStats.talkCount > 0 && ` / ${toolbarStats.talkCount} 宣讲`}{groupCompanies ? ` · ${groupsCount} 组` : ''}）
                 </span>
                 {showCohortStat && (
                   <span className="result-cohort-stat">
@@ -459,24 +459,6 @@ export function ResultsToolbar({
                 {filters.salary !== '全部' && (
                   <span className="chip chip-brand">薪资 {filters.salary}</span>
                 )}
-                {filters.radarFocus !== 'none' && (
-                  <span className="focus-chip">
-                    <span>
-                      {filters.radarFocus === 'today' && '今日发布 / 收录'}
-                      {filters.radarFocus === 'supplement' && '补录机会'}
-                      {filters.radarFocus === 'urgent' && '3 天内截止'}
-                      {filters.radarFocus === 'change' && '近期变更'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onChange('radarFocus', 'none')}
-                      title="点击取消聚焦，查看全部"
-                      aria-label="取消聚焦"
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                )}
               </>
             )}
           </div>
@@ -490,19 +472,21 @@ export function ResultsToolbar({
             >
               只看未读
             </button>
-            <button
-              type="button"
-              className="toggle-chip toggle-chip-sm"
-              aria-pressed={filters.onlyNew}
-              onClick={() => onChange('onlyNew', !filters.onlyNew)}
-              title={
-                since && newCount > 0
-                  ? `全库有 ${newCount} 条自上次访问以来首次收录或内容变更；首次收录不代表刚发布`
-                  : undefined
-              }
-            >
-              新收录 / 变更
-            </button>
+            {(since || filters.onlyNew) && (
+              <button
+                type="button"
+                className="toggle-chip toggle-chip-sm"
+                aria-pressed={filters.onlyNew}
+                onClick={() => onChange('onlyNew', !filters.onlyNew)}
+                title={
+                  since && newCount > 0
+                    ? `全库有 ${newCount} 条自上次访问以来首次收录或内容变更；首次收录不代表刚发布`
+                    : undefined
+                }
+              >
+                上次访问后更新
+              </button>
+            )}
             <button
               type="button"
               className="toggle-chip toggle-chip-sm toggle-merge"
@@ -780,7 +764,7 @@ export function ResultsToolbar({
               </button>
             )}
             <button className="text-btn" onClick={onResetFilters}>
-              恢复默认
+              重置条件
             </button>
           </div>
         </div>

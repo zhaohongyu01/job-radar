@@ -214,6 +214,10 @@ function JobCardInner({
     Boolean(filters.validity && filters.validity !== 'all' && validity.status !== 'unconfirmed');
   const hydratedForCard = hydratedDetail?.id === job.id ? hydratedDetail : null;
   const activeChannelKey = channelSelection.jobId === job.id ? channelSelection.key : null;
+  const openDetails = () => {
+    if (activeChannelKey && onOpenChannels) onOpenChannels(job, activeChannelKey, false);
+    else onDetail(job);
+  };
   const channelState = useMemo(
     () => applyActiveChannel(hydratedForCard ?? job, activeChannelKey),
     [hydratedForCard, job, activeChannelKey],
@@ -390,11 +394,7 @@ function JobCardInner({
             <button
               type="button"
               className="opp-card-title-btn"
-              onClick={() =>
-                activeChannelKey && onOpenChannels
-                  ? onOpenChannels(job, activeChannelKey, false)
-                  : onDetail(job)
-              }
+              onClick={openDetails}
             >
               <HighlightText text={displayTitle} query={filters.query} />
             </button>
@@ -425,7 +425,7 @@ function JobCardInner({
             {job.cities.length > 4
               ? `${job.cities.slice(0, 3).join(' / ')} 等 ${job.cities.length} 城市`
               : locationSummary(job)}
-            {hasCityFilter && (
+            {hasCityFilter && (location !== 'exact' || workCities.length > 1 || job.cities.length > 1) && (
               <span className={'opp-loc-note' + (location === 'exact' ? ' is-exact' : '')}>
                 {location === 'exact'
                   ? `工作地含${matchedCityLabel}`
@@ -636,8 +636,11 @@ function JobCardInner({
         </div>
 
         <div className="opp-actions">
+          <button type="button" className="btn btn-ghost btn-sm job-detail-link" onClick={openDetails}>
+            详情
+          </button>
           <OutLink
-            className="btn btn-tonal btn-sm opp-apply-cta"
+            className={`btn btn-sm opp-apply-cta ${activeChannel.applicationUrl ? 'btn-primary' : 'btn-tonal'}`}
             url={effectiveApplyUrl}
             onOpen={() => {
               report('event', 'click_apply');
@@ -790,7 +793,7 @@ function samePersonalRecord(a?: PersonalRecord, b?: PersonalRecord): boolean {
 
 export const JobCard = memo(JobCardInner, (prev, next) => {
   const sameClock =
-    prev.job.talk_events?.length || next.job.talk_events?.length
+    prev.job.deadline || prev.job.talk_events?.length || next.job.talk_events?.length
       ? prev.now === next.now
       : prev.now === next.now || chinaDayStart(prev.now) === chinaDayStart(next.now);
   return (

@@ -151,13 +151,16 @@ export function useJobSnapshot({
         activateSnapshot(json);
       }
       if (json.index_shards?.length || supportedBrowseIndex(json)) {
+        // Keep progress live without rebuilding the result list for every shard.
+        let lastPreviewSize = 0;
         json.jobs = await loadIndexSnapshot(
           json,
           controller.signal,
           (jobs, total) => {
             if (!current()) return;
             setProgress({ loaded: jobs.length, total });
-            if (!dataRef.current) {
+            if (!dataRef.current && jobs.length < total && jobs.length >= lastPreviewSize * 2) {
+              lastPreviewSize = jobs.length;
               if (!previewActivated) {
                 activateSnapshot(json);
                 previewActivated = true;

@@ -13,8 +13,8 @@ import type { CardDensity, ViewMode } from '@/lib/browsing';
 
 export type DisplayBlock = JobGroup & { grouped: boolean };
 
-const DEFAULT_VISIBLE_ROLES = 12;
-const ROLE_BATCH_SIZE = 48;
+const DEFAULT_VISIBLE_ROLES = 4;
+const ROLE_BATCH_SIZE = 16;
 const CARD_BATCH_SIZE = 20;
 
 export interface GroupedResultsProps {
@@ -118,7 +118,7 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
   const currentRoleLimit = Math.max(baseRoleLimit, roleVisibleLimit ?? baseRoleLimit);
   const visibleRoles = filteredRoleItems.slice(0, currentRoleLimit);
   const remainingRoleCount = Math.max(0, filteredRoleItems.length - visibleRoles.length);
-  const rolesExpanded = !roleQuery && currentRoleLimit > DEFAULT_VISIBLE_ROLES;
+  const rolesExpanded = currentRoleLimit > baseRoleLimit;
 
   const remainingJobsCount = Math.max(0, group.jobs.length - 1);
   const shownExtraCards = Math.min(remainingJobsCount, extraCardsLimit);
@@ -198,9 +198,11 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
         </div>
       </div>
       <div className="opp-group-directory" aria-label={`${group.company}在招岗位速览`}>
-        {group.jobs.length >= DEFAULT_VISIBLE_ROLES && (
+        {roleItems.length > DEFAULT_VISIBLE_ROLES && (
           <div className="opp-group-directory-bar">
-            <span className="opp-group-directory-label">在招岗位</span>
+            <span className="opp-group-directory-label">
+              {roleQuery ? `匹配 ${filteredRoleItems.length} 个岗位` : '岗位速览'}
+            </span>
             <div className="opp-group-filter">
               <Search size={12} />
               <input
@@ -210,7 +212,7 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
                   setRoleQueryRaw(e.target.value);
                   setRoleVisibleLimit(null);
                 }}
-                placeholder="筛选本组岗位 / 城市 / 部门…"
+                placeholder="搜岗位、城市或部门"
                 aria-label={`筛选${group.company}在招岗位`}
               />
               {roleQueryRaw && (
@@ -227,39 +229,34 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
                 </button>
               )}
             </div>
+            {!roleQuery && (
+              <button
+                type="button"
+                className="opp-group-roles-btn"
+                aria-expanded={rolesExpanded}
+                onClick={() => setRoleVisibleLimit(rolesExpanded ? null : ROLE_BATCH_SIZE)}
+              >
+                {rolesExpanded ? '收起岗位' : '更多岗位'}
+                <ChevronDown size={13} />
+              </button>
+            )}
           </div>
         )}
         <div className="opp-group-role-list">
-          {group.jobs.length < DEFAULT_VISIBLE_ROLES && (
-            <span className="opp-group-directory-label">在招岗位</span>
-          )}
           {visibleRoles.map((roleItem, idx) => renderRoleChip(roleItem, idx))}
           {roleQuery && filteredRoleItems.length === 0 && (
             <span className="opp-group-role-empty">未找到匹配的本组岗位</span>
           )}
         </div>
-        {(remainingRoleCount > 0 || rolesExpanded) && (
+        {(rolesExpanded || (roleQuery && remainingRoleCount > 0)) && (
           <div className="opp-group-roles-actions">
             {remainingRoleCount > 0 && (
               <button
                 type="button"
                 className="opp-group-roles-btn"
-                onClick={() =>
-                  setRoleVisibleLimit((prev) => {
-                    const cur = Math.max(baseRoleLimit, prev ?? baseRoleLimit);
-                    return !roleQuery && cur <= DEFAULT_VISIBLE_ROLES
-                      ? Math.min(filteredRoleItems.length, ROLE_BATCH_SIZE)
-                      : Math.min(filteredRoleItems.length, cur + ROLE_BATCH_SIZE);
-                  })
-                }
+                onClick={() => setRoleVisibleLimit(currentRoleLimit + ROLE_BATCH_SIZE)}
               >
-                <span>
-                  {!roleQuery && currentRoleLimit <= DEFAULT_VISIBLE_ROLES
-                    ? filteredRoleItems.length > ROLE_BATCH_SIZE
-                      ? `展开更多岗位（+${Math.min(ROLE_BATCH_SIZE - DEFAULT_VISIBLE_ROLES, remainingRoleCount)} / 剩余 ${remainingRoleCount} 个）`
-                      : `展开其余 ${remainingRoleCount} 个岗位`
-                    : `继续加载 +${Math.min(ROLE_BATCH_SIZE, remainingRoleCount)} 个岗位（剩余 ${remainingRoleCount} 个）`}
-                </span>
+                <span>继续查看 · 还有 {remainingRoleCount} 个</span>
                 <ChevronDown size={12} />
               </button>
             )}

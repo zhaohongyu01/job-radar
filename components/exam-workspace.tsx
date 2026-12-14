@@ -125,6 +125,13 @@ export function ExamWorkspace() {
     };
   }, []);
 
+  function changePage(next: number) {
+    setPage(next);
+    const start = document.getElementById('exam-page-start');
+    start?.focus({ preventScroll: true });
+    start?.scrollIntoView({ block: 'start' });
+  }
+
   const resetPage = useCallback(() => setPage(1), []);
 
   const {
@@ -278,6 +285,7 @@ export function ExamWorkspace() {
       if (nextView === filters.view) return;
       const nextFilters = { ...filters, view: nextView };
       updateFilters({ view: nextView });
+      window.scrollTo(0, 0);
       if (typeof window !== 'undefined') {
         const newQuery = formatExamUrl({ filters: nextFilters, examId: linkedExamId, page: 1 });
         window.history.pushState(
@@ -700,13 +708,15 @@ export function ExamWorkspace() {
           <input
             ref={searchInputRef}
             type="search"
+            enterKeyHint="search"
             aria-label="搜索公告、单位、岗位或专业"
             placeholder="搜索公告、单位、岗位或专业"
             value={searchDraft}
             onChange={(e) => handleSearchInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 flushSearchQuery(searchDraft);
+                e.currentTarget.blur();
               }
             }}
           />
@@ -846,7 +856,7 @@ export function ExamWorkspace() {
           )}
 
           {filters.view !== 'tracker' && (
-            <div className="exw-results-head">
+            <div id="exam-page-start" tabIndex={-1} className="exw-results-head">
               <p className="exw-count">
                 共 <strong>{countReady ? listLength : '—'}</strong>{' '}
                 {isPositionListView ? '个岗位' : '条公告'}
@@ -1011,7 +1021,7 @@ export function ExamWorkspace() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={currentPage <= 1}
-                onClick={() => setPage(currentPage - 1)}
+                onClick={() => changePage(currentPage - 1)}
               >
                 <ChevronLeft size={14} />
                 上一页
@@ -1023,7 +1033,7 @@ export function ExamWorkspace() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={currentPage >= totalPages}
-                onClick={() => setPage(currentPage + 1)}
+                onClick={() => changePage(currentPage + 1)}
               >
                 下一页
                 <ChevronRight size={14} />

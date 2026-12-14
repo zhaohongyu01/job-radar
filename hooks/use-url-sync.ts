@@ -302,6 +302,8 @@ export function useUrlSync({
 
   // Reset conditions but keep the user's chosen work cities and current list.
   const resetFilters = useCallback(() => {
+    clearTimeout(queryTimer.current);
+    setQueryDraft('');
     setFilters((f) => resetJobFilters(f, ['city', 'workCities', 'view']));
     setPage(1);
   }, []);
@@ -321,8 +323,11 @@ export function useUrlSync({
       if (filters.view === 'all') discoveryFilters.current = filters;
       const nextFilters =
         view === 'all' ? { ...discoveryFilters.current, view: 'all' } : personalViewFilters(view);
+      clearTimeout(queryTimer.current);
+      setQueryDraft(nextFilters.query);
       setFilters(nextFilters);
       setPage(1);
+      window.scrollTo(0, 0);
       if (typeof window !== 'undefined') {
         const newQuery = formatUrlQuery(nextFilters, linkedJobId, requestedEmployerId, 1);
         const newUrl = `${window.location.pathname}${newQuery}${window.location.hash}`;
@@ -334,6 +339,8 @@ export function useUrlSync({
 
   const handleApplyBrowsing = useCallback(
     (browsing: { filters: Filters; viewMode: ViewMode; groupCompanies: boolean }) => {
+      clearTimeout(queryTimer.current);
+      setQueryDraft(browsing.filters.query);
       setFilters(browsing.filters);
       setViewMode(browsing.viewMode);
       setGroupCompanies(browsing.groupCompanies);

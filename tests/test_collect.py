@@ -197,10 +197,16 @@ class CollectionTests(unittest.TestCase):
                                  detail_timeout=1,detail_retries=0,detail_failure_limit=3)
             error_404 = urllib.error.HTTPError('https://example.com', 404, 'Not Found', {}, None)
             with patch.object(c,'sdei_list',return_value=(items,1)), \
-                 patch.object(c,'fetch',side_effect=error_404):
+                 patch.object(c,'fetch',side_effect=error_404) as fetch:
                 self.assertEqual(c.run(args),2)
             snapshot=json.loads((Path(temp)/'jobs.json').read_text(encoding='utf8'))
-            self.assertEqual(len(snapshot['jobs']),8)
+            state=json.loads((Path(temp)/'state.json').read_text(encoding='utf8'))
+            checked_urls = {call.args[0] for call in fetch.call_args_list}
+            missing = {c.item_id(i) for i in items if i['url'] in checked_urls}
+            self.assertGreaterEqual(len(missing), 3)
+            self.assertEqual({j['id'] for j in snapshot['jobs']}, {c.item_id(i) for i in items} - missing)
+            self.assertEqual({key for key,j in state['jobs'].items() if j.get('detail_verification') == 'failed'}, missing)
+            self.assertEqual({p['url'] for p in state['pending'][source['id']]}, {i['url'] for i in items})
             status=snapshot['sources'][0]
             self.assertGreater(status.get('detail_skipped', 0), 0)
             self.assertTrue(any('单源熔断' in error['reason'] for error in status.get('errors', [])))

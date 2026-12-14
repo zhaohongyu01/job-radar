@@ -35,7 +35,7 @@ from employer_identity import employer_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 TZ = dt.timezone(dt.timedelta(hours=8))
-LOCATION_LABEL = r'(?:工作地点|工作城市|岗位地点|工作地域|招聘地点|招聘机构|工作区域|意向工作地|意向城市|工作地|招聘城市|所属分行|所属分公司)'
+LOCATION_LABEL = r'(?:工作地点|工作地址|上班地点|上班地址|工作城市|岗位地点|工作地域|招聘地点|招聘机构|工作区域|意向工作地|意向城市|工作地|招聘城市|所属分行|所属分公司)'
 PROVINCES_LIST = list(PROVINCE_CITIES) + ['香港', '澳门', '台湾']
 
 try:
@@ -1561,13 +1561,18 @@ def domestic_status(location_evidence, cities):
     return 'unknown'
 
 
+_APPLICATION_LABEL = (r'(?:应聘网址|报名网址|投递网址|网申地址|招聘官网|招聘网申系统|招聘网站|招聘网址|报名系统|网上报名|'
+                      r'PC端|网申链接|网申入口|投递链接|投递渠道|投递简历|报名链接|报名入口|投递)')
+_APPLICATION_FIELD_RE = re.compile(_APPLICATION_LABEL + r'[：:\s（(】]*(https?://[^\s<>，。；（）」)"“”】]+)', re.I)
+_APPLICATION_FILE_RE = re.compile(r'\.(?:pdf|docx?|xlsx?|zip|rar|7z|png|jpe?g|gif|webp)$', re.I)
+
 _LABELLED_HEADING_RE = re.compile(
     r'^(?:[*★☆•·]\s*|(?:[一二三四五六七八九十\d]+[、.．)）]|[（(][一二三四五六七八九十\d]+[）)]|[【\[])\s*)?'
-    r'(?:报名时间|报名截止(?:时间|日期)?|投递截止(?:时间)?|网申截止(?:时间)?|报名日期|招聘截止日期|截止时间|应聘网址|报名网址|投递网址|网申地址|招聘官网|简历投递邮箱|投递邮箱|应聘邮箱)'
+    rf'(?:报名时间|投递时间|网申时间|报名截止(?:时间|日期)?|投递截止(?:时间)?|网申截止(?:时间)?|报名日期|招聘截止日期|截止时间|{_APPLICATION_LABEL}|简历投递邮箱|投递邮箱|应聘邮箱)'
     r'[】\]）)]*[：: ]*$'
 )
 _LABELLED_VALUE_RE = re.compile(
-    r'^(?:(?:即日起|自|截止(?:至|于|时间)?|截至|'
+    r'^(?:(?:即日起\s*(?:至|到|[—－～~-])?|自|截止(?:至|于|时间)?|截至|'
     r'(?:自(?:本)?公告(?:发布|公布)|自发布(?:本)?公告)(?:之日)?起?\s*(?:至|到))?'
     r'\s*20\d{2}[年./-]|https?://|[A-Za-z0-9._%+-]+@)'
 )
@@ -1605,9 +1610,11 @@ def _build_deadline_iso(year_i, month_i, day_i, h, mi):
 def deadline_candidates(text):
     candidates = []
     for line in labelled_lines(text):
-        if not re.search(r'报名时间|报名截止|报名有效期|投递截止|网申截止|报名日期|招聘截止日期|截止时间',line):
-            continue
         snippet = line[:360]
+        if '截止时间' in snippet:
+            snippet = re.sub(r'(?:年龄|工龄|工作经历|工作年限|服务期)(?:及各项资格)?(?:的)?(?:计算)?(?:的)?截止时间[^，,；;。]*', '', snippet)
+        if not re.search(r'报名时间|报名截止|报名有效期|投递时间|网申时间|投递截止|网申截止|报名日期|招聘截止日期|截止时间', snippet):
+            continue
         exam_cut = re.search(r'[，,；;。]\s*(?:笔试|面试|资格(?:初审|审查|复审)|体检|考察|录用)(?:时间|日期|安排)', snippet)
         if exam_cut:
             snippet = snippet[:exam_cut.start()]
@@ -1622,7 +1629,7 @@ def deadline_candidates(text):
         # Support abbreviated range end without repeated year, e.g. "2026年12月1日至12月27日24:00"
         tail = snippet[m.end():]
         range_end = re.match(
-            r'\s*(?:至|到|—|－|-|~|～)\s*(\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',
+            r'\s*(?:起\s*)?(?:至|到|—|－|-|~|～)\s*(\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',
             tail,
         )
         if range_end:
@@ -1630,9 +1637,13 @@ def deadline_candidates(text):
             end_mo_i, end_d_i = int(end_mo), int(end_d)
             end_year_i = year_i + 1 if end_mo_i < month_i else year_i
             year_i, month_i, day_i, h, mi = end_year_i, end_mo_i, end_d_i, end_h, end_mi
-        elif len(dates)==1 and not re.search(r'截止|截至|至|以前|之前|前结束',snippet[:m.end()+10]):
-            # A single start date without an end marker is not a deadline.
-            continue
+        elif len(dates) == 1:
+            # A trailing "起至招满" describes a start, not the end of the window.
+            if re.match(r'\s*(?:起|开始|开启|开通)', tail):
+                continue
+            if not (endpoints or re.search(r'截止|截至', snippet[:m.start()])
+                    or re.match(r'\s*(?:之前|以前|前|止|截止)', tail)):
+                continue
         try:
             value, precision = _build_deadline_iso(year_i, month_i, day_i, h, mi)
             if not value:
@@ -1655,7 +1666,7 @@ def extract_graduation_years(text):
     # graduation cohort.  Only retain explicit cohort/graduate wording here;
     # otherwise an announcement for the 2026 autumn campaign incorrectly
     # matches the 2026 graduation filter.
-    for m in re.finditer(r'(?<!\d)(20\d{2})\s*(?:[届屆]|应届|年应届|年(?:高校)?毕业|年度(?:校园招聘|校招)|(?=校园招聘|校招))', text):
+    for m in re.finditer(r'(?<!\d)(20\d{2})\s*(?:[届屆]|应届|年(?:高校|海内外|国内外|全日制|本科|硕士|博士|优秀)?应届|年(?:高校)?毕业|年度(?:校园招聘|校招)|(?=校园招聘|校招))', text):
         years.add(m.group(1))
     for m in re.finditer(r'(?<!\d)(20\d{2})\s*[-/、及与至和或]\s*(20\d{2})\s*[届屆]', text):
         years.add(m.group(1))
@@ -1725,7 +1736,7 @@ _RECRUIT_PORTAL_HOST_RE = re.compile(
     re.I,
 )
 _RECRUIT_LINK_LABEL_RE = re.compile(
-    r'网申|报名入口|报名网站|招聘网站|招聘官网|投递|应聘|在线报名|网上报名|招聘系统|报名系统|校招'
+    r'网申|^报名$|报名入口|报名网站|招聘网站|招聘官网|投递|应聘|在线报名|网上报名|招聘系统|报名系统|校招'
 )
 
 
@@ -1752,6 +1763,14 @@ def _is_past_cohort_recruitment_url(url, link_title, min_cohort):
     path_and_query = f'{parsed.path or ""}?{parsed.query or ""}'
     url_years = [int(y) for y in re.findall(r'(?<!\d)(202\d|2030)(?!\d)', path_and_query)]
     return bool(url_years and max(url_years) < min_cohort)
+
+
+def _text_application_url(value, source_url):
+    url = safe_url(value, source_url, True)
+    if (not url or url.rstrip('/') == source_url.rstrip('/')
+            or _APPLICATION_FILE_RE.search(urllib.parse.urlsplit(url).path)):
+        return None
+    return url
 
 
 def _extract_verified_link_application_urls(row, text):
@@ -1782,7 +1801,7 @@ def _extract_verified_link_application_urls(row, text):
         path = parsed.path or ''
         if not host or (source_host and host == source_host):
             continue
-        if re.search(r'\.(?:pdf|docx?|xlsx?|zip|rar|7z|png|jpe?g|gif|webp)$', path, re.I):
+        if _APPLICATION_FILE_RE.search(path):
             continue
         is_dedicated_ats = bool(_RECRUIT_PORTAL_HOST_RE.search(host))
         if path in ('', '/') and not parsed.query and not parsed.fragment and not is_dedicated_ats:
@@ -1794,7 +1813,7 @@ def _extract_verified_link_application_urls(row, text):
     return candidates
 
 
-def refine_facts(job):
+def refine_facts(job, *, fresh_detail=False):
     """Repair facts using explicit announcement evidence; retain source and collection history."""
     row=dict(job)
     text=row.get('body','')
@@ -1867,10 +1886,10 @@ def refine_facts(job):
     for line in labelled_lines(text):
         # Only repair whitespace immediately after a URL scheme, not arbitrary URL contents.
         line=re.sub(r'(https?://)[ \t]+',r'\1',line,flags=re.I)
-        m=re.search(r'(?:应聘网址|报名网址|投递网址|网申地址|招聘官网|投递)[：:\s（(]*(https?://[^\s<>，。；）)\"“”]+)',line,re.I)
-        if m:
-            url=safe_url(m[1],row.get('source_url',''),True)
-            if url: application.append(url)
+        for match in _APPLICATION_FIELD_RE.finditer(line):
+            url = _text_application_url(match[1], row.get('source_url') or '')
+            if url:
+                application.append(url)
         if re.search('报名|投递|简历|应聘',line):
             emails.extend(re.findall(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',line))
     # Filter out misleading past-cohort recruitment portal links (e.g. tjyh_2026 on a 2027 campaign).
@@ -1883,9 +1902,12 @@ def refine_facts(job):
     if min_cohort is not None and row.get('application_url') and _is_past_cohort_recruitment_url(row['application_url'], row.get('title'), min_cohort):
         row['application_url'] = None
     # Several distinct application paths require the original announcement to disambiguate.
-    if len(set(application))==1 and not _is_past_cohort_recruitment_url(application[0], row.get('title'), min_cohort):
+    # An explicit current notice can replace a stale probe URL, but offline
+    # reprojection must not overwrite a retained application link by guessing.
+    if ((fresh_detail or not row.get('application_url')) and len(set(application)) == 1
+            and not _is_past_cohort_recruitment_url(application[0], row.get('title'), min_cohort)):
         row['application_url']=application[0]
-    elif not row.get('application_url'):
+    elif not application and not row.get('application_url'):
         link_apps = _extract_verified_link_application_urls(row, text)
         if len(link_apps) == 1:
             row['application_url'] = link_apps[0]
@@ -1983,12 +2005,6 @@ def parse_sdei_position_detail(html, item, source):
 
     job['detail_verification'] = 'verified'
     job['structured'] = structured
-    if not job.get('application_url'):
-        for link in job.get('links', []):
-            if re.search(r'报名|投递|网申|应聘', link['title']):
-                job['application_url'] = safe_url(link['url'], item['url'], True)
-                if job['application_url']:
-                    break
     return job
 
 
@@ -2601,35 +2617,24 @@ def parse_detail(html, item, source):
         if url and node.attrs.get('src'):
             attachments.append({'title':'招聘图片（文字未自动识别）','url':url})
     for a in body.find('a'):
-        url=safe_url(a.attrs.get('href',''),item['url'])
+        url=safe_url(a.attrs.get('href',''),item['url'],True)
         if not url: continue
         name=clean(a.text()) or '查看链接'
-        if re.search(r'\.(pdf|xlsx?|docx?|zip|rar|png|jpg)(?:\?|$)',url,re.I) or re.search('附件|岗位表|报名表',name):
+        if _APPLICATION_FILE_RE.search(urllib.parse.urlsplit(url).path) or re.search('附件|岗位表|报名表',name):
             attachments.append({'title':name[:100],'url':url})
         else: links.append({'title':name[:100],'url':url})
-    # Explicit recruitment URL text is the current source of truth.  Probe
-    # records can carry an older structured URL, so let a newly published
-    # labelled URL replace it even when a fallback URL was already found.
-    m=re.search(r'(?:报名网址|投递网址|网申地址|招聘官网|应聘网址|招聘网申系统|招聘网站|报名系统|网上报名|PC端)[：:\s（(]*?(https?://[^\s<>，。；）)]+)',text,re.I)
-    if m:
-        explicit_url=safe_url(m[1],item['url'],True)
-        if explicit_url:
-            application_url=explicit_url
     if not application_url:
-        # Some bank notices place the recruitment URL in a sentence without
-        # a dedicated label (for example, “登录招聘网站 https://…”).  Accept
-        # only URLs on a line that clearly describes applying, and never use
-        # the announcement page itself as an application link.
+        # Unlabelled sentences are a fallback only when all routes agree.
+        candidates = set()
         for line in text.splitlines():
             if not re.search(r'报名|应聘|网申|投递|招聘网站|招聘网', line, re.I):
                 continue
-            for raw_url in re.findall(r'https?://[^\s<>，。；）)"“”]+', line, re.I):
-                candidate=safe_url(raw_url,item['url'],True)
-                if candidate and candidate.rstrip('/') != item['url'].rstrip('/'):
-                    application_url=candidate
-                    break
-            if application_url:
-                break
+            for raw_url in re.findall(r'https?://[^\s<>，。；（）」)"“”】]+', line, re.I):
+                candidate = _text_application_url(raw_url, item['url'])
+                if candidate:
+                    candidates.add(candidate)
+        if len(candidates) == 1:
+            application_url = candidates.pop()
     emails=[]
     for line in text.splitlines():
         if re.search('报名|投递|简历|应聘',line):
@@ -2661,7 +2666,7 @@ def parse_detail(html, item, source):
             'deadline':expires,'deadline_evidence':expires_text,'deadline_precision':precision,
             'application_url':application_url,'emails':emails,'attachments':attachments,'links':links[:20],
             'qr_attachment':bool(re.search(r'扫码|二维码',text)),
-            'excerpt':text[:300],'body':text[:18000], 'classification_note':'标签根据公告文字整理；具体岗位资格请核对原文。'})
+            'excerpt':text[:300],'body':text[:18000], 'classification_note':'标签根据公告文字整理；具体岗位资格请核对原文。'}, fresh_detail=True)
     raw_job['sectors'] = extract_job_sectors(
         raw_job['title'],
         raw_job.get('company', ''),
@@ -3267,6 +3272,8 @@ def merge(previous, incoming, now):
                    updated_at=now if changed or not old else old.get('updated_at', now), last_verified_at=now,
                    revision=old.get('revision', 1) + int(changed) if old else 1,
                    timeline=timeline, recent_change=recent_change, lifecycle_stage=stage)
+        if old and job.get('detail_verification') == 'failed':
+            row['last_verified_at'] = old.get('last_verified_at') or now
         if preserved_source_pub:
             row['source_published_at'] = preserved_source_pub
         result[job['id']] = row
@@ -4065,7 +4072,7 @@ def public_record(job):
         # generic ``工作地点`` evidence value carried by a historical record.
         work_text = re.sub(r'用人单位所在地[：:\s]*[^\n。；;]{0,160}', '', body_and_title)
         work_label = re.compile(
-            r'(?:工作地点|工作城市|岗位地点|工作地域|招聘地点|工作区域|意向工作地|意向城市|工作地|招聘城市|所属分行|所属分公司)[：:\s，、]*(.*)'
+            r'(?:工作地点|工作地址|上班地点|上班地址|工作城市|岗位地点|工作地域|招聘地点|工作区域|意向工作地|意向城市|工作地|招聘城市|所属分行|所属分公司)[：:\s，、]*(.*)'
         )
         work_lines = work_text.splitlines()
         work_values = []
@@ -4391,7 +4398,8 @@ def run(args):
         if source['id']=='nankai' and args.nankai_area:
             source['url']=f'https://career.nankai.edu.cn/correcruit/index/sel_area/{args.nankai_area}.html'
         prior_source = previous.get('sources', {}).get(source['id'], {})
-        prior_pending_urls = {i['url'] for i in queues.get(source['id'], []) if i.get('url')}
+        old_pending = {i['url']: i for i in queues.get(source['id'], []) if i.get('url')}
+        prior_pending_urls = set(old_pending)
         expired_pruned_urls = set()
         fetched_urls = set()
         reused_urls = set()
@@ -4729,7 +4737,7 @@ def run(args):
                     if item.get('identity',item['url']) not in known:
                         known.add(item.get('identity',item['url']))
                         if item.get('is_active_listing') or not item['published_at'] or item['published_at']>=cutoff:
-                            items.append(dict(item, detail_queued_at=next((old.get('detail_queued_at') for old in queues.get(source['id'], []) if old.get('url') == item['url']), None) or now))
+                            items.append(dict(item, detail_queued_at=old_pending.get(item['url'], {}).get('detail_queued_at') or now))
                 if source.get('adapter') == 'sdnu_graduate':
                     status['coverage'] = '已读取研究生校园招聘最新列表页；旧通知未追溯'
                     break
@@ -4921,7 +4929,6 @@ def run(args):
             # that have since moved beyond the first discovery pages.
             item_urls = {item['url'] for item in items}
             inventory_urls = set(item_urls)
-            old_pending = {item['url']: item for item in queues.get(source['id'], [])}
             for item in items:
                 old_item = old_pending.get(item['url'], {})
                 if (old_item.get('title') == item.get('title') and old_item.get('published_at') == item.get('published_at')
@@ -5126,20 +5133,23 @@ def run(args):
                     if not res.get('graduation_years') and prev.get('graduation_years'):
                         res['graduation_years'] = list(prev['graduation_years'])
                 return res
-            def add_list_fallback(item):
-                """Keep a new list discovery visible when its detail is unavailable."""
+            def add_list_fallback(item, *, missing_detail=False):
+                """Retain a new discovery; only publish links not confirmed missing."""
                 if requires_verified_detail(item):
                     return
                 identifier=item_id(item)
                 if identifier in previous['jobs']:
                     return
-                status['has_new_announcements'] = True
+                if not missing_detail:
+                    status['has_new_announcements'] = True
                 fallback=parse_detail(
                     '<div id="zoom">详情尚未读取，请打开原公告核对岗位、工作地点与报名要求。</div>',
                     item,
                     {'id':'fallback','name':source['name']},
                 )
                 fallback.update(source_id=source['id'],classification_note='仅核实列表标题和发布日期；详情与资格待核对。')
+                if missing_detail:
+                    fallback['detail_verification'] = 'failed'
                 persist_job(fallback, item, verified=False)
                 incoming.append(fallback)
 
@@ -5158,19 +5168,21 @@ def run(args):
                     return False
                 if not item.get('is_probe'):
                     defer_detail(item, dt.datetime.now(TZ), error)
-                # Transport failures do not invalidate a previously readable page.
-                # Only an explicit missing page or invalid detail body hides it.
-                invalid_detail = (isinstance(error, ValueError) or
-                                  isinstance(error, urllib.error.HTTPError) and error.code in (404, 410))
-                if (requires_verified_detail(item) or source.get('channel') == 'talks') and invalid_detail:
-                    old = previous['jobs'].get(item.get('target_id') or item_id(item))
-                    if old:
-                        hidden = dict(old, detail_verification='failed')
-                        if source.get('channel') == 'talks':
-                            hidden.update(event_verification='official_list', title=item['title'],
-                                          structured=item.get('structured', {}))
-                        persist_job(hidden, item, verified=False)
-                        incoming.append(hidden)
+                # A missing *known* URL invalidates the link, not the recruitment itself.
+                # Retain its facts and retry queue; transport failures do not hide it.
+                old = previous['jobs'].get(item_id(item))
+                missing = isinstance(error, urllib.error.HTTPError) and error.code in (404, 410)
+                missing_known = missing and old and old.get('source_url') == item['url']
+                strict = requires_verified_detail(item) or source.get('channel') == 'talks'
+                if old and (missing_known or strict and (missing or isinstance(error, ValueError))):
+                    hidden = dict(old, detail_verification='failed')
+                    if item.get('is_probe'):
+                        hidden['probe_attempt_at'] = now
+                    if source.get('channel') == 'talks':
+                        hidden.update(event_verification='official_list', title=item['title'],
+                                      structured=item.get('structured', {}))
+                    persist_job(hidden, item, verified=False)
+                    incoming.append(hidden)
                 status['detail_failed'] = status.get('detail_failed', 0) + 1
                 reason = str(error)[:200]
                 if item.get('is_probe'):
@@ -5179,12 +5191,10 @@ def run(args):
                         previous['jobs'][item['target_id']]['probe_attempt_at'] = now
                 else:
                     status['errors'].append({'url':item['url'],'reason':reason})
-                    add_list_fallback(item)
-                # A disappeared historical page is isolated. Repeated 404s on
-                # newly discovered URLs can instead indicate a broken adapter.
-                if item.get('is_probe'):
-                    return False
-                return True
+                    add_list_fallback(item, missing_detail=missing)
+                # Missing backlog URLs are isolated. Repeated 404s from the
+                # current list can still indicate a broken adapter.
+                return not (item.get('is_probe') or (missing_known and item['url'] not in inventory_urls))
 
             def record_detail_success(future, item):
                 status['detail_attempted'] = status.get('detail_attempted', 0) + 1

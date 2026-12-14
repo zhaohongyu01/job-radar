@@ -24,6 +24,58 @@ class DateFailureRegressions(unittest.TestCase):
         self.assertEqual(row['published_at'], '2026-10-12')
         self.assertIsNone(c.deadline('学历证书须在2025年12月31日前取得')[0])
 
+    def test_application_ranges_use_the_end_not_the_start_or_an_age_cutoff(self):
+        for line, expected in (
+            ('报名时间：2026年9月1日起至9月30日', '2026-09-30T23:59:59+08:00'),
+            ('投递时间\n2026年12月20日起至1月5日17时', '2027-01-05T17:00:00+08:00'),
+            ('2.报名时间：即日起—2026年10月8日24时', '2026-10-08T23:59:59+08:00'),
+            ('报名时间：2026年9月1日起至招满为止', None),
+            ('【投递截止时间】2026年8月14日开启网申投递通道，招满即止', None),
+            ('年龄计算的截止时间为2027年6月30日', None),
+            ('报名截止时间：2026年9月15日，年龄计算截止时间为2026年1月1日', '2026-09-15T23:59:59+08:00'),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(c.deadline(line)[0], expected)
+
+    def test_public_projection_recovers_explicit_cohort_city_and_apply_route(self):
+        row = {'title': '某公司2026年校园招聘', 'company': '某公司', 'source_id': 'sdu',
+               'source_url': 'https://school.example/notice/1',
+               'body': '面向2027年海内外应届毕业生\n总部位于北京\n上班地址：济南市历下区\n'
+                       '网申链接：\nhttps://join.example/#/job?id=135'}
+        public = c.public_record(row)
+        self.assertEqual(public['graduation_years'], ['2027'])
+        self.assertEqual(public['cities'], ['济南'])
+        self.assertEqual(public['application_url'], 'https://join.example/#/job?id=135')
+        self.assertEqual(c.public_record(public)['application_url'], public['application_url'])
+        known = 'https://join.example/#/preferred'
+        self.assertEqual(c.public_record(dict(row, application_url=known))['application_url'], known)
+
+    def test_apply_route_survives_anchor_and_ambiguous_or_attachment_links_stay_unpromoted(self):
+        source = {'id': 'fallback', 'name': '示例学校'}
+        item = {'title': '技术岗招聘', 'url': 'https://school.example/notice/1'}
+        direct = 'https://join.example/#/job?id=135'
+        for body, expected in (
+            (f'<a href="{direct}">网申入口</a>', direct),
+            ('报名网址：https://jobs.example/form.pdf?version=2', None),
+            ('投递链接：https://jobs.example/a，投递链接：https://jobs.example/b', None),
+            ('报名网址：https://school.example/notice/1', None),
+        ):
+            with self.subTest(body=body):
+                parsed = c.parse_detail(f'<div id="zoom">{body}</div>', item, source)
+                self.assertEqual(parsed['application_url'], expected)
+
+    def test_school_position_does_not_pick_the_first_of_two_application_routes(self):
+        source = next(s for s in c.SOURCES if s['id'] == 'lcu-positions')
+        item = {'url': 'https://school.gxjy.sdei.edu.cn/lcu/school/companyissueinfo/edit1/21597',
+                'title': '示例企业 · 技术岗'}
+        html = ('<div class="info-item"><strong>单位名称：</strong>示例企业</div>'
+                '<div class="info-item"><strong>职位描述：</strong>'
+                '<a href="https://join.example/#/job?id=1">报名</a>'
+                '<a href="https://join.example/#/job?id=2">网申入口</a></div>')
+        job = c.parse_sdei_position_detail(html, item, source)
+        self.assertIsNone(job['application_url'])
+        self.assertEqual(len(job['links']), 2)
+
     def test_transport_failures_preserve_verified_job_but_invalid_detail_hides_it(self):
         url = 'https://school.gxjy.sdei.edu.cn/lcu/school/companyissueinfo/edit1/21597'
         item = {'url': url, 'title': '测试公司 · 财务', 'kind': '具体岗位',

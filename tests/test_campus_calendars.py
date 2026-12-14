@@ -137,6 +137,8 @@ class CampusCalendarTests(unittest.TestCase):
             self.assertTrue(all(job['detail_verification'] == 'pending' for job in restored['jobs'].values()))
 
     def test_public_inline_recruitment_is_parsed_and_reused_without_a_detail_request(self):
+        # The list response is fake; neither pass should warm a real school portal.
+        self.enterContext(patch.object(c, 'warm_sdei_session'))
         item = event_item()
         structured = dict(item['structured'], id='inline1', fairName='甲公司2027校园招聘', companyName='甲公司',
             fairDetail='<div><p>招聘简章：2027届本科毕业生。工作地点：青岛。</p><p>简历投递：请核对原公告。</p>'

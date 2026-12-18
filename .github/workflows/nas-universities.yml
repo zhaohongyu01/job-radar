@@ -201,10 +201,11 @@ jobs:
 
       - name: Upload Shard State
         id: upload_shard
-        timeout-minutes: 3
+        timeout-minutes: 5
+        continue-on-error: true
         if: ${{ !cancelled() && steps.stage_shard.outcome == 'success' }}
         uses: actions/upload-artifact@v7
-        with:
+        with: &shard_upload
           name: collector-shard-universities-b
           if-no-files-found: error
           path: |
@@ -212,8 +213,19 @@ jobs:
             data/ci-report.json
           retention-days: 2
 
+      - name: Wait before retrying shard upload
+        if: ${{ !cancelled() && steps.upload_shard.outcome == 'failure' }}
+        run: sleep 20
+
+      - name: Retry Shard State upload
+        id: retry_upload
+        if: ${{ !cancelled() && steps.upload_shard.outcome == 'failure' }}
+        timeout-minutes: 5
+        uses: actions/upload-artifact@v7
+        with: *shard_upload
+
       - name: Clear checkpoint after successful upload
-        if: ${{ !cancelled() && steps.upload_shard.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.upload_shard.outcome == 'success' || steps.retry_upload.outcome == 'success') }}
         run: python3 -c "from pathlib import Path; import os; Path(os.environ['NAS_CHECKPOINT']).unlink(missing_ok=True)"
 
   quality:
@@ -298,6 +310,13 @@ jobs:
       - name: Report recovered shard after runner failure
         if: ${{ needs.collect.result == 'failure' && steps.download_shard.outcome == 'success' }}
         run: echo 'NAS 任务异常结束，已取回上传的分片。将检查已完成的来源与历史完整性，再决定是否发布。' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report NAS upload duration and throughput
+        if: ${{ !inputs.reuse_run_id }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/nas_queue.py upload
 
       - name: Explain missing universities shard
         if: ${{ failure() && steps.download_shard.outcome == 'failure' }}

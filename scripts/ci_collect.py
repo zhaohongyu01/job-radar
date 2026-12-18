@@ -388,6 +388,8 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
             label = '共享冷却跳过' if not source.get('errors') or source.get('request_diagnostic', {}).get('stage') == 'shared_cooldown' else '请求被拒绝'
         lines.append(f"| {name} | {label} | {source.get('pages', 0)} | {source.get('parsed', 0)} | {source.get('cached', 0)} | {source.get('probed', 0)} | {source.get('detail_failed', 0)} | {source.get('detail_skipped', 0)} | {source.get('pending_details', 0)} | {source.get('elapsed_seconds', 0)} | {len(source.get('errors', []))} |")
     for source in sources:
+        if source.get('calendar_without_article'):
+            lines.extend(['', f"{source['name']}：{source['calendar_without_article']} 场已有官方日程，暂无可用招聘正文，稍后复核。"])
         if source.get('head_scan_pages'):
             lines.extend(['', f"{source['name']}：最近最新页巡检 {source.get('head_scan_at', '时间未记录')}，"
                           f"{source['head_scan_pages']} 页、该巡检解析 {source.get('head_scan_parsed', 0)} 条；"
@@ -930,6 +932,7 @@ def _collect_with_session(args, sdei_session_dir):
         active_sdei_schools=active_sdei_schools,
     )
     heads_remaining = sum(head for _, head in plan)
+    unused_drain_seconds = 0.0
     head_deadline = time.monotonic() + max(0, (deadline - time.monotonic()) * 0.70)
     for definition, head_only in plan:
         identifier = definition['id']
@@ -960,7 +963,10 @@ def _collect_with_session(args, sdei_session_dir):
             and current_pending_count >= 40
         )
         if use_drain_only:
-            budget = min(budget, 60.0)
+            # Transfer unused turns to large queues without borrowing from
+            # later schools, the latest-page pass or the shard deadline.
+            bonus = min(30.0, unused_drain_seconds) if current_pending_count >= 120 else 0.0
+            budget = min(budget, 60.0 + bonus)
         own_block = prior_source.get('blocked_until') if collector.block_applies_to_runner(prior_source, definition, explicit_runner) else None
         candidates = [t for t in (own_block, host_blocked_until.get(host)) if t]
         prior_blocked = max(candidates) if candidates else None
@@ -1078,6 +1084,8 @@ def _collect_with_session(args, sdei_session_dir):
             if sdei_reuse_cache_path and identifier in SDEI_REUSE_PILOT_SOURCES:
                 worker_args.sdei_reuse_cache = str(sdei_reuse_cache_path)
             result = run_source(definition, prior, worker_args, budget)
+            if use_drain_only:
+                unused_drain_seconds = max(0, unused_drain_seconds + 60.0 - (time.monotonic() - started_source))
             result_status = result['sources'][identifier]
             if head_only and result_status.get('pages', 0) > 0 and result_status.get('status') in {'ok', 'partial'}:
                 result_status['head_scan_pages'] = result_status['pages']

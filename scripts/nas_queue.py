@@ -57,6 +57,23 @@ def watch():
     note('无法确认本轮 NAS 排队状态，未强制中断任务。', 'warning')
 
 
+def report_upload():
+    job = job_for_attempt()
+    uploads = [s for s in (job or {}).get('steps', [])
+               if s['name'] in ('Upload Shard State', 'Retry Shard State upload') and s.get('started_at')
+               and s.get('completed_at') and s['conclusion'] != 'skipped']
+    if not uploads or uploads[-1]['conclusion'] != 'success':
+        return
+    artifact = next(a for a in json.loads(api('artifacts'))['artifacts']
+                    if a['name'] == 'collector-shard-universities-b')
+    elapsed = [(datetime.fromisoformat(s['completed_at']) - datetime.fromisoformat(s['started_at'])).total_seconds()
+               for s in uploads]
+    size = artifact['size_in_bytes']
+    speed = f"{size / 1024 / elapsed[-1]:.1f} KiB/s" if elapsed[-1] > 0 else '不足 1 秒'
+    note(f"NAS 分片 {size / 1048576:.2f} MiB，上传 {len(uploads)} 次，"
+         f"上传步骤耗时 {' / '.join(f'{t:.0f}' for t in elapsed)} 秒，最后一次平均 {speed}。")
+
+
 def failure_reason(job):
     steps = job.get('steps', [])
     for step in steps:
@@ -65,7 +82,7 @@ def failure_reason(job):
     failed = next((s['name'] for s in reversed(steps) if s['conclusion'] == 'failure'), '')
     if failed == 'Stage completed sources from persistent volume':
         return 'NAS 无法读取采集断点，请检查 runner-state 卷。'
-    if failed == 'Upload Shard State':
+    if failed in ('Upload Shard State', 'Retry Shard State upload'):
         return 'NAS 上传采集结果失败，请检查 GitHub 产物服务和代理。'
     if failed == 'Collect universities on NAS':
         return '高校采集进程报错，请查看采集步骤。'
@@ -79,5 +96,7 @@ def failure_reason(job):
 if __name__ == '__main__':
     if sys.argv[1] == 'watch':
         watch()
+    elif sys.argv[1] == 'upload':
+        report_upload()
     elif sys.argv[1] == 'diagnose':
         note(failure_reason(job_for_attempt() or {}) + ' 本次未合并或发布。', 'warning')

@@ -2424,6 +2424,10 @@ class SourceDetailExpired(ValueError):
     """The official detail endpoint explicitly declares this information expired."""
 
 
+class TalkWithoutRecruitment(ValueError):
+    """The school lists a talk but provides no usable recruitment article."""
+
+
 def parse_detail(html, item, source):
     root=Tree(html).root
     metas={n.attrs.get('name','').lower():n.attrs.get('content','') for n in root.find('meta')}
@@ -2446,7 +2450,7 @@ def parse_detail(html, item, source):
                       and re.search(r'招聘对象|招聘岗位|岗位及专业|招聘简章|招聘需求', n.text())
                       and re.search(r'工作地点|简历投递|投递简历|投递方式|投递邮箱|招聘流程|网申|应聘方式|应聘流程', n.text())]
         if not candidates:
-            raise ValueError('talk detail missing recruitment content')
+            raise TalkWithoutRecruitment('talk detail missing recruitment content')
         body = root if inline_calendar else min(candidates, key=lambda n: len(n.text()))
         title = item['title']
         match = re.search(r'单位名称\s*[：:]\s*([^\n]+)', page_text)
@@ -4624,20 +4628,27 @@ def run(args):
                         if page == 1 or page <= status.get('_scu_offline_total', 1):
                             sides_attempted += 1
                             try:
-                                off_items, off_total = scu_calendar(fetch(offline_url, referer=scu_base), source, mode='offline')
+                                off_items, off_total = scu_calendar(fetch(offline_url, referer=scu_base,
+                                    request_stage='scu_offline_list'), source, mode='offline')
                                 if page == 1:
                                     status['_scu_offline_total'] = off_total
                             except Exception as exc:
+                                # A host-wide rejection makes the next request a
+                                # local cooldown hit, hiding the actual HTTP status.
+                                if getattr(exc, 'code', None) in {403, 420, 429, 483} or isinstance(exc, collector_runtime.HostPaused):
+                                    raise
                                 last_exc = exc
                                 side_errors.append({'url': offline_url, 'reason': f'线下列表采集失败：{str(exc)[:180]}'})
                         if page == 1 or page <= status.get('_scu_online_total', 1):
                             sides_attempted += 1
                             try:
-                                on_items, on_total = scu_calendar(fetch(online_url, referer=scu_base), source, mode='online')
+                                on_items, on_total = scu_calendar(fetch(online_url, referer=scu_base,
+                                    request_stage='scu_online_list'), source, mode='online')
                                 if page == 1:
                                     status['_scu_online_total'] = on_total
                             except Exception as exc:
-                                last_exc = exc
+                                if last_exc is None or not isinstance(exc, collector_runtime.HostPaused):
+                                    last_exc = exc
                                 side_errors.append({'url': online_url, 'reason': f'线上列表采集失败：{str(exc)[:180]}'})
                         if side_errors and len(side_errors) >= max(1, sides_attempted):
                             if page == 1:
@@ -5154,6 +5165,14 @@ def run(args):
                 incoming.append(fallback)
 
             def record_detail_failure(item, error):
+                if (isinstance(error, TalkWithoutRecruitment) and source.get('adapter') == 'sdei'
+                        and item['url'] in inventory_urls
+                        and extract_talk_event(dict(item, id=item_id(item)))):
+                    # calendar_record already saved the official listing. A
+                    # missing article cannot invalidate the event or verify a job.
+                    item['detail_retry_after'] = (dt.datetime.now(TZ) + dt.timedelta(hours=24)).isoformat(timespec='seconds')
+                    status['calendar_without_article'] = status.get('calendar_without_article', 0) + 1
+                    return False
                 if isinstance(error, SourceDetailExpired):
                     old = previous['jobs'].get(item.get('target_id') or item_id(item))
                     closed = dict(old) if old else parse_detail('<div id="zoom">来源明确提示该信息已过期。</div>', item, {'id': 'fallback', 'name': source['name']})
@@ -5233,7 +5252,7 @@ def run(args):
 
             def checkpoint_progress():
                 completed = status.get('detail_attempted', 0) + status.get('detail_skipped', 0)
-                if completed and completed % 10 == 0:
+                if completed and (completed % 10 == 0 or (drain_queue_only and consecutive_failures)):
                     atomic_json(data_dir/'checkpoint.json',{'run_at':now, 'source':status,
                                 'pending':list(queued_by_url.values()), 'inventory_complete':inventory_complete,
                                 'inventory_ids':sorted(inventory_ids),

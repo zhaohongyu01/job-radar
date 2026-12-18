@@ -249,6 +249,14 @@ class FreshnessTests(unittest.TestCase):
         self.assertEqual(prioritize_details([past, upcoming], {})[0], upcoming)
         self.assertNotEqual(listing_signature(upcoming), listing_signature(dict(upcoming, structured={**upcoming['structured'], 'fairAddress': '新报告厅'})))
 
+    def test_drain_interleaves_old_failures_without_blocking_untried_details(self):
+        now = dt.datetime(2026, 11, 2, 12, tzinfo=c.TZ)
+        failed = [dict(url=f'old/{i}', detail_queued_at='2026-10-01T00:00:00+08:00',
+                       detail_failures=4) for i in range(6)]
+        fresh = [dict(url=f'new/{i}', detail_queued_at='2026-10-20T00:00:00+08:00') for i in range(8)]
+        scheduled = prioritize_details(failed + fresh, {}, now, oldest_first=True)
+        self.assertEqual(scheduled, fresh[:4] + failed[:1] + fresh[4:] + failed[1:])
+
     def test_old_due_details_get_bounded_recovery_slots_without_discarding_new_work(self):
         now = dt.datetime(2026, 11, 2, 12, tzinfo=c.TZ)
         fresh = [{'url': f'https://example.test/new/{n}', 'published_at': '2026-11-02',

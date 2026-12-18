@@ -17,6 +17,18 @@ import nas_queue
 
 @patch.dict(os.environ, GITHUB_STEP_SUMMARY='')
 class NasRecovery(unittest.TestCase):
+    def test_upload_reports_successful_retry_throughput(self):
+        steps = [dict(name=name, conclusion=result, started_at='2026-12-18T01:00:00Z',
+                      completed_at='2026-12-18T01:00:10Z') for name, result in
+                 [('Upload Shard State', 'failure'), ('Retry Shard State upload', 'success')]]
+        artifact = dict(name='collector-shard-universities-b', size_in_bytes=1048576)
+        with patch.object(nas_queue, 'job_for_attempt', return_value={'steps': steps}), \
+                patch.object(nas_queue, 'api', return_value=json.dumps({'artifacts': [artifact]})), \
+                patch.object(nas_queue, 'note') as note:
+            nas_queue.report_upload()
+        self.assertIn('上传 2 次', note.call_args.args[0])
+        self.assertIn('102.4 KiB/s', note.call_args.args[0])
+
     def test_interrupted_shard_survives_clean_checkout_and_new_cloud_generation(self):
         sources = [{'id': sid, 'name': sid, 'url': 'https://example.org'} for sid in ('nankai', 'upc')]
         stamp = '2026-12-18T00:50:00+08:00'

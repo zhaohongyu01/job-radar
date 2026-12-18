@@ -36,6 +36,18 @@ class CampusCalendarTests(unittest.TestCase):
             pages=5, days=30, refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1,
             probe_budget=10, state_only=True, head_only=True), **overrides))
 
+    def test_official_talk_without_article_keeps_event_and_defers_detail(self):
+        with TemporaryDirectory() as tmp, patch.object(c, 'sdei_list', return_value=([event_item()], 1)), \
+                patch.object(c, 'fetch', return_value='<div>宣讲时间：14:00</div>'):
+            c.run(self.args(tmp, head_only=False))
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+        job, = state['jobs'].values()
+        self.assertEqual(job['event_verification'], 'official_list')
+        self.assertEqual(job['detail_verification'], 'pending')
+        self.assertEqual(state['sources']['ujn-talks']['calendar_without_article'], 1)
+        self.assertFalse(state['sources']['ujn-talks'].get('detail_failed'))
+        self.assertTrue(state['pending']['ujn-talks'][0]['detail_retry_after'])
+
     def test_sdu_weekly_calendar_keeps_full_dates_and_empty_days(self):
         html = '''<input id="weekI" value="0"><li class="xjhli"></li><li class="xjhli">
             <a onclick="viewXjhxx('abc123')">某企业宣讲会</a>

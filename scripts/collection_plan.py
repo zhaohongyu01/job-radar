@@ -189,8 +189,9 @@ def prioritize_details(items, jobs, now=None, *, oldest_first=False):
             recovery.append(item)
         else:
             primary.append(item)
-    # Oldest queued item gets the recovery slot; stable ties use existing rank.
-    recovery.sort(key=lambda item: item.get('detail_queued_at') or '')
+    # Within a failure tier, serve the oldest discovery first. Sorting only by
+    # age let the same six broken URLs trip the circuit before any new detail.
+    recovery.sort(key=lambda item: (int(item.get('detail_failures') or 0), item.get('detail_queued_at') or ''))
     recovery = deque(recovery)
     scheduled = []
     if oldest_first and recovery:
@@ -199,4 +200,16 @@ def prioritize_details(items, jobs, now=None, *, oldest_first=False):
         scheduled.extend(primary[start:start + 4])
         if recovery:
             scheduled.append(recovery.popleft())
-    return scheduled + list(recovery) + ended
+    ordered = scheduled + list(recovery)
+    if oldest_first:
+        # A queue-only turn has no fresh list to interleave. Keep one retry
+        # per five requests while there are still untried details.
+        untried = [item for item in ordered if not item.get('detail_failures')]
+        retries = deque(item for item in ordered if item.get('detail_failures'))
+        ordered = []
+        for start in range(0, len(untried), 4):
+            ordered.extend(untried[start:start + 4])
+            if retries:
+                ordered.append(retries.popleft())
+        ordered.extend(retries)
+    return ordered + ended

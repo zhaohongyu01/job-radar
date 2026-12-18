@@ -196,6 +196,24 @@ class ScuCalendarTests(unittest.TestCase):
         self.assertEqual(items, [])
         self.assertEqual(pages, 1)
 
+    def test_block_preserves_first_request_diagnostic(self):
+        stages = []
+        def fake_fetch(url, **kwargs):
+            if url.endswith('/robots.txt'):
+                return 'User-agent: *\nDisallow:\n'
+            stages.append(kwargs['request_stage'])
+            error = urllib.error.HTTPError(url, 403, 'Forbidden', {}, None)
+            c.request_diagnostic(error, url, kwargs['request_stage'], 'GET', 0)
+            raise error
+
+        with TemporaryDirectory() as tmp, patch.object(c, 'fetch', side_effect=fake_fetch), \
+                contextlib.redirect_stdout(io.StringIO()):
+            c.run(SimpleNamespace(data_dir=tmp, public_dir=tmp, sources='scu-talks', pages=2, days=30,
+                refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1, probe_budget=0, state_only=True))
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+        self.assertEqual(stages, ['scu_offline_list'])
+        self.assertEqual(state['sources']['scu-talks']['request_diagnostic']['http_status'], 403)
+
     def test_online_503_preserves_offline_events_and_marks_partial(self):
         def fake_fetch(url, **kwargs):
             if url.endswith('/robots.txt'):

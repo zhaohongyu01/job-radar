@@ -765,6 +765,39 @@ def run_source(definition, prior, args, budget):
         return state
 
 
+def restore_nas_progress(path, baseline, state, owned):
+    """Rebase unuploaded NAS changes per source, even after a daily cloud run."""
+    if not path.is_file():
+        return
+    try:
+        saved = read_json(path)
+        if (saved['delta_version'] != 1 or saved['source_pack'] != 'universities-b'
+                or set(saved['sources']) - owned or set(saved['pending']) - owned
+                or any(j['source_id'] not in owned for j in saved['jobs'].values())):
+            raise ValueError('incompatible checkpoint')
+        combine_states(saved)  # same record identity check as merge_shards
+        newer = {sid for sid, status in saved['sources'].items()
+                 if status.get('last_attempt_at', '') >
+                 baseline['sources'].get(sid, {}).get('last_attempt_at', '')}
+        jobs = {key: job for key, job in saved['jobs'].items()
+                if job['source_id'] in newer and
+                job['last_verified_at'] >= baseline['jobs'].get(key, {}).get('last_verified_at', '')}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        print('::warning::NAS 断点不可用，按本轮已校验的云端基线开始采集。')
+        return
+    if not newer:
+        return
+    state['jobs'].update(jobs)
+    state['sources'].update({sid: saved['sources'][sid] for sid in newer})
+    state['pending'].update({sid: queue for sid, queue in saved['pending'].items() if sid in newer})
+    state['last_run_at'] = max(state['last_run_at'], saved['last_run_at'])
+    message = f'NAS 恢复上次未上传的 {len(newer)} 个来源进度，带回 {len(jobs)} 条岗位变更。'
+    print(message, flush=True)
+    if os.getenv('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+            print(message, file=summary)
+
+
 def collect(args):
     """Isolate sources, persist pack deltas and leave public export to the merger."""
     args.data_dir.mkdir(parents=True, exist_ok=True)
@@ -775,6 +808,19 @@ def collect(args):
 def _collect_with_session(args, sdei_session_dir):
     baseline = read_json(args.data_dir / 'state.json')
     baseline['jobs'] = collector.repair_sdu_urls(baseline['jobs'])
+    source_pack = getattr(args, 'source_pack', '') or ''
+    selected = set(source_pack_ids(source_pack) if source_pack else filter(None, getattr(args,'sources','').split(',')))
+    state = {'jobs':{}, 'sources':{}, 'pending':{}, 'last_run_at':baseline['last_run_at'],
+             'delta_version':1, 'base_generation':baseline['last_run_at'], 'source_pack':source_pack}
+    checkpoint = getattr(args, 'nas_checkpoint', None)
+    progress_path = checkpoint or args.data_dir / 'state.json'
+    if checkpoint:
+        if source_pack != 'universities-b':
+            raise ValueError('NAS checkpoints require universities-b')
+        restore_nas_progress(checkpoint, baseline, state, selected)
+        # Use recovered queue cursors and details for scheduling and cache lookups.
+        for field in ('sources', 'pending', 'jobs'):
+            baseline[field].update(state[field])
     refresh_hours = max(1, int(getattr(args, 'refresh_hours', 72) or 72))
     reuse_now = dt.datetime.now(TZ)
     reuse_cutoff = (reuse_now - dt.timedelta(hours=refresh_hours)).isoformat(timespec='seconds')
@@ -786,8 +832,6 @@ def _collect_with_session(args, sdei_session_dir):
     sdei_reuse_cache_path = (Path(sdei_session_dir) / 'sdei_comid_cache.json') if sdei_session_dir else None
     if sdei_reuse_cache_path:
         atomic_json(sdei_reuse_cache_path, {'schema_version': 1, 'by_comid': sdei_comid_cache}, pretty=False)
-    source_pack = getattr(args, 'source_pack', '') or ''
-    selected = set(source_pack_ids(source_pack) if source_pack else filter(None, getattr(args,'sources','').split(',')))
     definitions = [source for source in SOURCES if not selected or source['id'] in selected]
     if not definitions or selected - {source['id'] for source in definitions}:
         raise ValueError('Unknown or empty source selection')
@@ -811,9 +855,7 @@ def _collect_with_session(args, sdei_session_dir):
     definitions = talks + others + schools
     talks_remaining = 180.0
     deadline = time.monotonic() + float(getattr(args, 'shard_budget', 1080))
-    state = {'jobs':{}, 'sources':{}, 'pending':{}, 'last_run_at':baseline['last_run_at'],
-             'delta_version':1, 'base_generation':baseline['last_run_at'], 'source_pack':source_pack}
-    atomic_json(args.data_dir / 'state.json', state)
+    atomic_json(progress_path, state, pretty=False)
     host_rejections = {}
     # Routine Sunday runs use the same rotation; history continues via cursors.
     # Only an explicit operator request expands the run to all schools.
@@ -940,7 +982,7 @@ def _collect_with_session(args, sdei_session_dir):
                     result = dict(prior, sources={identifier: status}, last_run_at=now)
                     combine_states(result)
                     state['sources'][identifier] = status
-                    atomic_json(args.data_dir / 'state.json', state)
+                    atomic_json(progress_path, state, pretty=False)
                     write_report(args.data_dir, 0 if all(s.get('status') in {'ok', 'deferred', 'blocked'} for s in state['sources'].values()) else 2,
                                  state, source_filter=selected, pack_name=source_pack, emit_summary=False)
                     continue
@@ -978,7 +1020,7 @@ def _collect_with_session(args, sdei_session_dir):
                     result = dict(prior, sources={identifier: status}, last_run_at=now)
                     combine_states(result)
                     state['sources'][identifier] = status
-                    atomic_json(args.data_dir / 'state.json', state)
+                    atomic_json(progress_path, state, pretty=False)
                     write_report(args.data_dir, 0 if all(s.get('status') in {'ok', 'deferred', 'blocked'} for s in state['sources'].values()) else 2,
                                  state, source_filter=selected, pack_name=source_pack, emit_summary=False)
                     continue
@@ -1136,7 +1178,7 @@ def _collect_with_session(args, sdei_session_dir):
         state['pending'].update(result.get('pending', {}))
         state['last_run_at'] = max(state['last_run_at'], result['last_run_at'])
         # A job-level interruption still leaves an uploadable delta after each source.
-        atomic_json(args.data_dir / 'state.json', state)
+        atomic_json(progress_path, state, pretty=False)
         write_report(args.data_dir, 0 if all(s.get('status') in {'ok', 'deferred', 'blocked'} for s in state['sources'].values()) else 2,
                      state, source_filter=selected, pack_name=source_pack, emit_summary=False)
     code = 0 if all(s.get('status') in {'ok', 'deferred', 'blocked'} for s in state['sources'].values()) else 2
@@ -1166,6 +1208,7 @@ if __name__ == '__main__':
     parser.add_argument('--history-days', type=int, choices=range(1,366), default=180, metavar='1..365')
     parser.add_argument('--sources', default='', help='comma-separated source ids for one collection shard')
     parser.add_argument('--source-pack', choices=sorted(SOURCE_PACKS), default='', help='predefined source pack for one collection shard')
+    parser.add_argument('--nas-checkpoint', type=Path, help='Persistent universities-b delta outside the checkout')
     parser.add_argument('--shards-dir', type=Path, default=ROOT / 'data' / 'shards', help='downloaded collector shard artifact directory')
     parser.add_argument('--expected-shards', default='', help='comma-separated source pack names expected during merge')
     parser.add_argument('--refresh-hours', type=int, default=72,

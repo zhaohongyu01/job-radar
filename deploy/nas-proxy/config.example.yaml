@@ -14,16 +14,20 @@ proxy-providers:
     proxy: DIRECT
     health-check:
       enable: true
-      url: https://www.gstatic.com/generate_204
-      interval: 600
+      url: https://github.com/robots.txt
+      interval: 120
       timeout: 5000
+      lazy: false
+      expected-status: 200
 proxy-groups:
   - name: GITHUB
-    type: url-test
+    type: fallback
     use: [subscription]
-    url: https://www.gstatic.com/generate_204
-    interval: 600
-    tolerance: 100
+    url: https://github.com/robots.txt
+    interval: 120
+    timeout: 5000
+    lazy: false
+    expected-status: 200
 rules:
   - DOMAIN-SUFFIX,sdei.edu.cn,DIRECT
   - DOMAIN-SUFFIX,github.com,GITHUB

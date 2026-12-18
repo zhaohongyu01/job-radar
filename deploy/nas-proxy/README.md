@@ -8,6 +8,15 @@
 
 当前订阅由 NAS 直连下载。若订阅本身不可访问或格式不兼容，需先解决订阅加载，代理不会凭空提供节点。日志可能含订阅信息，分享前请遮蔽。
 
+### 已有代理升级
+
+1. 确认 GitHub 的自托管 Runner 空闲，在绿联文件管理里备份原 `config.yaml`，备份也只留在 NAS。
+2. 保留原订阅地址、端口和网络规则。对照 [config.example.yaml](config.example.yaml) 替换 `subscription` 下的 `health-check` 和整个 `proxy-groups` 段。不要直接覆盖含真实订阅的文件。
+3. 新模板每 120 秒主动检查 GitHub，超时 5 秒，使用订阅顺序中第一个健康节点。订阅至少要有两个独立出口才有切换余地。检查不能证明所有 GitHub 子域均可访问。
+4. 保存后只重启 `job-radar-github-proxy`。查看初始化日志和 Runner 接单状态，在 NAS Universities Pipeline 手动勾选 `baseline_diagnostic` 验证基线传输。需要回退时恢复备份后重启代理。
+
+若 Runner 报 SSL 连接失败，按相同 UTC 时间对照代理日志。若访问 `*.actions.githubusercontent.com` 时持续出现上游节点 `dial tcp ... i/o timeout`，优先检查订阅出口是否可用，勿关闭证书校验。
+
 ## 2. 创建代理项目
 
 绿联 Docker → 项目 → 新建，选择该目录及 compose.yaml，启动。网络引用截图中已有的 `job-radar-runner_default`；如你后来改了原项目名称，应以 Docker 网络页面实际名称为准。

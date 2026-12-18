@@ -83,6 +83,23 @@ jobs:
             data/ci-baseline.json
           retention-days: 2
 
+  watch-nas-queue:
+    needs: [prepare-baseline]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Monitor NAS queue until a runner takes the job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAS_JOB: ${{ inputs.baseline_diagnostic && 'baseline-diagnostic' || 'collect' }}
+        run: python3 scripts/nas_queue.py watch
+
   baseline-diagnostic:
     needs: [prepare-baseline]
     if: ${{ !inputs.reuse_run_id && inputs.baseline_diagnostic }}
@@ -112,6 +129,8 @@ jobs:
     if: ${{ !inputs.reuse_run_id && !inputs.baseline_diagnostic }}
     runs-on: [self-hosted, linux, job-radar-nas]
     timeout-minutes: 45
+    env:
+      NAS_CHECKPOINT: /home/runner/state/job-radar/${{ github.repository_id }}/universities-b-v1.json
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -172,18 +191,30 @@ jobs:
             --source-pack universities-b --data-dir data --public-dir public \
             --freshness-first --pages 2 --days 30 --refresh-hours 72 --probe-budget 1 \
             --detail-timeout 8 --detail-retries 1 --detail-failure-limit 6 \
-            --source-budget 90 --shard-budget 1200
+            --source-budget 90 --shard-budget 1200 \
+            --nas-checkpoint "$NAS_CHECKPOINT"
+
+      - name: Stage completed sources from persistent volume
+        id: stage_shard
+        if: ${{ !cancelled() && (steps.collector.outcome == 'success' || steps.collector.outcome == 'failure') && hashFiles('data/ci-report.json') != '' }}
+        run: cp "$NAS_CHECKPOINT" data/state.json
 
       - name: Upload Shard State
+        id: upload_shard
         timeout-minutes: 3
-        if: ${{ always() && (steps.collector.outcome == 'success' || steps.collector.outcome == 'failure') && hashFiles('data/state.json') != '' }}
+        if: ${{ !cancelled() && steps.stage_shard.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: collector-shard-universities-b
+          if-no-files-found: error
           path: |
             data/state.json
             data/ci-report.json
           retention-days: 2
+
+      - name: Clear checkpoint after successful upload
+        if: ${{ !cancelled() && steps.upload_shard.outcome == 'success' }}
+        run: python3 -c "from pathlib import Path; import os; Path(os.environ['NAS_CHECKPOINT']).unlink(missing_ok=True)"
 
   quality:
     if: ${{ !inputs.baseline_diagnostic && (github.event_name != 'schedule' || vars.RUN_SCHEDULED_COLLECTION != 'false') }}
@@ -264,13 +295,21 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.reuse_run_id || github.run_id }}
 
-      - name: Report recovered shard after runner disconnect
+      - name: Report recovered shard after runner failure
         if: ${{ needs.collect.result == 'failure' && steps.download_shard.outcome == 'success' }}
-        run: echo 'NAS Runner 在结单阶段与服务端断联，但 collector-shard-universities-b 分片产物已完整上传，继续执行校验、合并与发布。' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'NAS 任务异常结束，已取回上传的分片。将检查已完成的来源与历史完整性，再决定是否发布。' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Explain missing universities shard
         if: ${{ failure() && steps.download_shard.outcome == 'failure' }}
-        run: echo '未找到已上传的 collector-shard-universities-b 分片产物；NAS 采集在上传产物前失败或中断，已终止合并与发布。' >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE: ${{ inputs.reuse_run_id }}
+        run: |
+          if [ -n "$REUSE" ]; then
+            echo '指定历史分片下载失败，请核对运行 ID 和产物保留期。未合并或发布。' >> "$GITHUB_STEP_SUMMARY"
+          else
+            python scripts/nas_queue.py diagnose
+          fi
 
       - name: Merge Universities Shard
         id: merge
@@ -337,4 +376,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes --package wrangler@4.92.0 wrangler deploy --config dist/server/wrangler.json --keep-vars
+        run: python scripts/deploy_workers.py

@@ -1,15 +1,16 @@
 # 绿联 DH4300 Plus：高校采集节点
 
 本配置面向 Linux ARM64、支持 Docker、全天开机的 DH4300 Plus。
-NAS 只运行 `universities-b`（17 所高校的公告和岗位通道），不构建网站、不部署 Cloudflare。
+高校采集工作流在 NAS 上运行 `universities-b`，网站构建和 Cloudflare 部署留在云端。
 不需要公网 IP、端口转发、NAS 管理账号交给 GitHub，也不需要把 node_modules 或整个项目复制到 NAS。
 
 ## 工作方式
 
-1. 主 Action 在 GitHub 准备本轮历史基线，其他五组来源仍由 GitHub 采集。
-2. 开启 NAS 模式后，高校分片触发独立的 `NAS Universities Collector` 工作流。
-3. NAS 获取主任务的准确代码提交及 `collector-baseline` 产物，使用国内网络采集。
-4. 高校增量产物返回 GitHub，原合并器检查基线版本、来源归属和历史完整性后部署。
+1. 独立的 `NAS Universities Pipeline` 在云端准备历史基线。主站日常采集另外五组来源。
+2. 云端 `watch-nas-queue` 在 NAS 接单后退出，排队超过 10 分钟告警，30 分钟仍未分配 Runner 时再次核实并请求取消本轮。取消权限仅授予云端监测任务。
+3. NAS 校验本轮高校基线后采集，每个来源结束时将增量原子写入持久卷内的 `/home/runner/state/job-radar/<仓库 ID>/universities-b-v1.json`。分片预算 1200 秒不变。
+4. 分片上传成功才清理本地断点。断线时，下一轮正常采集会将较新的来源进度、待采队列和岗位变更带入新基线，照常巡检最新页。正在执行但还未落盘的来源可能需要重采。不要删除 `runner-state` 卷。
+5. 云端按原规则验证基线、来源归属和历史完整性。静态文件上传遇到指定的临时 HTTP 错误时，等待 30 秒、90 秒各重试一次。上传成功但后续合并或发布失败时，可以用 `reuse_run_id` 复用仍有效的分片。
 
 网站访问仍是独立问题：这个配置不解决国内访问 workers.dev 的问题，也不依赖 NAS 能打开 workers.dev。
 
@@ -65,16 +66,10 @@ Runner 首次注册后保存在 Docker 专用命名卷中，支持 NAS 重启和
 先将本次代码和两个工作流提交并推送到默认分支；本说明不代表已推送。
 确认 GitHub Runners 页面出现 **ugreen-dh4300plus / Idle**，带有 `job-radar-nas` 标签。
 
-在 **Settings → Secrets and variables → Actions → Variables** 添加仓库变量：
+当前工作流直接使用 Runner 标签，无需设置旧变量 `UNIVERSITIES_B_RUNNER`。NAS 采集任务只使用仓库临时只读权限，不需要 Cloudflare 密钥。
 
-```text
-UNIVERSITIES_B_RUNNER = nas
-```
-
-不是 Secret，不要填入令牌。NAS 任务只得到本仓库的临时只读 GitHub 权限，不需要 Cloudflare 密钥。
-高校分片采用**独立流水线解耦架构**：
-- **高校专项流水线**（`.github/workflows/nas-universities.yml`）：每天北京时间 04:00、13:00（比主站提前 1 小时）或手动触发，直接在 NAS Runner 上执行 SDEI 17 所高校的直连采集与增量发布。
-- **主站日常流水线**（`.github/workflows/daily-collect.yml`）：每天北京时间 05:00、14:00 自动触发，5 个通用分类 100% 运行在 GitHub 云端，完全不受 NAS 在线状态影响，10~15 分钟准时发布。
+- 高校采集计划在北京时间 04:00、13:00 触发，来源范围见 `scripts/collect.py` 的 `universities-b`。
+- 主站其余五组来源计划在北京时间 05:00、14:00 触发，实际启动时间受 GitHub 调度影响。
 
 手动运行一次 **NAS Universities Pipeline** 进行首次验收。
 
@@ -88,8 +83,8 @@ UNIVERSITIES_B_RUNNER = nas
 
 ## 5. 离线、超时和回退
 
-- NAS 执行预算：单源预算 120 秒，分片总预算 1500 秒，Job 超时 45 分钟。
-- NAS 离线处理：若 NAS 离线，仅 `NAS Universities Pipeline` 会在 GitHub 队列中等待或超时，**主站流水线（daily-collect）完全不受任何影响**，照常按时更新发布其余 5 大分类并完整保留历史高校数据。
+- 单源预算 90 秒，分片总预算 1200 秒，NAS 接单后 Job 超时 45 分钟。
+- NAS 离线时，主站日常采集继续使用历史高校数据。检查 [GitHub 代理](../nas-proxy/README.md) 和 Runner 日志，恢复后新开一轮正常采集。
 - 诊断入口：在 `NAS Universities Pipeline` 的 Run workflow 中勾选“仅诊断 NAS 基线下载”，只在云端准备基线并在 NAS 测试下载与 SHA256 校验，不采详情不发布。
 
 ## 更新与维护

@@ -5287,7 +5287,10 @@ def run(args):
                 missing = isinstance(error, urllib.error.HTTPError) and error.code in (404, 410)
                 missing_known = missing and old and old.get('source_url') == item['url']
                 strict = requires_verified_detail(item) or source.get('channel') == 'talks'
-                if old and not strict and (missing_known or isinstance(error, EmptyAnnouncement)):
+                # HTTP failures in the detail queue still need its normal retry
+                # and publication guard. Historical probes have no queue entry.
+                if old and not strict and (isinstance(error, EmptyAnnouncement)
+                                           or (missing_known and item.get('is_probe'))):
                     marked = unavailable_announcement(old, now)
                     persist_job(marked, item, verified=False, terminal=True)
                     incoming.append(marked)

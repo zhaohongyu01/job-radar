@@ -2424,11 +2424,15 @@ class SourceDetailExpired(ValueError):
     """The official detail endpoint explicitly declares this information expired."""
 
 
+class EmptyAnnouncement(ValueError):
+    """A recognizable source template with no announcement fields."""
+
+
 class TalkWithoutRecruitment(ValueError):
     """The school lists a talk but provides no usable recruitment article."""
 
 
-def parse_detail(html, item, source):
+def parse_detail(html, item, source, *, fetched=False):
     root=Tree(html).root
     metas={n.attrs.get('name','').lower():n.attrs.get('content','') for n in root.find('meta')}
     structured=item.get('structured') or {}
@@ -2504,6 +2508,10 @@ def parse_detail(html, item, source):
         if not contents: raise ValueError('announcement body missing')
         body=contents[0]
         titles=root.find(cls='ggName')
+        if (titles and not clean(titles[0].text()) and body.find(id='zpxxtab')
+                and body.find(id='tdnr') and not any(clean(n.text()) or n.find('img') or n.find('a')
+                                                    for n in body.find(id='tdnr'))):
+            raise EmptyAnnouncement('山东大学返回空白招聘模板')
         title=clean(titles[0].text()) if titles else item['title']
         company=''
         dates=root.find(cls='ggTime')
@@ -2553,6 +2561,9 @@ def parse_detail(html, item, source):
             company = sdei_position_company(structured)
         published=(metas.get('pubdate') or item.get('published_at') or '')[:10] or None
     text=clean(body.text())
+    if (fetched and not text and body.attrs.get('id') == 'zoom'
+            and not any(body.find(tag) for tag in ('img', 'a', 'iframe', 'script', 'object', 'video'))):
+        raise EmptyAnnouncement('原公告的正文区域为空')
     if len(text)<30:
         text=(text+'\n公告文字较少或以图片展示，请打开原公告查看完整岗位与报名要求。').strip()
     combined=title+'\n'+text
@@ -2640,6 +2651,8 @@ def parse_detail(html, item, source):
         if len(candidates) == 1:
             application_url = candidates.pop()
     emails=[]
+    if source['id'] == 'sdu':
+        emails = sdu_submission_emails(text)
     for line in text.splitlines():
         if re.search('报名|投递|简历|应聘',line):
             emails.extend(re.findall(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',line))
@@ -2700,6 +2713,10 @@ def parse_detail(html, item, source):
         raw_job['talk_event'] = extract_talk_event(dict(raw_job, structured=structured))
     raw_job.update(employer_identity(raw_job))
     return enrich_job_with_positions(raw_job, positions)
+
+
+def sdu_submission_emails(text):
+    return re.findall(r'简历投递邮箱[：:\s]*([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})', text)
 
 
 def compute_lifecycle_stage(job, now_str):
@@ -3116,7 +3133,18 @@ def item_id(item):
     return item.get('target_id') or hashlib.sha256(item.get('identity', item['url']).encode()).hexdigest()[:20]
 
 
-LISTING_FIELDS = ('listing_status', 'listing_checked_at', 'listing_missing_count', 'listing_missing_at')
+LISTING_FIELDS = ('listing_status', 'listing_checked_at', 'listing_missing_count', 'listing_missing_at', 'source_unavailable')
+
+
+def unavailable_announcement(old, now):
+    row = dict(old, source_unavailable=True, listing_checked_at=now, probe_attempt_at=now)
+    last = old.get('listing_missing_at')
+    count = old.get('listing_missing_count') or 0
+    if not last or dt.datetime.fromisoformat(now) - dt.datetime.fromisoformat(last) >= dt.timedelta(hours=6):
+        row['listing_missing_at'] = now
+        count += 1
+    row.update(listing_missing_count=count, listing_status='withdrawn' if count >= 2 else 'unconfirmed')
+    return row
 LISTING_CHECK_REFRESH_SECONDS = 24 * 3600
 
 
@@ -3276,7 +3304,7 @@ def merge(previous, incoming, now):
                    updated_at=now if changed or not old else old.get('updated_at', now), last_verified_at=now,
                    revision=old.get('revision', 1) + int(changed) if old else 1,
                    timeline=timeline, recent_change=recent_change, lifecycle_stage=stage)
-        if old and job.get('detail_verification') == 'failed':
+        if old and (job.get('detail_verification') == 'failed' or job.get('source_unavailable')):
             row['last_verified_at'] = old.get('last_verified_at') or now
         if preserved_source_pub:
             row['source_published_at'] = preserved_source_pub
@@ -3475,7 +3503,8 @@ def _merge_job_into_parent(parent, job):
         field: value for field, value in job.items()
         if field not in {'duplicate_ids', 'duplicate_sources', 'primary_facts', 'fingerprint', 'content_fingerprint', 'details_available', 'search_text'}
     }
-    if (job.get('listing_checked_at') or '') > (parent.get('listing_checked_at') or ''):
+    if (not job.get('source_unavailable') and not parent.get('source_unavailable')
+            and (job.get('listing_checked_at') or '') > (parent.get('listing_checked_at') or '')):
         parent.update({field: job.get(field) for field in LISTING_FIELDS})
     job_url = job.get('source_url', '')
     if not job_url or job_url not in existing_urls or job['id'] not in existing_ids:
@@ -3683,7 +3712,7 @@ def _promote_preferred_campus_primary(parent):
     best_rank = None
     for idx, cand in enumerate(dup_sources):
         url = cand.get('url') or ''
-        if not url or not _is_sdufe_source_entry(cand):
+        if not url or not _is_sdufe_source_entry(cand) or (cand.get('facts') or {}).get('source_unavailable'):
             continue
         facts = cand.get('facts') if isinstance(cand.get('facts'), dict) else {}
         cand_title = cand.get('announcement_title') or facts.get('title') or cand.get('title') or ''
@@ -3856,7 +3885,20 @@ def deduplicate(jobs):
             result.append(item)
 
     for item in result:
-        _promote_preferred_campus_primary(item)
+        if not item.get('source_unavailable'):
+            _promote_preferred_campus_primary(item)
+        primary = item['primary_facts']
+        if primary.get('source_unavailable'):
+            # Keep the card ID and its original record for snapshot restoration.
+            options = [s for s in item['duplicate_sources'] if s.get('url') and s['url'] != item['source_url']
+                       and not s['facts'].get('source_unavailable') and s['facts'].get('listing_status') != 'withdrawn'
+                       and not str(s['facts'].get('classification_note') or '').startswith('仅核实')]
+            if options:
+                best = max(options, key=lambda s: s['facts'].get('last_verified_at') or '')
+                item['alternate_source_url'] = best['url']
+                item['alternate_source_name'] = best['source_name']
+                item['listing_status'] = best['facts'].get('listing_status') or 'unconfirmed'
+                item['lifecycle_stage'] = compute_lifecycle_stage(item, best['facts'].get('last_verified_at'))
 
     return result
 
@@ -4012,6 +4054,10 @@ def attach_talk_events(jobs):
 def public_record(job):
     """Recompute derived location labels from retained text, without advancing verification time."""
     row = {k:v for k,v in job.items() if k!='fingerprint'}
+    row.pop('alternate_source_url', None)
+    row.pop('alternate_source_name', None)
+    if row.get('source_id') == 'sdu' and not row.get('emails'):
+        row['emails'] = sdu_submission_emails(row.get('body') or '')
     # The SDEI list HTML has already been parsed into body, links and
     # attachments. Keep the original in collector state, not in every repost.
     structured = row.get('structured') or {}
@@ -4145,6 +4191,8 @@ def public_summary(job):
         'detail_verification','event_verification','publication_note','detail_verified_at','source_published_at',
     }
     row={k:v for k,v in job.items() if k not in heavy}
+    if job.get('emails'):
+        row['emails'] = job['emails'][:1]
     if job.get('positions'):
         row['position_matches'] = [{k: p[k] for k in ('name', 'city', 'majors', 'education', 'cohort') if k in p}
                                    for p in job['positions']]
@@ -5061,10 +5109,14 @@ def run(args):
             # Active announcement probe: inspect historical unexpired jobs for this source that need re-verification.
             today_str=dt.datetime.now(TZ).date().isoformat()
             recent_expiry_cutoff=(dt.datetime.now(TZ).date()-dt.timedelta(days=7)).isoformat()
-            probe_refresh_cutoff=(dt.datetime.now(TZ)-dt.timedelta(hours=args.refresh_hours)).isoformat() if args.refresh_hours else ''
+            probe_now = dt.datetime.now(TZ)
+            recent_day = (probe_now.date() - dt.timedelta(days=7)).isoformat()
+            urgent_day = (probe_now.date() + dt.timedelta(days=7)).isoformat()
             existing_urls={i.get('url') for i in items if i.get('url')}
             existing_ids={hashlib.sha256(i.get('identity',i['url']).encode()).hexdigest()[:20] for i in items if i.get('url')}
 
+            scanned_since = min((item['published_at'][:10] for item in items
+                                 if item['url'] in inventory_urls and item.get('published_at')), default='')
             probe_candidates=[]
             for j_id,old_job in previous.get('jobs',{}).items():
                 if old_job.get('source_id')!=source['id']: continue
@@ -5077,16 +5129,29 @@ def run(args):
                 is_active=(d_line is None) or (d_line>=today_str) or (d_line>=recent_expiry_cutoff)
                 if not is_active: continue
                 last_ver=old_job.get('last_verified_at','')
-                if probe_refresh_cutoff and last_ver and last_ver>=probe_refresh_cutoff: continue
-                probe_att=old_job.get('probe_attempt_at','')
-                if probe_refresh_cutoff and probe_att and probe_att>=probe_refresh_cutoff: continue
-                probe_candidates.append(old_job)
+                recheck = old_job.get('source_unavailable') and old_job.get('listing_status') == 'unconfirmed'
+                recent = (old_job.get('published_at') or '')[:10] >= recent_day
+                urgent = d_line and today_str <= d_line[:10] <= urgent_day
+                interval = args.refresh_hours
+                if recheck:
+                    interval = 6
+                elif recent or urgent:
+                    interval = min(interval, 24)
+                last_check = max(last_ver or '', old_job.get('probe_attempt_at') or '', old_job.get('listing_checked_at') or '')
+                if interval and last_check >= (probe_now-dt.timedelta(hours=interval)).isoformat(): continue
+                missing_recent = recent and scanned_since and old_job['published_at'][:10] > scanned_since
+                priority = 0 if recheck else 1 if missing_recent else 2 if recent or urgent else 3
+                probe_candidates.append((priority, last_check, old_job))
 
-            probe_candidates.sort(key=lambda j:j.get('last_verified_at') or '')
+            probe_candidates.sort(key=lambda v: v[:2])
             probe_budget=0 if (head_only or drain_queue_only) else getattr(args,'probe_budget',10)
             if source.get('channel') == 'talks':
                 probe_budget = 0  # refresh via calendar inventory instead of probing stale events
-            selected_probes=probe_candidates[:probe_budget]
+            selected_probes=[v[2] for v in probe_candidates[:probe_budget]]
+            if probe_budget > 1 and len(probe_candidates) > probe_budget:
+                oldest = min(probe_candidates, key=lambda v:v[1])[2]
+                if oldest not in selected_probes:
+                    selected_probes[-1] = oldest
             status['probed']=len(selected_probes)
 
             for p_job in selected_probes:
@@ -5109,6 +5174,9 @@ def run(args):
                     'is_probe': True,
                 })
 
+            # Reserve one early slot for a missing page before a long backlog.
+            if selected_probes and probe_candidates[0][0] <= 1:
+                remaining.insert(0, remaining.pop(-len(selected_probes)))
             detail_timeout = max(1, float(getattr(args, 'detail_timeout', 8) or 8))
             detail_retries = max(0, int(getattr(args, 'detail_retries', 1) or 0))
             detail_failure_limit = max(1, int(getattr(args, 'detail_failure_limit', 6) or 6))
@@ -5132,8 +5200,11 @@ def run(args):
                 html = item['inline_html'] if 'inline_html' in item else fetch(
                     item['url'], timeout=detail_timeout, retries=detail_retries
                 )
-                res = parse_detail(html, item, source)
+                res = parse_detail(html, item, source, fetched='inline_html' not in item)
                 old = previous['jobs'].get(item.get('target_id') or item_id(item))
+                if old and old.get('source_unavailable'):
+                    res.update(listing_status='active', listing_checked_at=now, listing_missing_count=0,
+                               source_unavailable=False)
                 if source['id'] == 'nankai' and old and old.get('classification_note') == '来源已明确提示信息过期，保留历史记录。':
                     # A readable page replaces the old explicit closure, but
                     # page readability alone is not evidence of being in hire.
@@ -5216,6 +5287,13 @@ def run(args):
                 missing = isinstance(error, urllib.error.HTTPError) and error.code in (404, 410)
                 missing_known = missing and old and old.get('source_url') == item['url']
                 strict = requires_verified_detail(item) or source.get('channel') == 'talks'
+                if old and not strict and (missing_known or isinstance(error, EmptyAnnouncement)):
+                    marked = unavailable_announcement(old, now)
+                    persist_job(marked, item, verified=False, terminal=True)
+                    incoming.append(marked)
+                    queued_by_url.pop(item['url'], None)
+                    status['unavailable_details'] = status.get('unavailable_details', 0) + 1
+                    return False
                 if old and (missing_known or strict and (missing or isinstance(error, ValueError))):
                     hidden = dict(old, detail_verification='failed')
                     if item.get('is_probe'):
@@ -5233,7 +5311,7 @@ def run(args):
                         previous['jobs'][item['target_id']]['probe_attempt_at'] = now
                 else:
                     status['errors'].append({'url':item['url'],'reason':reason})
-                    add_list_fallback(item, missing_detail=missing)
+                    add_list_fallback(item, missing_detail=missing or isinstance(error, EmptyAnnouncement))
                 # Missing backlog URLs are isolated. Repeated 404s from the
                 # current list can still indicate a broken adapter.
                 return not (item.get('is_probe') or (missing_known and item['url'] not in inventory_urls))

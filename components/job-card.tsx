@@ -53,7 +53,7 @@ import { extractSalary } from '@/lib/salary-display';
 import { EmployerEntry } from '@/components/employer-workspace';
 import { APPLICATION_STAGES } from '@/lib/personal-records';
 import { cardSummaryFor } from '@/lib/card-summary';
-import { applyActiveChannel } from '@/lib/job-sources';
+import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
 
 export { extractSalary } from '@/lib/salary-display';
 
@@ -228,18 +228,8 @@ function JobCardInner({
   const hasMultipleSources = totalSourceCount > 1;
   const effectiveSourceName = activeChannel.sourceName || job.source_name;
   const effectiveSourceUrl = activeChannel.url || job.source_url;
-  const effectiveApplyUrl = activeChannel.isPrimary
-    ? job.application_url || effectiveSourceUrl
-    : activeChannel.applicationUrl || effectiveSourceUrl;
-  const effectiveApplyLabel = activeChannel.isPrimary
-    ? job.application_url
-      ? '前往投递'
-      : job.provenance === '第三方线索'
-        ? '查看线索'
-        : '查看原公告'
-    : activeChannel.applicationUrl
-      ? '前往投递'
-      : '查看该源公告';
+  const { url: effectiveApplyUrl, label: effectiveApplyLabel } = announcementAction(job, activeChannel);
+  const unavailable = activeChannel.isPrimary && job.source_unavailable;
 
   const handleSourcesOpenChange = (nextOpen: boolean) => {
     setSourcesOpen(nextOpen);
@@ -288,15 +278,16 @@ function JobCardInner({
     return [...new Set(matchingPositions.map((position) => position.name).filter(Boolean))].slice(0, 3);
   }, [filters.query, filters.major, matchingPositions]);
 
-  const directEmail = job.emails?.[0];
+  const directEmail = (hydratedForCard ?? job).emails?.[0];
   const [copiedEmail, setCopiedEmail] = useState(false);
   const handleCopyEmail = (e: MouseEvent) => {
     e.stopPropagation();
     if (directEmail) {
+      if (!navigator.clipboard) return openDetails();
       void navigator.clipboard.writeText(directEmail).then(() => {
         setCopiedEmail(true);
         setTimeout(() => setCopiedEmail(false), 2000);
-      });
+      }).catch(openDetails);
     }
   };
 
@@ -449,7 +440,9 @@ function JobCardInner({
           </li>
           <li className={`opp-fact-deadline ${deadlineState}`}>
             <Clock3 />
-            {job.deadline ? (
+            {unavailable ? (
+              <span>{job.alternate_source_url ? '原公告不可用 · 另有来源' : job.listing_status === 'withdrawn' ? '原公告已失效' : '原公告暂不可用 · 待复核'}</span>
+            ) : job.deadline ? (
               <span>
                 <strong>{expired ? '已截止' : countdown?.text || '公告截止'}</strong>
                 <span className="opp-deadline-date"> · {formatDeadlineDisplay(job.deadline, job.deadline_precision, true)}</span>
@@ -584,7 +577,7 @@ function JobCardInner({
                                 <span className="opp-source-date">{ch.publishedAt}</span>
                               )}
                             </button>
-                            {href && (
+                            {href && !(ch.isPrimary && job.source_unavailable) && (
                               <a
                                 href={href}
                                 target="_blank"
@@ -619,6 +612,9 @@ function JobCardInner({
                 </Popover>
               )}{' '}
               · {job.date_label || '发布'} {publicationText(job, now)}
+              {activeChannel.isPrimary && job.last_verified_at && (
+                <span> · {unavailable ? '上次可读' : '核验'} {formatDate(job.last_verified_at)}</span>
+              )}
             </span>
             {sdeiPositionListUrl(effectiveSourceUrl) && (
               <span className="opp-fallback">
@@ -637,7 +633,7 @@ function JobCardInner({
 
         <div className="opp-actions">
           <button type="button" className="btn btn-ghost btn-sm job-detail-link" onClick={openDetails}>
-            详情
+            {unavailable && !effectiveApplyUrl ? '查看留存详情' : '详情'}
           </button>
           <OutLink
             className={`btn btn-sm opp-apply-cta ${activeChannel.applicationUrl ? 'btn-primary' : 'btn-tonal'}`}
@@ -746,11 +742,11 @@ function JobCardInner({
                   onClick={handleCopyEmail}
                 >
                   <Mail size={14} />
-                  <span>{copiedEmail ? '已复制投递邮箱' : `复制邮箱：${directEmail}`}</span>
+                  <span>{copiedEmail ? '已复制投递邮箱' : `${unavailable ? '历史投递邮箱（请先核实）' : '复制邮箱'}：${directEmail}`}</span>
                 </button>
               )}
 
-              {externalUrl(effectiveSourceUrl) && (
+              {!unavailable && externalUrl(effectiveSourceUrl) && (
                 <a
                   href={externalUrl(effectiveSourceUrl)}
                   target="_blank"

@@ -12,6 +12,19 @@ export function jobDetailUrl(snapshot: Pick<Snapshot, 'detail_shards' | 'details
   return snapshot?.details_url;
 }
 
+export function announcementAction(job: Job, channel?: JobSourceChannel | null) {
+  if (channel && !channel.isPrimary) {
+    return { url: channel.applicationUrl || channel.url, label: channel.applicationUrl ? '前往投递' : '查看该源公告' };
+  }
+  if (job.source_unavailable) {
+    return { url: job.alternate_source_url, label: job.alternate_source_url ? '查看其他来源' : '查看留存详情' };
+  }
+  return {
+    url: job.application_url || job.source_url,
+    label: job.application_url ? '前往投递' : job.provenance === '第三方线索' ? '查看线索' : '查看原公告',
+  };
+}
+
 export type JobSourceChannel = {
   /** Stable identifier for active selection (URL when available, else fallback key). */
   key: string;

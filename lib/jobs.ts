@@ -186,6 +186,9 @@ export type Job = {
   lifecycle_stage?: LifecycleStage;
   listing_status?: 'active' | 'unconfirmed' | 'withdrawn';
   listing_checked_at?: string;
+  source_unavailable?: boolean;
+  alternate_source_url?: string;
+  alternate_source_name?: string;
   timeline?: TimelineEvent[];
   recent_change?: RecentChange;
 };
@@ -1095,7 +1098,13 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
     }
   }
 
-  if ((job.listing_checked_at ?? '') > (existing.listing_checked_at ?? '')) {
+  if (existing.source_unavailable && !job.source_unavailable && job.source_url !== existing.source_url &&
+      job.listing_status !== 'withdrawn' && job.source_url && !existing.alternate_source_url) {
+    existing.alternate_source_url = job.source_url;
+    existing.alternate_source_name = job.source_name;
+    existing.listing_status = job.listing_status || 'unconfirmed';
+  } else if (!job.source_unavailable && !existing.source_unavailable &&
+      (job.listing_checked_at ?? '') > (existing.listing_checked_at ?? '')) {
     existing.listing_status = job.listing_status;
     existing.listing_checked_at = job.listing_checked_at;
   }
@@ -1750,9 +1759,14 @@ export function getLifecycleStage(
   badgeClass: string;
 } {
   if (job.listing_status === 'withdrawn') {
-    return { stage: 'expired', label: '官网已下架', badge: '官网已下架', badgeClass: 'badge-stage-expired' };
+    const label = job.source_unavailable ? '原公告已失效' : '官网已下架';
+    return { stage: 'expired', label, badge: label, badgeClass: 'badge-stage-expired' };
   }
   if (job.listing_status === 'unconfirmed') {
+    if (job.source_unavailable) {
+      const label = job.alternate_source_url ? '另有来源' : '原公告暂不可用';
+      return { stage: 'unconfirmed', label, badge: label, badgeClass: 'badge-stage-selection' };
+    }
     return { stage: 'unconfirmed', label: '官网在架状态待核验', badge: '在架待核验', badgeClass: 'badge-stage-selection' };
   }
   if (isExpired(job, now)) {
@@ -1939,7 +1953,9 @@ export function generateJobTimeline(job: Job, now = Date.now()): TimelineEvent[]
   // 6. Current stage status node
   const currentStage = getLifecycleStage(job, now);
   let statusDetail = currentStage.label;
-  if (job.listing_status === 'withdrawn') {
+  if (job.source_unavailable) {
+    statusDetail = '原公告暂不可用，以下为历史记录，请先核实是否仍可投递';
+  } else if (job.listing_status === 'withdrawn') {
     statusDetail = '连续完整核验中未再发现此岗位；保留原公告及个人记录，请以企业官网为准';
   } else if (job.listing_status === 'unconfirmed') {
     statusDetail = '最近一次完整岗位列表中未发现此岗位，等待再次核验';

@@ -534,6 +534,57 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('山东社会科学院',items[0]['title'])
         self.assertIn('currentPage=1',next_page)
 
+    def test_sdu_empty_template_recheck_and_recovery(self):
+        source = next(s for s in c.SOURCES if s['id'] == 'sdu')
+        item = dict(url='https://jobcareer.sdu.edu.cn/a', title='甲公司招聘')
+        blank = '<p class="ggName"></p><div class="bd_one"><table id="zpxxtab"><tr><td id="tdnr"></td></tr></table></div>'
+        html = (ROOT/'tests/fixtures/sdu-detail.html').read_text(encoding='utf-8')
+        stamp = (dt.datetime.now(c.TZ)-dt.timedelta(days=5)).isoformat()
+        record = c.parse_detail(html, item, source)
+        jobs, _ = c.merge({}, [record], stamp)
+        key = record['id']
+        jobs[key]['deadline'] = None
+        current = dict(item, url='https://jobcareer.sdu.edu.cn/b', published_at=stamp[:10])
+        with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            path = Path(tmp)/'state.json'
+            args = SimpleNamespace(data_dir=tmp,public_dir=tmp,sources='sdu',pages=1,days=30,
+                refresh_hours=72,nankai_area=0,target_city='',offerjack_pages=1,probe_budget=1,state_only=True)
+            def turn(response):
+                c.atomic_json(path, dict(jobs=jobs, sources={}, pending={}, last_run_at=stamp))
+                def fetch(url, **kwargs):
+                    if url != item['url']:
+                        return html
+                    if isinstance(response, Exception):
+                        raise response
+                    return response
+                with patch.object(c,'sdu_list', return_value=([current], None)), patch.object(c,'fetch',side_effect=fetch):
+                    c.run(args)
+                return json.loads(path.read_text(encoding='utf8'))['jobs']
+            self.assertFalse(turn(TimeoutError()).get(key).get('source_unavailable'))
+            jobs = turn(blank)
+            self.assertEqual(jobs[key]['listing_status'], 'unconfirmed')
+            self.assertEqual(jobs[key]['last_verified_at'], stamp)
+            self.assertEqual(jobs[key]['body'], record['body'])
+            self.assertEqual(c.unavailable_announcement(jobs[key], jobs[key]['listing_checked_at'])['listing_missing_count'], 1)
+            jobs[key].update(listing_missing_at=stamp,listing_checked_at=stamp,probe_attempt_at=stamp)
+            jobs = turn(blank)
+            self.assertEqual(jobs[key]['listing_status'], 'withdrawn')
+            jobs[key].update(listing_checked_at=stamp,probe_attempt_at=stamp)
+            jobs = turn(html)
+            self.assertEqual(jobs[key]['listing_status'], 'active')
+            self.assertFalse(jobs[key]['source_unavailable'])
+
+    def test_unavailable_source_keeps_repost_and_split_email(self):
+        row = dict(id='aa',title='甲公司招聘',company='甲公司',source_id='sdu',source_name='山东大学',
+                   source_url='https://example.com/a',body='简历投递邮箱\nhr@example.com',kind='招聘公告',
+                   cities=[],listing_status='withdrawn',source_unavailable=True)
+        other = dict(row,id='bb',source_id='other',source_name='乙大学',source_url='https://example.com/b',
+                     source_unavailable=False,listing_status='active')
+        merged, = c.deduplicate([c.public_record(row),c.public_record(other)])
+        self.assertEqual(merged['alternate_source_url'], other['source_url'])
+        self.assertEqual(merged['listing_status'], 'active')
+        self.assertEqual(c.public_summary(merged)['emails'], ['hr@example.com'])
+
     def test_sdu_detail_finance_and_actual_work_location(self):
         html=(ROOT/'tests/fixtures/sdu-detail.html').read_text(encoding='utf-8')
         job=c.parse_detail(html,{'url':'https://jobcareer.sdu.edu.cn/example','title':'fallback'},c.SOURCES[2])

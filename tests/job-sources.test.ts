@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  announcementAction,
   applyActiveChannel,
   extractJobChannels,
   findMissingSiblingIds,
@@ -9,6 +10,18 @@ import {
 } from '../lib/job-sources.ts';
 import type { Job } from '../lib/jobs.ts';
 import { fixtureJob } from './fixtures/job.ts';
+import { assessOpportunityValidity } from '../lib/opportunity-validity.ts';
+import { isExpired } from '../lib/jobs.ts';
+
+void test('unavailable announcement keeps the saved detail, offers a repost and respects withdrawal', () => {
+  const job = fixtureJob({ source_unavailable: true, listing_status: 'unconfirmed', deadline: null });
+  assert.equal(announcementAction(job).url, undefined);
+  assert.equal(assessOpportunityValidity(job, Date.now()).status, 'unconfirmed');
+  assert.equal(isExpired(job), false);
+  assert.equal(announcementAction({ ...job, alternate_source_url: 'https://example.org/repost' }).url,
+    'https://example.org/repost');
+  assert.equal(isExpired({ ...job, listing_status: 'withdrawn' }), true);
+});
 
 void test('details resolve both original buckets and split buckets by record ID', () => {
   const snapshot = { detail_shards: { aa: '/aa', ab1: '/ab1', ab23: '/ab23' } };

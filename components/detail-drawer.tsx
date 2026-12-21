@@ -47,7 +47,7 @@ import {
   selectedWorkCities,
 } from '@/lib/jobs';
 import type { Filters, Job, Personal, PersonalRecord } from '@/lib/jobs';
-import { applyActiveChannel } from '@/lib/job-sources';
+import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
 import { buildGroupRoleItems } from '@/lib/grouping';
 import type { GroupRoleItem } from '@/lib/grouping';
 import { positionMatches } from '@/lib/eligibility';
@@ -139,6 +139,8 @@ export function DetailDrawer({
   const activeSelected = channelView?.jobView ?? selected;
   const channels = channelView?.channels ?? [];
   const activeChannel = channelView?.activeChannel ?? null;
+  const action = selected ? announcementAction(selected, activeChannel) : null;
+  const unavailable = selected?.source_unavailable && activeChannel?.isPrimary;
   const hasMultipleChannels = channels.length > 1;
   const channelsOpen = Boolean(
     selected && channelsFoldState.jobId === selected.id && channelsFoldState.open,
@@ -451,6 +453,13 @@ export function DetailDrawer({
                 {selected.date_label || '发布'} {publicationText(selected)}，最近核验{' '}
                 {formatDate(selected.last_verified_at, true)}
               </SheetDescription>
+              {unavailable && (
+                <output className="opp-trust is-unverified">
+                  {selected.listing_status === 'withdrawn' ? '原公告已多次确认无法读取。' : '原公告暂时无法读取。'}
+                  以下为 {formatDate(selected.last_verified_at)} 留存内容，截止日期和邮箱可能有变，请先核实。
+                  {selected.alternate_source_name && `另有来源：${selected.alternate_source_name}。`}
+                </output>
+              )}
             </SheetHeader>
 
             <div className="detail-sticky-bar">
@@ -560,7 +569,7 @@ export function DetailDrawer({
                         <span>标为未读</span>
                       </button>
                     )}
-                    {activeSelected.application_url &&
+                    {!unavailable && activeSelected.application_url &&
                       activeSelected.source_url &&
                       activeSelected.application_url !== activeSelected.source_url && (
                         <a
@@ -581,7 +590,7 @@ export function DetailDrawer({
                 </Popover>
 
                 <div className="detail-sticky-cta detail-desktop-only">
-                  {activeSelected.application_url &&
+                  {!unavailable && activeSelected.application_url &&
                     activeSelected.source_url &&
                     activeSelected.application_url !== activeSelected.source_url && (
                       <OutLink
@@ -595,23 +604,13 @@ export function DetailDrawer({
                   <OutLink
                     primary
                     className="primary-link detail-sticky-apply"
-                    url={
-                      activeChannel && !activeChannel.isPrimary
-                        ? activeChannel.applicationUrl || activeSelected.source_url
-                        : activeSelected.application_url || activeSelected.source_url
-                    }
+                    url={action?.url}
                     onOpen={() => {
                       report('event', 'click_apply');
                       onRead(selected);
                     }}
                   >
-                    {activeChannel && !activeChannel.isPrimary
-                      ? activeChannel.applicationUrl
-                        ? '前往投递'
-                        : '查看该源公告'
-                      : activeSelected.application_url
-                        ? '前往投递'
-                        : '查看原公告'}
+                    {action?.label}
                   </OutLink>
                 </div>
               </div>
@@ -768,7 +767,7 @@ export function DetailDrawer({
                         {selected.kind === '具体岗位' ? '职位详情' : '公告文字'}
                       </h3>
                       <OutLink
-                        url={activeSelected.source_url}
+                        url={unavailable ? undefined : activeSelected.source_url}
                         onOpen={() => onRead(selected)}
                         className="quiet-link"
                       >
@@ -1173,23 +1172,13 @@ export function DetailDrawer({
               <OutLink
                 primary
                 className="primary-link detail-mobile-apply"
-                url={
-                  activeChannel && !activeChannel.isPrimary
-                    ? activeChannel.applicationUrl || activeSelected.source_url
-                    : activeSelected.application_url || activeSelected.source_url
-                }
+                url={action?.url}
                 onOpen={() => {
                   report('event', 'click_apply');
                   onRead(selected);
                 }}
               >
-                {activeChannel && !activeChannel.isPrimary
-                  ? activeChannel.applicationUrl
-                    ? '前往投递'
-                    : '查看该源公告'
-                  : activeSelected.application_url
-                    ? '前往投递'
-                    : '查看原公告'}
+                {action?.label}
               </OutLink>
             </footer>
           </>

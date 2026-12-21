@@ -15,10 +15,16 @@ export function assessOpportunityValidity(job: Job, now: number) {
   const checkedAt = job.availability_evidence?.checked_at || job.last_verified_at || null;
   const age = checkedAt ? now - Date.parse(checkedAt) : Number.POSITIVE_INFINITY;
   const deadline = deadlineTime(job.deadline);
+  if (job.source_unavailable && job.listing_status === 'withdrawn') {
+    return { status: 'closed' as ValidityStatus, label: '原公告已失效', reason: '多次未能读取原公告，保留历史内容', checkedAt: job.listing_checked_at };
+  }
   if (job.listing_status === 'withdrawn' || (Number.isFinite(deadline) && deadline < now)) {
     return { status: 'closed' as ValidityStatus, label: '已截止 / 撤回', reason: '来源明确撤回或报名截止已过', checkedAt };
   }
   const evidence = job.availability_evidence;
+  if (job.source_unavailable) {
+    return { status: 'unconfirmed' as ValidityStatus, label: '原公告暂不可用', reason: '请核实当前招聘状态', checkedAt: job.listing_checked_at };
+  }
   if (evidence?.verified && evidence.kind === 'long_term') return { status: 'long_term' as ValidityStatus, label: '原文长期招聘', reason: '具体岗位仍请核对原公告', checkedAt };
   if (evidence?.verified && evidence.kind === 'open' && age >= 0 && age <= policy.recent_evidence_days * 86400000) return { status: 'confirmed_open' as ValidityStatus, label: '近期核验在招', reason: evidence.text, checkedAt };
   return { status: 'unconfirmed' as ValidityStatus, label: age > policy.stale_evidence_days * 86400000 ? '较久未核验' : '有效性待核实', reason: '缺少近期仍开放的明确证据；无截止日不代表已关闭', checkedAt };

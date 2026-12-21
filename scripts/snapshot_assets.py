@@ -3,13 +3,23 @@ import json
 from pathlib import Path
 import re
 
-ASSET = re.compile(r'/job-assets/(?:detail-[0-9a-f]{2}|search|index|coverage)-([0-9a-f]{20})\.json')
+ASSET = re.compile(r'/job-assets/(?:detail-[0-9a-f]{2,20}|search|index|coverage)-([0-9a-f]{20})\.json')
 EXAM_DETAIL_ASSET = re.compile(r'^/exam-assets/detail-[0-9a-z]{2}-([0-9a-f]{20})\.json$')
 EXAM_POSITIONS_ASSET = re.compile(r'^/exam-assets/positions-([0-9a-f]{20})\.json$')
 EXAM_ASSET = re.compile(r'^/exam-assets/(?:detail-[0-9a-z]{2}|positions)-([0-9a-f]{20})\.json$')
 MAX_ASSET_BYTES = 25 * 1024 * 1024
+DETAIL_TARGET_BYTES = 12 * 1024 * 1024
 CHUNK_BYTES = 4 * 1024 * 1024
 FIRST_INDEX_BYTES = 256 * 1024
+
+
+def detail_path(shards, job_id):
+    """Old snapshots use two hex digits. Only oversized buckets go deeper."""
+    for length in range(2, len(job_id) + 1):
+        path = shards.get(job_id[:length])
+        if path:
+            return path
+    return None
 
 
 def asset_paths(snapshot):

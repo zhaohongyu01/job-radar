@@ -3496,17 +3496,14 @@ def _merge_job_into_parent(parent, job):
     for ds in job.get('duplicate_sources') or []:
         ds_url = ds.get('url', '')
         ds_id = ds.get('id')
-        if (ds_url and ds_url in existing_urls) or (ds_id and ds_id in existing_ids):
+        if ds_id in existing_ids or (not ds_id and ds_url in existing_urls):
             continue
         parent['duplicate_sources'].append(dict(ds))
         if ds_url:
             existing_urls.add(ds_url)
-        if ds_id:
-            existing_ids.add(ds_id)
-    if job['id'] not in existing_ids:
-        parent['duplicate_ids'].append(job['id'])
-        existing_ids.add(job['id'])
-    for dup_id in job.get('duplicate_ids') or []:
+    # A second-pass merge absorbs a whole group. Copying its source facts
+    # above must not mark their IDs as already written to the restore list.
+    for dup_id in (job['id'], *job.get('duplicate_ids', [])):
         if dup_id not in existing_ids:
             parent['duplicate_ids'].append(dup_id)
             existing_ids.add(dup_id)
@@ -3723,7 +3720,7 @@ def _promote_preferred_campus_primary(parent):
     }
 
     next_dups = [d for i, d in enumerate(dup_sources) if i != best_idx]
-    if former_entry['url'] and not any(d.get('url') == former_entry['url'] for d in next_dups):
+    if not any(d.get('id') == former_entry['id'] for d in next_dups):
         next_dups.insert(0, former_entry)
     parent['duplicate_sources'] = next_dups
 
@@ -4015,6 +4012,11 @@ def attach_talk_events(jobs):
 def public_record(job):
     """Recompute derived location labels from retained text, without advancing verification time."""
     row = {k:v for k,v in job.items() if k!='fingerprint'}
+    # The SDEI list HTML has already been parsed into body, links and
+    # attachments. Keep the original in collector state, not in every repost.
+    structured = row.get('structured') or {}
+    if 'gonggaoContent' in structured or 'fairDetail' in structured:
+        row['structured'] = {k:v for k,v in structured.items() if k not in ('gonggaoContent', 'fairDetail')}
     structured_uuid = str((row.get('structured') or {}).get('Id') or '').strip()
     if re.fullmatch(r'[0-9a-fA-F-]{36}', structured_uuid):
         for url_field in ('source_url', 'application_url'):
@@ -4249,7 +4251,7 @@ def _sync_source_pending_from_state(source, pending_map):
 
 def export_snapshot(state, public_dir, days=180, changes=None):
     """Publish the index last; immutable assets cannot mix across refreshes."""
-    from snapshot_assets import chunks, MAX_ASSET_BYTES, FIRST_INDEX_BYTES, prune_unused_job_assets
+    from snapshot_assets import chunks, MAX_ASSET_BYTES, FIRST_INDEX_BYTES, DETAIL_TARGET_BYTES, prune_unused_job_assets
     try:
         from build_radar_sqlite import shanghai_day as sqlite_shanghai_day, sort_jobs_by_newest
     except ImportError:
@@ -4261,18 +4263,39 @@ def export_snapshot(state, public_dir, days=180, changes=None):
     attach_talk_events(public_jobs)
     assets=public_dir/'job-assets'
     assets.mkdir(parents=True,exist_ok=True)
-    def asset(prefix, payload):
-        content=json.dumps(payload,ensure_ascii=False,separators=(',',':'),sort_keys=True)
-        if len(content.encode('utf-8')) > MAX_ASSET_BYTES:
+    def encode(payload):
+        return json.dumps(payload,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode('utf-8')
+    def write_asset(prefix, content):
+        if len(content) > MAX_ASSET_BYTES:
             raise ValueError(f'Generated {prefix} asset exceeds 25 MiB; publication stopped')
-        name=prefix+'-'+hashlib.sha256(content.encode()).hexdigest()[:20]+'.json'
+        name=prefix+'-'+hashlib.sha256(content).hexdigest()[:20]+'.json'
         target=assets/name
-        if not target.exists(): target.write_text(content,encoding='utf-8')
+        if not target.exists(): target.write_bytes(content)
         return '/job-assets/'+name
+    def asset(prefix, payload):
+        return write_asset(prefix, encode(payload))
+
+    detail_shards = {}
+    def write_details(key, rows):
+        content = encode({'schema_version':1, 'jobs':rows})
+        if len(content) > DETAIL_TARGET_BYTES:
+            if len(key) == 2:
+                largest = max(rows, key=lambda jid: len(encode(rows[jid])))
+                print(f'::warning::detail-{key} {len(content)/1048576:.2f} MiB, '
+                      f'largest job {largest} {len(encode(rows[largest]))/1048576:.2f} MiB', flush=True)
+            if len(rows) > 1 and all(len(jid) > len(key) for jid in rows):
+                parts = {}
+                for jid, row in rows.items():
+                    parts.setdefault(jid[:len(key)+1], {})[jid] = row
+                for child, group in parts.items():
+                    write_details(child, group)
+                return
+        detail_shards[key] = write_asset('detail-'+key, content)
     shards={}
     for job in public_jobs:
         shards.setdefault(job['id'][:2],{})[job['id']]=job
-    detail_shards={key:asset('detail-'+key,{'schema_version':1,'jobs':rows}) for key,rows in shards.items()}
+    for key, rows in shards.items():
+        write_details(key, rows)
     search_chunks=list(chunks([[j['id'],build_search_text(j)] for j in public_jobs]))
     search_shards=[asset('search',{'jobs':dict(batch)}) for batch in search_chunks]
     search_url=search_shards[0] if search_shards else asset('search',{'jobs':{}})

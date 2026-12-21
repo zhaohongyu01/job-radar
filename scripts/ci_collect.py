@@ -24,7 +24,7 @@ import collect as collector
 from collect import ROOT, TZ, SOURCES, SOURCE_PACKS, atomic_json, export_snapshot, source_pack_ids
 from collector_runtime import bounded_read, bounded_request, remaining, retry_request
 
-from snapshot_assets import ASSET, hydrate_index
+from snapshot_assets import ASSET, detail_path, hydrate_index
 HISTORY_FIELDS = {'fingerprint', 'first_seen_at', 'updated_at', 'last_verified_at', 'revision',
                   'duplicate_ids', 'duplicate_sources', 'search_text', 'details_available',
                   'timeline', 'recent_change', 'lifecycle_stage'}
@@ -62,7 +62,7 @@ def snapshot_state(snapshot, load_asset):
     jobs = {}
     for summary in snapshot['jobs']:
         identifier = summary['id']
-        full = payloads[shards[identifier[:2]]]['jobs'][identifier]
+        full = payloads[detail_path(shards, identifier)]['jobs'][identifier]
         if full.get('id') != identifier or not isinstance(full.get('body'), str):
             raise ValueError('Incomplete published detail')
         copies = full.get('duplicate_sources', [])
@@ -79,6 +79,12 @@ def snapshot_state(snapshot, load_asset):
             primary_record['id'] = identifier
         rows = [primary_record]
         copies_by_id = {s['id']: s for s in copies if isinstance(s, dict) and s.get('id')}
+        # A preferred campus can be displayed first while the card keeps
+        # its original ID. Restore each source under its own stable ID.
+        preferred_id = (full.get('primary_facts') or {}).get('id')
+        if preferred_id in copy_ids and identifier in copies_by_id:
+            primary_record['id'] = preferred_id
+            copy_ids = [identifier if key == preferred_id else key for key in copy_ids]
         for idx, copy_id in enumerate(copy_ids):
             source = copies_by_id.get(copy_id) or (copies[idx] if idx < len(copies) else (copies[-1] if copies else {}))
             source_name = source.get('source_name') or source.get('title') or full['source_name']
@@ -114,7 +120,7 @@ def snapshot_state(snapshot, load_asset):
             row['fingerprint'] = hashlib.sha256(json.dumps(facts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             jobs[row['id']] = row
     if len(jobs) != snapshot.get('raw_records'):
-        raise ValueError('Published baseline record count is incomplete')
+        raise ValueError(f"Published baseline record count is incomplete: restored {len(jobs)}, expected {snapshot.get('raw_records')}")
     return {'jobs': jobs, 'sources': sources, 'last_run_at': snapshot['generated_at']}
 
 

@@ -4,10 +4,20 @@ import {
   applyActiveChannel,
   extractJobChannels,
   findMissingSiblingIds,
+  jobDetailUrl,
   mergeDetailRecords,
 } from '../lib/job-sources.ts';
 import type { Job } from '../lib/jobs.ts';
 import { fixtureJob } from './fixtures/job.ts';
+
+void test('details resolve both original buckets and split buckets by record ID', () => {
+  const snapshot = { detail_shards: { aa: '/aa', ab1: '/ab1', ab23: '/ab23' } };
+  assert.equal(jobDetailUrl(snapshot, 'aa0000'), '/aa');
+  assert.equal(jobDetailUrl(snapshot, 'ab1234'), '/ab1');
+  assert.equal(jobDetailUrl(snapshot, 'ab2345'), '/ab23');
+  assert.equal(jobDetailUrl(snapshot, 'ab9999'), undefined);
+  assert.equal(jobDetailUrl({ details_url: '/old' }, 'ab9999'), '/old');
+});
 
 void test('findMissingSiblingIds and mergeDetailRecords hydrate all cross-shard merged sources and body facts', () => {
   const browseJob: Job = fixtureJob({

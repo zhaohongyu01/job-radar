@@ -39,6 +39,7 @@ from parse_exam_positions import (
     parse_exam_table_grid,
 )
 from parse_positions import _table_to_grid, parse_html_tables
+from snapshot_assets import detail_path, MAX_ASSET_BYTES
 
 ROOT = SCRIPT_DIR.parents[0]
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -1148,11 +1149,8 @@ def load_hydrated_existing_jobs(public_dir: Path, live_site: str = 'https://site
             pass
 
     # 3. Hydrate full detail fields (body, positions, attachments, links, emails) from detail_shards
-    needed_prefixes = sorted({jid[:2] for jid in jobs_by_id if len(jid) >= 2})
-    for prefix in needed_prefixes:
-        rel = local_detail_shards.get(prefix)
-        if not rel:
-            continue
+    needed_paths = {detail_path(local_detail_shards, jid) for jid in jobs_by_id}
+    for rel in sorted(needed_paths - {None}):
         p = public_dir / rel.lstrip('/')
         if p.exists():
             try:
@@ -1164,25 +1162,25 @@ def load_hydrated_existing_jobs(public_dir: Path, live_site: str = 'https://site
                 pass
 
     if live_site and live_detail_shards:
-        missing_prefixes = sorted({
-            jid[:2]
+        missing_paths = sorted({
+            detail_path(live_detail_shards, jid)
             for jid, rec in jobs_by_id.items()
-            if len(jid) >= 2 and not rec.get('body') and jid[:2] in live_detail_shards
-        })
+            if not rec.get('body')
+        } - {None})
 
-        def fetch_live_detail_shard(prefix: str) -> Dict[str, Dict[str, Any]]:
-            u = f"{live_site}{live_detail_shards[prefix]}"
+        def fetch_live_detail_shard(path: str) -> Dict[str, Dict[str, Any]]:
+            u = f"{live_site}{path}"
             try:
                 req = urllib.request.Request(u, headers=c.DEFAULT_HEADERS)
                 with c.OPENER.open(req, timeout=10.0) as resp:
-                    data = json.loads(resp.read(15_000_000).decode('utf-8'))
+                    data = json.loads(resp.read(MAX_ASSET_BYTES).decode('utf-8'))
                 return data.get('jobs') or {}
             except Exception:
                 return {}
 
-        if missing_prefixes:
+        if missing_paths:
             with ThreadPoolExecutor(max_workers=10) as pool:
-                for shard_jobs in pool.map(fetch_live_detail_shard, missing_prefixes):
+                for shard_jobs in pool.map(fetch_live_detail_shard, missing_paths):
                     for jid, detail_rec in shard_jobs.items():
                         if jid in jobs_by_id and isinstance(detail_rec, dict):
                             jobs_by_id[jid].update(detail_rec)

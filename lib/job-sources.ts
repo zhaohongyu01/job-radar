@@ -1,5 +1,16 @@
-import type { Job } from './jobs.ts';
+import type { Job, Snapshot } from './jobs.ts';
 import { duplicateSourceNames, mergeJobIntoExisting, promotePreferredCampusPrimary } from './jobs.ts';
+
+export function jobDetailUrl(snapshot: Pick<Snapshot, 'detail_shards' | 'details_url'> | null | undefined, id: string) {
+  const shards = snapshot?.detail_shards;
+  if (shards) {
+    for (let length = 2; length <= id.length; length++) {
+      const path = shards[id.slice(0, length)];
+      if (path) return path;
+    }
+  }
+  return snapshot?.details_url;
+}
 
 export type JobSourceChannel = {
   /** Stable identifier for active selection (URL when available, else fallback key). */

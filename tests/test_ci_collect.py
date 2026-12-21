@@ -116,6 +116,51 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(again['raw_records'], 2)
             self.assertEqual(len(again['jobs']), 1)
 
+    def test_nested_reposts_keep_all_identities_without_raw_html(self):
+        state = fixture()
+        template = next(iter(state['jobs'].values()))
+        rows = {}
+        for i in range(3):
+            jid = f'{i:020x}'
+            row = dict(template, id=jid, title='甲公司招聘' if not i else '甲公司2027届招聘简章',
+                       company='甲公司', graduation_years=[] if not i else ['2027'],
+                       source_url=f'https://example.com/{i}', source_id='qdu-announcements',
+                       source_name='青岛大学', body='工作地点：济南。校园招聘，财务和管理岗位。' * 8,
+                       structured={'gonggaoContent':'<p>重复正文</p>', 'companyname':'甲公司'})
+            if i == 2:
+                row.update(source_id='jobsdufe-announcements', source_name='山东财经大学')
+            rows[jid] = row
+        state['jobs'] = rows
+        with TemporaryDirectory() as tmp:
+            public = Path(tmp)
+            snapshot = c.export_snapshot(state, public)
+            self.assertEqual(len(snapshot['jobs']), 1)
+            self.assertEqual(len(snapshot['jobs'][0]['duplicate_ids']), 2)
+            raw = (public / snapshot['detail_shards']['00'].lstrip('/')).read_text(encoding='utf-8')
+            self.assertNotIn('gonggaoContent', raw)
+            self.assertIn('gonggaoContent', rows['0'*20]['structured'])
+            restored = ci.snapshot_state(snapshot, lambda path: ci.read_json(public / path.lstrip('/')))
+        self.assertEqual(rows.keys(), restored['jobs'].keys())
+        for jid, row in rows.items():
+            recovered = restored['jobs'][jid]
+            self.assertEqual(recovered['source_url'], row['source_url'])
+            self.assertEqual(recovered['body'], row['body'])
+            self.assertEqual(recovered['structured']['companyname'], '甲公司')
+
+    def test_only_oversized_detail_buckets_split_and_round_trip(self):
+        state = fixture()
+        template = next(iter(state['jobs'].values()))
+        ids = ['aa12', 'aa13', 'bb01']
+        state['jobs'] = {key: dict(template, id=key, title=key, company=key, kind='具体岗位',
+                                  body='岗位要求' * 800, source_url=f'https://example.com/{key}')
+                         for key in ids}
+        with TemporaryDirectory() as tmp, patch('snapshot_assets.DETAIL_TARGET_BYTES', 30000):
+            public = Path(tmp)
+            snapshot = c.export_snapshot(state, public)
+            self.assertEqual(set(snapshot['detail_shards']), {'aa12', 'aa13', 'bb'})
+            restored = ci.snapshot_state(snapshot, lambda path: ci.read_json(public / path.lstrip('/')))
+            self.assertEqual(set(restored['jobs']), set(ids))
+
     def test_snapshot_restore_fidelity_preserves_duplicate_facts(self):
         with TemporaryDirectory() as tmp:
             public, data = Path(tmp) / 'public', Path(tmp) / 'data'

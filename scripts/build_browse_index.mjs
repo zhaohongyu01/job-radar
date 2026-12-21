@@ -15,7 +15,7 @@ const HOT_SHARD_BUDGET = 256 * 1024;
 const previewCities = ['济南', '青岛', '北京', '成都'];
 const cityPreviewLimit = 120;
 const assetPattern = /^\/job-assets\/(?:index|search)-([a-f0-9]{20})\.json$/;
-const managedAssetPattern = /^\/job-assets\/(?:detail-[0-9a-f]{2}|search|index|coverage)-[0-9a-f]{20}\.json$/;
+const managedAssetPattern = /^\/job-assets\/(?:detail-[0-9a-f]{2,20}|search|index|coverage)-[0-9a-f]{20}\.json$/;
 const within = (root, path) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..\\') && !rel.startsWith('../'); };
 
 export function splitRows(rows, firstBudget = DEFAULT_SHARD_BUDGET) {

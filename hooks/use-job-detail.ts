@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { resolveJobId } from '@/lib/jobs';
 import type { Job, Snapshot } from '@/lib/jobs';
-import { findMissingSiblingIds, mergeDetailRecords } from '@/lib/job-sources';
+import { findMissingSiblingIds, jobDetailUrl, mergeDetailRecords } from '@/lib/job-sources';
 import { report } from '@/lib/rum';
 
 export interface OpenDetailOptions {
@@ -80,7 +80,7 @@ export function useJobDetail({
 
   const fetchDetailShard = useCallback(async (jobId: string): Promise<Record<string, Job> | null> => {
     const snapshot = activeSnapshot.current;
-    const url = snapshot?.detail_shards?.[jobId.slice(0, 2)] ?? snapshot?.details_url;
+    const url = jobDetailUrl(snapshot, jobId);
     if (!url) return null;
     const pending = detailsPromise.current;
     if (!pending[url]) {
@@ -256,7 +256,7 @@ export function useJobDetail({
         return;
       }
       const snapshot = activeSnapshot.current;
-      if (!snapshot?.detail_shards?.[job.id.slice(0, 2)] && !snapshot?.details_url) {
+      if (!jobDetailUrl(snapshot, job.id)) {
         setDetailError('这条公告的详情暂未生成，请打开原公告核对。');
         return;
       }

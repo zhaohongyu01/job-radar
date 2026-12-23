@@ -36,6 +36,8 @@ class JobLinkTests(unittest.TestCase):
         portal = 'https://job.byd.com/portal/pc/'
         self.assertEqual(lead('比亚迪-研发团队专场', portal)['application_priority'], 2)
         self.assertIsNone(lead('比亚迪经销商', portal)['application_url'])
+        self.assertEqual(lead('国轩高科-产品研发类', 'https://gotion.zhiye.com/campus')['application_priority'], 2)
+        self.assertIsNone(lead('国轩高科', 'https://other.zhiye.com/campus')['application_url'])
         self.assertIsNone(lead('比亚迪', portal + '?redirect=other')['application_url'])
         self.assertIsNone(destination('https://invalid.uri/'))
         tenant = 'https://app.mokahr.com/campus_apply/acme/123?from=jack'
@@ -50,6 +52,14 @@ class JobLinkTests(unittest.TestCase):
         branch = lead('招商银行济南分行', 'https://cmb-recruitment-mobile.paas.cmbchina.com/positionList/school?orgId=1')
         self.assertIsNone(branch['application_url'])
         self.assertEqual(branch['recruitment_lookup_url'], 'https://career.cmbchina.com/')
+
+    def test_nankai_expiry_notice_disables_only_the_confirmed_link(self):
+        url = 'https://career.nankai.edu.cn/correcruit/content/id/120054.html'
+        html = '<head><title>跳转提示</title></head><p>操作失败！</p><p class="error">该信息已过期！</p>'
+        now = dt.datetime.now(checker.TZ)
+        with patch.object(checker, 'fetch_page', return_value=(200, html, '')):
+            self.assertEqual(checker.next_check(checker.probe(url), {}, now)['status'], 'broken')
+            self.assertEqual(checker.next_check(checker.probe('https://example.org'), {}, now)['status'], 'suspect')
 
     def test_dynamic_detail_requires_id_name_and_active_status(self):
         jid = '5fb2ec0e-76d6-4eca-ba68-0420dfb65d3c'

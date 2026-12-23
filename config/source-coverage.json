@@ -96,6 +96,30 @@
       "connected": true
     },
     {
+      "source_id": "sdjtu-talks",
+      "channel": "calendar",
+      "school": "山东交通学院",
+      "cities": ["济南", "威海"],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdjtu-announcements",
+      "channel": "announcements",
+      "school": "山东交通学院",
+      "cities": ["济南", "威海"],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
+      "source_id": "sdjtu-positions",
+      "channel": "jobs",
+      "school": "山东交通学院",
+      "cities": ["济南", "威海"],
+      "scope": "school_feed",
+      "connected": true
+    },
+    {
       "source_id": "sdjt-talks",
       "channel": "calendar",
       "school": "山东交通学院",

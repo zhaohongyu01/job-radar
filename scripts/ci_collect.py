@@ -951,6 +951,8 @@ def _collect_with_session(args, sdei_session_dir):
             allowance = max(0, head_deadline - time.monotonic()) / max(1, heads_remaining)
             budget = min(budget, 30.0, allowance)
             heads_remaining -= 1
+        elif identifier == 'hrss' and source_pack == 'universities-b':
+            budget = min(budget, 40.0)
         elif definition.get('channel') == 'talks' and not freshness_first:
             budget = min(budget, 30.0, talks_remaining)
         prior = {'jobs':{k:v for k,v in baseline['jobs'].items() if v.get('source_id') == identifier},

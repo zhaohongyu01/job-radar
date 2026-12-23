@@ -88,7 +88,8 @@ def sdnu_graduate_list(html, base):
 
 
 def sdnu_graduate_event(html, item):
-    body = BeautifulSoup(html, 'html.parser').select_one('#vsb_content')
+    soup = BeautifulSoup(html, 'html.parser')
+    body = soup.find(id=re.compile(r'^vsb_content(?:_\d+)?$')) or soup.select_one('.v_news_content')
     if body is None:
         raise ValueError('SDNU graduate article missing')
     compact = re.sub(r'\s+', '', body.get_text(' ', strip=True))
@@ -103,11 +104,24 @@ def sdnu_graduate_event(html, item):
     if not year:
         years = {y for y, m, d in re.findall(r'(20\d{2})年(\d{1,2})月(\d{1,2})日', compact)
                  if int(m) == int(date[2]) and int(d) == int(date[3])}
+        if not years:
+            # New templates omit the year. Require independent article/list dates
+            # and the weekday printed in the invitation, including across New Year.
+            meta = soup.select_one('.he_cnrbtbt')
+            published = item.get('published_at') or ''
+            weekday = re.search(r'(?:周|星期)([一二三四五六日天])', schedule[1])
+            if meta and published and published.replace('-', '/') in meta.get_text(strip=True) and weekday:
+                issued = dt.date.fromisoformat(published)
+                for offset in range(46):
+                    day = issued + dt.timedelta(days=offset)
+                    if ((day.month, day.day) == (int(date[2]), int(date[3]))
+                            and '一二三四五六日'[day.weekday()] == weekday[1].replace('天', '日')):
+                        years.add(str(day.year))
         if len(years) != 1:
-            raise ValueError('Talk year not explicit; refuse to guess from publication date')
+            raise ValueError('Talk year missing or inconsistent')
         year = years.pop()
-    venue = next((re.sub(r'^地点[：:]', '', re.sub(r'\s+', '', p.get_text(' ', strip=True)))
-                  for p in body.select('p') if re.match(r'^地点[：:]', re.sub(r'\s+', '', p.get_text(' ', strip=True)))), '')
+    venue = next((re.sub(r'^(?:宣讲)?地点[：:]', '', re.sub(r'\s+', '', p.get_text(' ', strip=True)))
+                  for p in body.select('p') if re.match(r'^(?:宣讲)?地点[：:]', re.sub(r'\s+', '', p.get_text(' ', strip=True)))), '')
     if not venue or len(venue) > 240:
         raise ValueError('Talk venue missing or ambiguous')
     def clock(value):

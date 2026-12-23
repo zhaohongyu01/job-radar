@@ -460,7 +460,9 @@ export function DetailDrawer({
                     ok: selected.link_check.reason === 'official_detail'
                       ? '官网岗位编号和名称一致，是否仍可投递请查看官网'
                       : '页面有内容，招聘状态以原文为准',
-                    broken: '多次检查均无法打开，已隐藏失效入口',
+                    broken: selected.link_check.reason === 'source_expired'
+                      ? '学校已注明这条公告过期，已隐藏原链接'
+                      : '多次检查均无法打开，已隐藏失效入口',
                     unknown: selected.link_check.reason === 'restricted'
                       ? '来源限制访问，可能需要登录或验证'
                       : '暂无法确认，请以实际打开结果为准',

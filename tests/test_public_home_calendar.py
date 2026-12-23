@@ -43,6 +43,28 @@ class HomeCalendarTests(unittest.TestCase):
         self.assertEqual(event['event_type'], 'job_fair')
         self.assertEqual(event['start_time'], '13:30')
 
+    def test_sjtu_online_calendar_adds_remote_events_without_assigning_shanghai(self):
+        def fetch(url, **kwargs):
+            if url.endswith('/robots.txt'):
+                return 'User-agent: *\nAllow: /'
+            if url.endswith('/search/02'):
+                self.assertEqual(kwargs['form'], {})
+                return json.dumps({'code': 200, 'data': {'list': [
+                    {'xjhid': '123', 'xjhzt': '校招空宣', 'jbrq': '2026-12-25',
+                     'jbxs': '02', 'jbsjdmc': '15:00-16:00'}]}})
+            return SJTU + '<a href="/career/xjhxx/kzxj">空中宣讲</a>'
+
+        with TemporaryDirectory() as tmp, patch.object(c, 'fetch', side_effect=fetch):
+            args = SimpleNamespace(data_dir=tmp, public_dir=tmp, sources='sjtu-campus-events',
+                pages=1, days=30, refresh_hours=72, target_city='', probe_budget=0, state_only=True)
+            self.assertEqual(c.run(args), 0)
+            state = json.loads((Path(tmp) / 'state.json').read_bytes())
+            events = [job['talk_event'] for job in state['jobs'].values()]
+            self.assertEqual(len(events), 2)
+            online, = [e for e in events if e['mode'] == 'online']
+            self.assertIsNone(online['city'])
+            self.assertEqual(online['url'], 'https://www.job.sjtu.edu.cn/career/xjhxx/view/123')
+
     def test_changed_layout_dates_and_executable_navigation_fail_closed(self):
         for value in ['', '请登录', UPC.replace('时间：16:00', '时间：待定'), UPC.replace('2026/11', '2026/99'),
                       UPC.replace('/career/xjhxx/view/1', 'https://evil.example/1'),

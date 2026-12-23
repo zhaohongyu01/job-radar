@@ -2,6 +2,22 @@
   "version": 1,
   "rules": [
     {
+      "id": "sdjtu-jinan",
+      "school": "山东交通学院",
+      "venue_pattern": "长清校区|无影山校区",
+      "city": "济南",
+      "evidence_url": "https://sdjt.bysjy.com.cn/detail/news?id=1854896&type_id=16544",
+      "verified_on": "2026-12-23"
+    },
+    {
+      "id": "sdjtu-weihai",
+      "school": "山东交通学院",
+      "venue_pattern": "威海校区",
+      "city": "威海",
+      "evidence_url": "https://sdjt.bysjy.com.cn/detail/news?id=1854896&type_id=16544",
+      "verified_on": "2026-12-23"
+    },
+    {
       "id": "campus-1",
       "school": "山东财经大学",
       "venue_pattern": "燕山|舜耕|圣井|章丘",

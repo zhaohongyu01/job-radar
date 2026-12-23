@@ -469,6 +469,40 @@ class FreshnessTests(unittest.TestCase):
         self.assertEqual(scheduled[-1]['url'], expired_old['url'])
         self.assertEqual(prioritize_details(items, {}, now, oldest_first=True)[:3], [old_active, urgent_3d, urgent_10d])
 
+    def test_provincial_backlog_gives_history_a_turn(self):
+        sid = 'sdei-news'
+        today = dt.datetime.now(c.TZ).date().isoformat()
+        pending = [dict(url=f'https://gxjy.sdei.edu.cn/article/{i}', title='招聘公告',
+                        published_at=today, kind='招聘公告') for i in range(30)]
+        with TemporaryDirectory() as tmp, patch.object(c, 'sdei_news_list', return_value=(pending[:1], 10)) as listing, \
+                patch.object(c, 'fetch', return_value='<html></html>'):
+            path = Path(tmp) / 'state.json'
+            prior = {}
+            for pages in ([1], [1, 2]):
+                c.atomic_json(path, {'sources': {sid: prior}, 'pending': {sid: pending}, 'jobs': {}})
+                c.run(SimpleNamespace(sources=sid, data_dir=tmp, public_dir=tmp, pages=2, days=30,
+                    refresh_hours=72, probe_budget=0, detail_retries=0, target_city='', state_only=True))
+                self.assertEqual([call.args[0] for call in listing.call_args_list], pages)
+                prior = json.loads(path.read_bytes())['sources'][sid]
+                listing.reset_mock()
+
+    def test_verified_rechecks_retire_matching_expirations_but_keep_extensions(self):
+        sid = 'jobsdufe-positions'
+        pending = [{'url': f'https://school.gxjy.sdei.edu.cn/jobsdufe/{i}', 'kind': '具体岗位',
+                    'title': '测试岗位', 'structured': {'endtime': '2021-01-01'}} for i in range(2)]
+        jobs = {c.item_id(row): dict(id=c.item_id(row), source_id=sid, source_url=row['url'],
+                kind=row['kind'], title=row['title'], detail_verification='verified', deadline=end)
+                for row, end in zip(pending, ['2021-01-01', '2099-01-01'])}
+        with TemporaryDirectory() as tmp, patch.object(c, 'sdei_list', return_value=([], 0)):
+            state = Path(tmp) / 'state.json'
+            c.atomic_json(state, {'jobs': jobs, 'sources': {}, 'pending': {sid: pending}})
+            c.run(SimpleNamespace(sources=sid, data_dir=tmp, public_dir=tmp, pages=1, days=30,
+                head_only=True, refresh_hours=72, probe_budget=0, target_city='', state_only=True))
+            result = json.loads(state.read_bytes())
+            self.assertEqual(set(result['jobs']), set(jobs))
+            self.assertEqual(result['sources'][sid]['pending_expired_pruned'], 1)
+            self.assertEqual([row['url'] for row in result['pending'][sid]], [pending[1]['url']])
+
     def test_heavy_positions_backlog_caps_list_to_page_one_and_skips_expired_unverified(self):
         with TemporaryDirectory() as tmp:
             now_dt = dt.datetime.now(c.TZ)

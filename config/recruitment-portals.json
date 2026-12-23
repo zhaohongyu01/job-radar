@@ -6,6 +6,13 @@
     {"url": "https://career.cmbchina.com/", "prefer_over": ["career.cmbchina.com/positionlist/", "cmb-recruitment-mobile.paas.cmbchina.com/positionlist/"]}
   ],
   "portals": {
+    "zhaopin.meituan.com": "美团(?:集团)?",
+    "campus.boe.com": "京东方(?:科技集团(?:股份有限公司)?|智慧医工业务|-本科生可投岗位)?",
+    "job.fandow.com": "凡岛(?:秋招新品牌事业部专场)?",
+    "jobs.huaqin.com": "华勤技术(?:股份有限公司|[（(]第二期补录[）)])?",
+    "gotion.zhiye.com": "国轩高科(?:股份有限公司|-(?:工程技术|职能管理|产品研发)类)?",
+    "saic-recruit.saicmotor.com": "上汽集团|上海汽车集团(?:股份有限公司)?",
+    "ceec.iguopin.com": "中国能建(?:数科集团)?|中国能源建设股份有限公司",
     "job.byd.com": "比亚迪(?:股份有限公司|集团)?",
     "career.cmbchina.com": "招商银行(?:股份有限公司)?(?:总行|[一-龥]{2,8}分行)?",
     "cnnc.zhiye.com": "中国核工业集团(?:有限公司)?|中核(?:集团|超碳|地质科技有限公司|二三|二四|工程|工程咨询有限公司|科技|武汉|七院|西仪|环境)",

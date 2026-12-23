@@ -58,6 +58,11 @@ class CollectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unknown source pack'):
             c.source_pack_ids('missing-pack')
 
+    def test_experience_cutoff_is_not_an_application_deadline(self):
+        text = '招聘截止日期\n2026-12-31\n有关资格条件或工作经历的计算，截止时间为2026年6月30日；'
+        self.assertEqual(c.deadline(text)[0][:10], '2026-12-31')
+        self.assertIsNone(c.deadline('工作经验年限计算截止时间为2026年9月15日（含）。')[0])
+
     def test_split_deadline_and_application_fields_are_recovered(self):
         row=c.refine_facts({'title':'中信证券（山东）有限责任公司招聘','company':'', 'source_id':'sdu',
             'body':'招聘截止日期\n2027-04-30\n应聘网址\nhttp:// careers.citics.com\n简历投递邮箱\nzxzqsd@citics.com',

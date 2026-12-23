@@ -99,6 +99,23 @@ class CampusCalendarTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sdnu_graduate_event(article.replace('20 26 年 10 月 27 日', ''), item)
 
+    def test_sdnu_short_date_needs_matching_article_date_and_weekday(self):
+        item = {'published_at': '2026-12-17'}
+        html = ('<div class="he_cnrbtbt">发布时间：2026/12/17</div><div id="vsb_content_4">'
+                '<p>宣讲时间：12月18日（周五）下午2:00-4:00</p><p>宣讲地点：长清湖校区报告厅</p></div>')
+        event = sdnu_graduate_event(html, item)['structured']
+        self.assertEqual((event['fairDate'], event['fairStartTime']), ('2026-12-18', '14:00'))
+        with self.assertRaises(ValueError):
+            sdnu_graduate_event(html.replace('周五', '周六'), item)
+
+    def test_sdjtu_distinguishes_campuses_without_guessing(self):
+        source = next(s for s in c.SOURCES if s['id'] == 'sdjtu-talks')
+        for venue, city in [('长清校区报告厅', '济南'), ('威海校区二楼', '威海'), ('二楼', None)]:
+            item = event_item(venue=venue)
+            item['structured']['schoolName'] = '山东交通学院'
+            item['url'] = item['url'].replace('/ujn/', '/sdjtu/')
+            self.assertEqual(c.calendar_record(item, source)['talk_event']['city'], city)
+
     def test_official_calendar_publishes_no_job_eligibility(self):
         row = c.calendar_record(dict(event_item(), title='济南市某医院2027届宣讲会'), self.source)
         self.assertTrue(c.publishable_job(row))

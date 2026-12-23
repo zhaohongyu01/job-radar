@@ -133,6 +133,12 @@ def probe(url, title=''):
         status, body, reason = fetch_page(target)
         if status != 200:
             return reason if not status else 'redirect'
+    # A successful HTTP response can be the school's explicit retirement
+    # notice. It invalidates this link only, not other copies of the job.
+    if (status == 200 and urlsplit(url).hostname == 'career.nankai.edu.cn'
+            and re.search(r'<title>\s*跳转提示\s*</title>', body)
+            and re.search(r'<p class="error">\s*该信息已过期[！!]?\s*</p>', body)):
+        return 'source_expired'
     result = diagnose(status, body)
     if result in ('ok', 'dynamic', 'short'):
         return check_dynamic_detail(url, title) or result
@@ -141,7 +147,9 @@ def probe(url, title=''):
 
 def next_check(result, previous, now):
     status = 'ok' if result in ('ok', 'official_detail') else 'unknown'
-    if result in ('blank', 'missing'):
+    if result == 'source_expired':
+        status = 'broken'
+    elif result in ('blank', 'missing'):
         repeated = (previous.get('reason') == result and
                     now - dt.datetime.fromisoformat(previous['at']) >= dt.timedelta(hours=6))
         status = 'broken' if repeated else 'suspect'
@@ -228,7 +236,7 @@ if __name__ == '__main__':
     reasons = Counter(labels.get(r['reason'], r['reason']) for r in report if r['status'] == 'unknown')
     matched = sum(r['reason'] == 'official_detail' for r in report)
     summary = (f"## 岗位入口抽检\n\n去重入口 {total} 个，本次检查 {len(report)} 个。页面有内容 {counts['ok'] - matched}，官网岗位编号与名称匹配 {matched}，"
-               f"疑似失效 {counts['suspect']}，重复失效 {counts['broken']}，暂无法判断 {counts['unknown']}。\n\n"
+               f"疑似失效 {counts['suspect']}，确认失效 {counts['broken']}，暂无法判断 {counts['unknown']}。\n\n"
                + '待确认原因 ' + ('、'.join(f'{s} {n}' for s, n in reasons.most_common()) or '无') + '\n\n'
                + '异常来源 ' + ('、'.join(f'{s} {n}' for s, n in issues.most_common()) or '无') + '\n')
     print(summary)

@@ -32,6 +32,33 @@ def check_home_calendar_robots(fetch, source, user_agent):
     robot.parse(text.splitlines())
     if not robot.can_fetch(user_agent, source['url']):
         raise PermissionError('School homepage robots denies collection')
+    return robot
+
+
+def sjtu_online_calendar(fetch, robots, user_agent):
+    """Same first page and public detail links as the school's 空中宣讲会 tab."""
+    base = PUBLIC_HOME_CALENDARS['sjtu-campus-events'] + '/career'
+    url = base + '//xjhxx/search/02'
+    if robots and not robots.can_fetch(user_agent, url):
+        raise PermissionError('School calendar robots denies collection')
+    response = json.loads(fetch(url, form={}, referer=base + '/xjhxx/kzxj?nrdm=kzxj1', timeout=7, retries=0))
+    rows = (response.get('data') or {}).get('list')
+    if response.get('code') != 200 or not isinstance(rows, list):
+        raise ValueError('Shanghai Jiao Tong online event list unavailable')
+    items = []
+    for row in rows:
+        identifier = str(row.get('xjhid') or '')
+        date = row.get('jbrq') or ''
+        slot = re.fullmatch(r'(\d{2}:\d{2})\s*[-—至]\s*(\d{2}:\d{2})', row.get('jbsjdmc') or '')
+        if not identifier.isdigit() or not row.get('xjhzt') or row.get('jbxs') != '02' or not slot:
+            raise ValueError('Shanghai Jiao Tong online event fields changed')
+        dt.date.fromisoformat(date)
+        start, end = (dt.time.fromisoformat(t).strftime('%H:%M') for t in slot.groups())
+        items.append({'url': base + '/xjhxx/view/' + identifier, 'title': row['xjhzt'],
+                      'kind': '宣讲会', 'calendar_only': True, 'published_at': None,
+                      'structured': {'fairDate': date, 'fairStartTime': start, 'fairEndTime': end,
+                                     'schoolName': '上海交通大学', 'fairAddress': '空中宣讲 · 参会方式见原公告'}})
+    return items
 
 
 def public_home_calendar(document, source):

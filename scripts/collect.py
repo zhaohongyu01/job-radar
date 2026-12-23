@@ -31,7 +31,7 @@ from bs4 import BeautifulSoup
 from collector_runtime import bounded_read, bounded_request, pace, remaining, retry_request
 from city_registry import (CITIES, PROVINCE_CITIES, CODE_CITY, cities_in_text,
                            work_cities, resolve_event_city, resolve_event_school, collection_cities)
-from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, check_jysd_robots, scu_calendar, check_scu_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots
+from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, check_jysd_robots, scu_calendar, check_scu_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots, sjtu_online_calendar
 from opportunity_facts import employment_type, availability_evidence
 from employer_identity import employer_identity
 
@@ -185,7 +185,7 @@ SDEI_SCHOOLS = [
     ('sdtbu', '山东工商学院'), ('dzu', '德州学院'), ('sdua', '山东农业工程学院'),
     ('sdutcm', '山东中医药大学'), ('ouc', '中国海洋大学'), ('qau', '青岛农业大学'),
     ('wfu', '潍坊学院'), ('uzz', '枣庄学院'), ('jnmc', '济宁医学院'),
-    ('sdca', '山东艺术学院'),
+    ('sdca', '山东艺术学院'), ('sdjtu', '山东交通学院'),
 ]
 # Only named physical campuses whose city is confirmed by school websites.
 # Multi-city institutions are deliberately not inferred from the school name.
@@ -198,7 +198,7 @@ ROTATING_SDEI_GROUPS = [
     ['qdu', 'qust', 'ytu', 'ldu', 'ouc'],
     ['sdsmu', 'sdfmu', 'bzmc', 'jnmc', 'qau'],
     ['sdut', 'lcu', 'lyu', 'wfu', 'uzz'],
-    ['sdtbu', 'dzu', 'sdua', 'sdca'],
+    ['sdtbu', 'dzu', 'sdua', 'sdca', 'sdjtu'],
 ]
 
 
@@ -411,13 +411,14 @@ for _source in SOURCES:
 # independent university hosts run in the other pack.
 _sdei_source_ids = [s['id'] for s in SOURCES if s.get('adapter') == 'sdei']
 SOURCE_PACKS = {
-    'regional-official': ['jinan', 'hrss', 'jinan-employment', 'gzw', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
+    'regional-official': ['jinan', 'jinan-employment', 'gzw', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
     'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
     # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF, and
     # hrss.qingdao.gov.cn / career.upc.edu.cn time out or geo-block overseas cloud
     # runners while succeeding in <1s from China NAS IP. Ownership is exclusive.
-    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'qdhrss', 'upc'],
+    # Jinan HRSS also links to local hospital sites that the hosted runner cannot reach.
+    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'qdhrss', 'upc', 'hrss'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     'public-leads': ['wondercv', 'offerjack'],
@@ -1616,7 +1617,7 @@ def deadline_candidates(text):
     for line in labelled_lines(text):
         snippet = line[:360]
         if '截止时间' in snippet:
-            snippet = re.sub(r'(?:年龄|工龄|工作经历|工作年限|服务期)(?:及各项资格)?(?:的)?(?:计算)?(?:的)?截止时间[^，,；;。]*', '', snippet)
+            snippet = re.sub(r'(?:年龄|工龄|工作经历|工作年限|工作经验年限|服务期)(?:及各项资格)?的?(?:计算[，,]?\s*)?的?截止时间[^，,；;。]*', '', snippet)
         if not re.search(r'报名时间|报名截止|报名有效期|投递时间|网申时间|投递截止|网申截止|报名日期|招聘截止日期|截止时间', snippet):
             continue
         exam_cut = re.search(r'[，,；;。]\s*(?:笔试|面试|资格(?:初审|审查|复审)|体检|考察|录用)(?:时间|日期|安排)', snippet)
@@ -2529,6 +2530,7 @@ def parse_detail(html, item, source, *, fetched=False):
         published=item.get('published_at')
     elif source.get('adapter')=='jinan_cms':
         contents=(root.find(id='zoom') or root.find(cls='TRS_Editor') or
+                  root.find(id='vsb_content') or root.find(cls='news_content') or
                   root.find(cls='article') or root.find(cls='content') or root.find('body'))
         body=contents[0] if contents else root
         title=metas.get('articletitle') or item['title']
@@ -4450,7 +4452,7 @@ def run(args):
                 if source.get('adapter') == 'scu_talks':
                     calendar_robots = check_scu_robots(fetch, source, DEFAULT_USER_AGENT)
                 if source.get('adapter') == 'public_home_calendar':
-                    check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
+                    calendar_robots = check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
             first='' if drain_queue_only else (fetch(source['url'], **({'timeout': 6, 'retries': 0} if source['id'] in {'nankai', 'sdnu-graduate-talks'} else {})) if source.get('adapter') not in api_adapters else '')
             if not drain_queue_only and not source.get('adapter') and source['id'] not in {'nankai','sdu'}: query,endpoint=gov_query(first)
             known=set()
@@ -4473,16 +4475,22 @@ def run(args):
             # (>=40), cap backfill list pagination to page 1 so we keep newest
             # postings fresh while spending the bounded source budget draining
             # existing details instead of piling +20 older rows every run.
-            due_positions_backlog = (
+            due_backlog = (
                 sum(
                     1 for q in queues.get(source['id'], [])
                     if not args.refresh_hours or retry_due(q, dt.datetime.now(TZ))
                 )
-                if source.get('channel') == 'positions' and not head_only and not is_deep_scan
+                if (source.get('channel') == 'positions' or source['id'] == 'sdei-news') and not head_only and not is_deep_scan
                 else 0
             )
-            drain_positions_backlog = (not drain_queue_only) and due_positions_backlog >= 40
-            if drain_positions_backlog:
+            # Keep reading the latest page. Alternate with normal history scans
+            # on the provincial feed so a persistent backlog cannot stop paging.
+            news = source['id'] == 'sdei-news'
+            drain_backlog = (not drain_queue_only and due_backlog >= (30 if news else 40)
+                             and not (news and prior_source.get('backlog_pass')))
+            if news:
+                status['backlog_pass'] = drain_backlog
+            if drain_backlog:
                 page_budget = 1
             offerjack_city_index=0
             offerjack_page=1
@@ -4527,7 +4535,7 @@ def run(args):
             for slot in range(1,page_budget+1):
                 if head_only:
                     page = slot
-                elif drain_positions_backlog:
+                elif drain_backlog:
                     page = 1
                 elif resumable:
                     if slot == 1:
@@ -4542,7 +4550,7 @@ def run(args):
                         page = cursor + (slot - 2 if page_budget > 1 else 0)
                 else:
                     page = slot
-                if resumable and not head_only and not drain_positions_backlog and not is_history_complete:
+                if resumable and not head_only and not drain_backlog and not is_history_complete:
                     status['resume_page'] = resume_page if page == 1 else page
                 try:
                     if is_offerjack:
@@ -4647,6 +4655,13 @@ def run(args):
                         total = max(status.get('_scu_offline_total', off_total), status.get('_scu_online_total', on_total))
                     elif source.get('adapter')=='public_home_calendar':
                         found, total = public_home_calendar(first, source)
+                        if source['id'] == 'sjtu-campus-events' and 'xjhxx/kzxj' in first:
+                            try:
+                                online = sjtu_online_calendar(fetch, calendar_robots, DEFAULT_USER_AGENT)
+                                found = list({i['url']: i for i in found + online}.values())
+                                status['online_calendar_count'] = len(online)
+                            except (OSError, ValueError, TimeoutError) as exc:
+                                status['errors'].append({'url': source['url'], 'reason': f'空中宣讲列表未取得：{exc}'[:180]})
                     elif source.get('adapter')=='bysjy_talks':
                         query = urllib.parse.urlencode({'start': (page-1)*20, 'count': 21,
                             'k': '', 'address': '', 'professionals': '', 'career_type': '',
@@ -4736,8 +4751,10 @@ def run(args):
                 if source.get('adapter') == 'public_home_calendar':
                     list_complete = False
                     status['coverage'] = '已读学校首页公开活动窗口；不是完整日历，窗口外安排尚未取得'
+                    if 'online_calendar_count' in status:
+                        status['coverage'] += f"；另读取空中宣讲首页 {status['online_calendar_count']} 场"
                     break
-                if head_only or drain_positions_backlog:
+                if head_only or drain_backlog:
                     checkpoint_status = dict(status)
                     for field in PAGINATION_FIELDS:
                         if field in prior_source:
@@ -4746,7 +4763,7 @@ def run(args):
                     backlog.update({i['url']: i for i in items})
                     atomic_json(data_dir/'checkpoint.json', {'run_at':now, 'source':checkpoint_status,
                         'pending':list(backlog.values()), 'inventory_complete':False, 'inventory_ids':[]})
-                if resumable and not head_only and not drain_positions_backlog:
+                if resumable and not head_only and not drain_backlog:
                     if not is_history_complete:
                         if page == 1 and exact_page_count:
                             resume_page = min(resume_page, max(2, total))
@@ -4854,8 +4871,8 @@ def run(args):
                     break
             else:
                 list_complete = False
-                if drain_positions_backlog:
-                    status['coverage'] = f'优先消化积压详情（待采 {due_positions_backlog} 条），本轮仅刷新首屏并集中补齐详情'
+                if drain_backlog:
+                    status['coverage'] = f'优先消化积压详情（待采 {due_backlog} 条），本轮仅刷新首屏并集中补齐详情'
                 else:
                     status['coverage']=(f'已读取前 {page_budget} 页；官网仍有在架岗位未读取'
                                         if is_active_listing_source else
@@ -4882,7 +4899,7 @@ def run(args):
                 status['drain_queue_only'] = True
                 status['coverage'] = f'直奔待采队列补齐详情（入队 {len(prior_pending_urls)} 条）；跳过重复列表翻页'
                 inventory_complete = False
-            elif drain_positions_backlog:
+            elif drain_backlog:
                 for field in PAGINATION_FIELDS:
                     if field in prior_source:
                         status[field] = prior_source[field]
@@ -4950,18 +4967,21 @@ def run(args):
                             expired_pruned_urls.add(item['url'])
                         continue
                 old = previous['jobs'].get(item_id(item))
-                if source.get('channel') == 'positions' and (
-                    not old or str(old.get('classification_note') or '').startswith('仅核实')
-                ):
+                if source.get('channel') == 'positions':
                     end_raw = str(
                         (item.get('structured') or {}).get('endtime')
                         or (item.get('structured') or {}).get('endTime')
                         or ''
                     ).strip().replace('/', '-')[:10]
-                    if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', end_raw) and end_raw < now[:10]:
+                    # Retire stale rechecks too, but never discard a later deadline
+                    # found in the detail. A revised list entry can re-enter normally.
+                    known_end = (old.get('deadline') or '')[:10] if old else ''
+                    if (re.fullmatch(r'20\d{2}-\d{2}-\d{2}', end_raw) and end_raw < now[:10]
+                            and (not old or known_end == end_raw or
+                                 (not known_end and str(old.get('classification_note') or '').startswith('仅核实')))):
                         if item.get('url') in prior_pending_urls:
                             expired_pruned_urls.add(item['url'])
-                        continue  # do not spend detail budget on already-expired unverified positions
+                        continue  # keep the historical record, retire only the request
                 if args.refresh_hours and not retry_due(item, dt.datetime.now(TZ)):
                     deferred_details.append(item)
                     continue

@@ -12,63 +12,135 @@ import re
 import socket
 import subprocess
 import time
-from urllib.parse import urlsplit, quote
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from audit_freshness import load_snapshot, TZ
 from job_links import destination, link_key
 
 
-def classify(status, body):
+def diagnose(status, body):
+    if status in (401, 403, 429):
+        return 'restricted'
     if status in (404, 410):
         return 'missing'
     if status != 200:
-        return 'unknown'
+        return 'http_error'
     if not body.strip():
         return 'blank'
     if 'zpxxtab' in body and re.search(r'''class=["']ggName["'][^>]*>\s*</''', body):
         cells = re.findall(r'''id=["']tdnr["'][^>]*>(.*?)</td>''', body, re.S | re.I)
         if cells and not any(unescape(cell).strip() for cell in cells):
             return 'blank'
-    text = re.sub(r'(?is)<(script|style|head)\b.*?</\1>', '', body)
+    text = re.sub(r'(?s)<!--.*?-->', '', body)
+    text = re.sub(r'(?is)<(script|style|head)\b.*?</\1>', '', text)
     text = ' '.join(unescape(re.sub('<[^>]+>', ' ', text)).split())
-    if re.search(r'请先登录|安全验证|验证码|访问受限|access denied|sign in to continue', text[:350], re.I):
-        return 'unknown'
+    if re.search(r'请先登录|安全验证|验证码|访问受限|access denied|sign in to continue|请完成验证|环境异常|扫码登录|请求已被阻断|请求可能存在威胁|已被拦截', text[:350], re.I):
+        return 'restricted'
+    if re.match(r'^(?:操作失败[!！]?\s*)?(?:该|本)?(?:信息|公告|职位|岗位|页面)已过期', text):
+        return 'missing'
+    if re.search(r'enable JavaScript to run|请(?:先)?启用\s*JavaScript', text[:120], re.I):
+        return 'dynamic'
     if re.match(r'(Unexpected Application Error! )?404\b|^(该|本)?(公告|职位|岗位|页面)(已被删除|已撤回|不存在|已下线)', text, re.I):
         return 'missing'
+    if len(text) < 240 and re.search(r'未找到相关职位|暂无(?:在招)?职位|没有更多了', text):
+        return 'empty_list'
     if not text and re.search(r'<(?:img|iframe)\b', body, re.I):
-        return 'unknown'
+        return 'embedded'
     if not text:
-        # An empty client-rendered app shell cannot be assessed without JavaScript.
-        return 'unknown' if '<script' in body.lower() else 'blank'
-    return 'ok' if len(text) >= 40 else 'unknown'
+        return 'dynamic' if '<script' in body.lower() else 'blank'
+    return 'ok' if len(text) >= 40 else 'short'
 
 
-def probe(url):
-    """Pin public addresses and don't follow redirects into login pages or internal services."""
+def classify(status, body):
+    result = diagnose(status, body)
+    return result if result in ('ok', 'blank', 'missing') else 'unknown'
+
+
+def fetch_page(url):
+    """Pin each public address separately, including after a redirect."""
     parsed = urlsplit(url)
     host, port = parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
-    if port not in (80, 443) or parsed.fragment.startswith(('/', '!')):
-        return 'unknown'
+    if port not in (80, 443):
+        return 0, '', 'port'
+    if parsed.fragment.startswith(('/', '!')):
+        return 0, '', 'dynamic'
     try:
         addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
         if not ipaddress.ip_address(addr).is_global:
-            return 'unknown'
+            return 0, '', 'restricted'
         result = subprocess.run([
             'curl', '-q', '-s', '--noproxy', '*', '--resolve', f'{host}:{port}:{addr}',
-            '--globoff', '--connect-timeout', '4', '--max-time', '9', '--max-filesize', '1048576',
-            '-A', 'JobRadar-LinkCheck/1.0', '-w', '\n%{http_code}',
+            '--globoff', '--compressed', '--connect-timeout', '4', '--max-time', '9', '--max-filesize', '1048576',
+            '-A', 'JobRadar-LinkCheck/1.0', '-w', '\n%{http_code}\n%{redirect_url}',
             '--url', quote(url, safe=":/?#[]@!$&'()*+,;=%-._~"),
         ], capture_output=True, timeout=12)
         if result.returncode:
-            return 'unknown'
-        raw, _, status = result.stdout.rpartition(b'\n')
-        return classify(int(status), raw.decode('utf8', errors='replace'))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return 'unknown'
+            return 0, '', {28: 'timeout', 63: 'oversize'}.get(result.returncode, 'network')
+        raw, status, redirect = result.stdout.rsplit(b'\n', 2)
+        encoding = 'gb18030' if re.search(br'charset=["\x27]?(gb2312|gbk|gb18030)', raw[:2000], re.I) else 'utf8'
+        return int(status), raw.decode(encoding, errors='replace'), redirect.decode(errors='replace')
+    except subprocess.TimeoutExpired:
+        return 0, '', 'timeout'
+    except (OSError, ValueError):
+        return 0, '', 'network'
+
+
+def check_dynamic_detail(url, title):
+    # This is the public read-only request made by the Zhiye job detail page.
+    parsed = urlsplit(url)
+    if parsed.scheme != 'https' or not (parsed.hostname.endswith('.zhiye.com') or parsed.hostname == 'jobs.hisense.com'):
+        return None
+    category = {'/social/detail': 1, '/campus/detail': 2}.get(parsed.path)
+    jid = parse_qs(parsed.query).get('jobAdId', [''])[0]
+    if not category or not title or not re.fullmatch(r'[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}', jid, re.I):
+        return None
+    query = urlencode({'jobAdId': jid, 'category': category, 'displayFields': '["jobAdName","Duty","Require"]'})
+    status, body, reason = fetch_page(f'https://{parsed.hostname}/api/JobAd/GetJobAdInfo?{query}')
+    if status != 200:
+        return reason if not status else diagnose(status, body)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return 'dynamic'
+    detail = payload.get('Data') if isinstance(payload, dict) else None
+    if not isinstance(detail, dict) or payload.get('Code') != 200 or detail.get('Status') != 1:
+        return 'detail_unconfirmed'
+
+    def normalize(text):
+        return ''.join(text.split()).casefold() if isinstance(text, str) else ''
+
+    if normalize(detail.get('Id')) != normalize(jid) or normalize(detail.get('JobAdName')) != normalize(title):
+        return 'detail_mismatch'
+    return 'official_detail'
+
+
+def probe(url, title=''):
+    status, body, redirect = fetch_page(url)
+    if not status:
+        return redirect
+    if status in (301, 302, 303, 307, 308):
+        target = destination(redirect)
+        if not target or urlsplit(target).hostname != urlsplit(url).hostname:
+            return 'redirect'
+        if re.search(r'login|passport|signin|captcha|/sso/', target, re.I):
+            return 'restricted'
+        if urlsplit(url).scheme == 'https' and urlsplit(target).scheme != 'https':
+            return 'redirect'
+        # Only follow canonical redirects that preserve the listing path and parameters.
+        original, final = urlsplit(url), urlsplit(target)
+        if (final.path.rstrip('/'), final.query) != (original.path.rstrip('/'), original.query):
+            return 'redirect'
+        status, body, reason = fetch_page(target)
+        if status != 200:
+            return reason if not status else 'redirect'
+    result = diagnose(status, body)
+    if result in ('ok', 'dynamic', 'short'):
+        return check_dynamic_detail(url, title) or result
+    return result
 
 
 def next_check(result, previous, now):
-    status = result
+    status = 'ok' if result in ('ok', 'official_detail') else 'unknown'
     if result in ('blank', 'missing'):
         repeated = (previous.get('reason') == result and
                     now - dt.datetime.fromisoformat(previous['at']) >= dt.timedelta(hours=6))
@@ -78,13 +150,18 @@ def next_check(result, previous, now):
 
 def audit(jobs, cache, now, limit):
     targets = {}
+    today = now.date().isoformat()
     for job in jobs:
-        if (job.get('listing_status') == 'withdrawn' or job.get('source_unavailable')
-                or (job.get('deadline') or '9999')[:10] < now.date().isoformat()):
+        event = job.get('talk_event') or {}
+        if job.get('kind') == '宣讲会' and (event.get('status') == 'cancelled' or (event.get('date') or '9999') < today):
             continue
-        url = destination(job.get('application_url')) or destination(job.get('source_url'))
+        if (job.get('listing_status') == 'withdrawn' or job.get('source_unavailable')
+                or (job.get('deadline') or '9999')[:10] < today):
+            continue
+        url = (destination(job.get('application_url')) or destination(job.get('source_url'))
+               or destination(job.get('recruitment_lookup_url')))
         if url:
-            targets.setdefault(link_key(url), (url, job['source_id'], job['id']))
+            targets.setdefault(link_key(url), (url, job['source_id'], job['id'], job.get('title')))
     cache = {k: v for k, v in cache.items() if k in targets}
     due = []
     for key in targets:
@@ -96,8 +173,10 @@ def audit(jobs, cache, now, limit):
     # Recheck failures first. Reserve part of each run for older, still active listings.
     failures = [k for k in due if cache.get(k, {}).get('status') in ('suspect', 'broken')]
     recent = [k for k in due if k not in cache]
-    rotation = sorted(due, key=lambda k: (cache.get(k, {}).get('at', ''), k))
-    due = dict.fromkeys(failures[:max(1, limit // 4)] + recent[:limit // 2] + rotation)
+    revisit = sorted((k for k in due if k in cache and cache[k]['status'] in ('unknown', 'ok')),
+                     key=lambda k: cache[k]['at'])
+    due = dict.fromkeys(failures[:max(1, limit // 4)] + revisit[:limit // 4]
+                        + recent[:limit // 2] + sorted(recent) + revisit + failures)
     by_host = defaultdict(list)
     selected = 0
     for key in due:
@@ -114,8 +193,8 @@ def audit(jobs, cache, now, limit):
         for key in keys:
             if batch:
                 time.sleep(0.6)
-            url, source, jid = targets[key]
-            result = next_check(probe(url), cache.get(key, {}), now)
+            url, source, jid, title = targets[key]
+            result = next_check(probe(url, title), cache.get(key, {}), now)
             batch.append((key, result, source, jid))
         return batch
 
@@ -142,8 +221,15 @@ if __name__ == '__main__':
     args.cache.with_name('link-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf8')
     counts = Counter(r['status'] for r in report)
     issues = Counter(r['source'] for r in report if r['status'] in ('suspect', 'broken'))
-    summary = (f"## 岗位入口抽检\n\n去重入口 {total} 个，本次检查 {len(report)} 个。可访问 {counts['ok']}，"
+    labels = {'restricted': '访问受限', 'dynamic': '动态页面', 'redirect': '跳转待核实',
+              'empty_list': '暂无职位', 'embedded': '图片或嵌入页', 'port': '特殊端口',
+              'short': '内容过短', 'network': '网络异常', 'timeout': '超时', 'oversize': '响应过大',
+              'http_error': '服务异常', 'detail_mismatch': '岗位信息不一致', 'detail_unconfirmed': '岗位状态待核实'}
+    reasons = Counter(labels.get(r['reason'], r['reason']) for r in report if r['status'] == 'unknown')
+    matched = sum(r['reason'] == 'official_detail' for r in report)
+    summary = (f"## 岗位入口抽检\n\n去重入口 {total} 个，本次检查 {len(report)} 个。页面有内容 {counts['ok'] - matched}，官网岗位编号与名称匹配 {matched}，"
                f"疑似失效 {counts['suspect']}，重复失效 {counts['broken']}，暂无法判断 {counts['unknown']}。\n\n"
+               + '待确认原因 ' + ('、'.join(f'{s} {n}' for s, n in reasons.most_common()) or '无') + '\n\n'
                + '异常来源 ' + ('、'.join(f'{s} {n}' for s, n in issues.most_common()) or '无') + '\n')
     print(summary)
     if os.environ.get('GITHUB_STEP_SUMMARY'):

@@ -3783,8 +3783,9 @@ def deduplicate(jobs, checks=None):
         if source.get('adapter') in {'official_bank', 'zhiye_jobs', 'haier_jobs', 'haier_campus'}:
             employer = source['name'].split('·')[0].strip()
             employer_hosts.setdefault(employer, set()).add(urllib.parse.urlsplit(source['url']).hostname)
+    evidence = job_links.recruitment_evidence(jobs, checks or {}, dt.datetime.now(TZ).date().isoformat())
     for item in result:
-        job_links.select_routes(item, checks or {}, employer_hosts)
+        job_links.select_routes(item, checks or {}, employer_hosts, evidence)
         primary = item['primary_facts']
         if primary.get('source_unavailable'):
             # Keep the card ID and its original record for snapshot restoration.

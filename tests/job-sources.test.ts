@@ -24,6 +24,15 @@ void test('lead without a valid URL opens details and repeated link failures fal
   assert.equal(announcementAction({ ...job, application_url: portal + '/new' }).url, portal + '/new');
 });
 
+void test('distinguish a recruitment portal, a corroborated link and an employer directory from applying', () => {
+  const portal = fixtureJob({ source_url: '', application_url: 'https://job.byd.com/',
+    application_priority: 2, application_evidence: '企业名称与已核对的招聘官网匹配' });
+  assert.equal(announcementAction(portal).label, '进入招聘官网');
+  assert.equal(announcementAction({ ...portal, application_priority: 5 }).label, '查看招聘入口');
+  const directory = fixtureJob({ source_url: '', application_url: null, recruitment_lookup_url: 'https://zhaopin.pccpa.cn/hr/recruit/school' });
+  assert.deepEqual(announcementAction(directory), { label: '去官网查找', url: directory.recruitment_lookup_url });
+});
+
 void test('cross-shard merge retains official application independently from the preferred notice', () => {
   const school = fixtureJob({ id: 'school', source_priority: 3, source_id: 'jobsdufe-announcements',
     source_name: '山东财经大学', source_url: 'https://school.example/notice', application_url: null });

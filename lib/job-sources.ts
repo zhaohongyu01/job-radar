@@ -21,9 +21,17 @@ export function announcementAction(job: Job, channel?: JobSourceChannel | null) 
   const blocked = job.link_check?.status === 'broken' ? job.link_check.url : undefined;
   const apply = secondary ? channel.applicationUrl : job.application_url;
   const source = secondary ? channel.url : job.source_url;
-  if (apply && apply !== blocked) return { url: apply, label: '前往投递' };
+  if (apply && apply !== blocked) {
+    if (job.application_evidence && apply === job.application_url) {
+      return { url: apply, label: job.application_priority === 2 ? '进入招聘官网' : '查看招聘入口' };
+    }
+    return { url: apply, label: '前往投递' };
+  }
   if (source && source !== blocked) {
     return { url: source, label: secondary ? '查看该源公告' : job.provenance === '第三方线索' ? '查看线索' : '查看原公告' };
+  }
+  if (!secondary && job.recruitment_lookup_url && job.recruitment_lookup_url !== blocked) {
+    return { url: job.recruitment_lookup_url, label: '去官网查找' };
   }
   return { url: undefined, label: '查看详情' };
 }

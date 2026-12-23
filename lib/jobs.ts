@@ -187,10 +187,12 @@ export type Job = {
   lifecycle_stage?: LifecycleStage;
   listing_status?: 'active' | 'unconfirmed' | 'withdrawn';
   listing_checked_at?: string;
-  link_check?: { url: string; at: string; status: 'ok' | 'suspect' | 'unknown' | 'broken' };
+  link_check?: { url: string; at: string; reason?: string; status: 'ok' | 'suspect' | 'unknown' | 'broken' };
   source_priority?: number;
   application_priority?: number;
   application_source_name?: string;
+  application_evidence?: string;
+  recruitment_lookup_url?: string;
   application_email?: string;
   unverified_application_url?: string;
   source_unavailable?: boolean;
@@ -971,6 +973,7 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
     existing.application_email = job.application_email;
     existing.application_priority = job.application_priority;
     existing.application_source_name = job.application_source_name;
+    existing.application_evidence = job.application_evidence;
     existing.link_check = job.link_check;
   }
   if (job.deadline) {

@@ -1,4 +1,4 @@
-"""Clean recruitment destinations without changing IDs or inferring an employer portal."""
+"""Choose recruitment links from supplied destinations with employer-specific evidence."""
 from collections import Counter
 import datetime as dt
 import hashlib
@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit, unquote, parse_qs
 
 EMAIL = re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}')
 # Plain text often runs directly into the end of a copied portal URL.
@@ -46,6 +46,8 @@ def destination(value):
         if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', host) or host.endswith('-'):
             return None
     except ValueError:
+        return None
+    if host == 'invalid.uri' or host.endswith('.invalid'):
         return None
     if host in JACK and (parsed.path in ('', '/') or re.search(r'[\u4e00-\u9fff@]', unquote(parsed.path))):
         return None
@@ -101,7 +103,7 @@ def load_checks():
 
 # Smaller numbers rank higher. Only the published projection carries this policy.
 ROUTE_FIELDS = ('source_priority', 'application_priority', 'application_source_name',
-                'application_email', 'unverified_application_url')
+                'application_email', 'unverified_application_url', 'application_evidence', 'recruitment_lookup_url')
 GOVERNMENT = {'jinan', 'hrss', 'gzw', 'jinan-employment', 'qdhrss', 'sdei-news',
               'sdei-jobfairs', 'sdei-civil-exams'}
 
@@ -142,7 +144,104 @@ def channel_entry(row):
             **({'application_url': row['application_url']} if row.get('application_url') else {})}
 
 
-def select_routes(job, checks, employer_hosts):
+PORTAL_CONFIG = json.loads((Path(__file__).resolve().parents[1] / 'config/recruitment-portals.json')
+                           .read_text(encoding='utf8'))
+PORTALS = {host: re.compile(pattern, re.I) for host, pattern in PORTAL_CONFIG['portals'].items()}
+
+
+def employer_key(name):
+    # A campaign label is not a legal entity. Keep branch names and cities intact.
+    name = re.sub(r'\s+', '', name or '')
+    name = re.sub(r'[-·](?:[^-·]{0,28}专场|热招岗位|急招岗位|秋招补录|春招|秋招)$', '', name)
+    return re.sub(r'(?:股份有限公司|有限责任公司|有限公司)$', '', name).casefold()
+
+
+def tenant_key(url):
+    # Match the tenant, never all of Moka, Hotjob or 51job. Other sites require an exact URL.
+    parts = urlsplit(url)
+    host = parts.hostname
+    path = parts.path.strip('/').split('/')
+    if (host == 'app.mokahr.com' and len(path) >= 3 and path[1] and path[2].isdigit()
+            and path[0] in ('campus_apply', 'campus-recruitment', 'campus')):
+        return host, path[1], path[2]
+    if host == 'wecruit.hotjob.cn' and re.fullmatch(r'SU[a-f0-9]{20,32}', path[0], re.I):
+        return host, path[0]
+    if host in ('campus.51job.com', 'xyzp.51job.com') and re.fullmatch(r'[a-z0-9_-]+20\d\d', path[0], re.I):
+        return host, path[0]
+    if host == 'www.iguopin.com' and parts.path == '/company':
+        tenant = parse_qs(parts.query).get('id', [''])[0]
+        if tenant.isdigit():
+            return host, tenant
+    if host and host.endswith('.zhiye.com') and host != 'www.zhiye.com':
+        return host, path[0]
+    return (url,)
+
+
+def eligible_portal(url):
+    parsed = urlsplit(url)
+    if parsed.scheme != 'https' or parsed.port not in (443, None):
+        return False
+    # A trusted hostname must not vouch for an arbitrary redirect destination.
+    params = unquote(parsed.query + '&' + parsed.fragment)
+    return not re.search(r'https?:|(?:^|[?&])(?:redirect(?:_uri|url)?|returnurl|target|next|url)=', params, re.I)
+
+
+def recruitment_evidence(rows, checks, today):
+    # Independent evidence for a third-party link can be in a different posting
+    # from the same employer. Don't use the third-party source as its own proof.
+    evidence = {}
+    for row in rows:
+        url = row.get('application_url')
+        if not url or unavailable(row) or source_priority(row) == 5 or not row.get('source_id'):
+            continue
+        if ((row.get('deadline') or '9999')[:10] < today or not eligible_portal(url)
+                or checks.get(link_key(url), {}).get('status') == 'broken'):
+            continue
+        company = employer_key(row.get('company'))
+        if len(company) < 3 or not row.get('source_url') or not row.get('source_name'):
+            continue
+        if urlsplit(url).hostname in {'mp.weixin.qq.com', 'www.wjx.cn', 'v.wjx.cn', 'docs.qq.com'}:
+            continue
+        years = set(row.get('graduation_years') or [])
+        evidence.setdefault((company, tenant_key(url)), []).append((row['source_name'], years))
+    return evidence
+
+
+def corroboration(row, url, evidence):
+    if not eligible_portal(url):
+        return None
+    key = (employer_key(row.get('company')), tenant_key(url))
+    years = set(row.get('graduation_years') or [])
+    return next((source for source, cohorts in evidence.get(key, ())
+                 if not years or not cohorts or years & cohorts), None)
+
+
+def portal_match(row, url, employer_hosts):
+    if not eligible_portal(url):
+        return False
+    host = urlsplit(url).hostname
+    company = row.get('company') or ''
+    if host in employer_hosts.get(company, ()):
+        return True
+    rule = PORTALS.get(host)
+    if not rule:
+        return False
+    return bool(rule.fullmatch(company) or rule.fullmatch(employer_key(company)))
+
+
+def directory_for(row, employer_hosts, checks):
+    if source_priority(row) != 5 or unavailable(row):
+        return None
+    for entry in PORTAL_CONFIG['lookup']:
+        url = entry['url']
+        if (portal_match(row, url, employer_hosts)
+                and re.search(entry.get('keyword', ''), row.get('body') or row.get('excerpt') or '')
+                and checks.get(link_key(url), {}).get('status') != 'broken'):
+            return entry
+    return None
+
+
+def select_routes(job, checks, employer_hosts, evidence):
     """Select from original facts, not the first URL copied into the aggregate."""
     original = job['primary_facts']
     rows = [original, *(entry['facts'] for entry in job['duplicate_sources'])]
@@ -166,9 +265,9 @@ def select_routes(job, checks, employer_hosts):
 
     active = [r for r in rows if not unavailable(r)]
     # A syndicated entry needs corroboration. A shared ATS hostname alone
-    # does not establish the employer; compare complete URLs instead.
+    # does not establish the employer. Require the same URL or an identified tenant.
     endorsed = set()
-    domains = set(employer_hosts.get(job.get('company'), ()))
+    domains = set()
     for row in active:
         if source_priority(row) == 5:
             continue
@@ -180,6 +279,7 @@ def select_routes(job, checks, employer_hosts):
             if '.' in domain and domain not in ('qq.com', '163.com', '126.com', 'gmail.com', 'outlook.com', 'foxmail.com', 'sina.com'):
                 domains.add(domain)
 
+    directory = directory_for(primary, employer_hosts, checks)
     options = []
     blocked = set()
     job['application_url'] = None
@@ -193,16 +293,29 @@ def select_routes(job, checks, employer_hosts):
                     break
         if not url:
             continue
-        host = urlsplit(url).hostname or ''
+        parsed = urlsplit(url)
+        host = parsed.hostname or ''
+        # Some campaigns link to a pre-filtered list that now returns no results.
+        if (tier == 5 and directory
+                and (host + parsed.path.lower()).startswith(tuple(directory.get('prefer_over', [])))):
+            blocked.add(url)
+            continue
         same_employer = any(host == d or host.endswith('.' + d) for d in domains)
-        if tier == 5 and not same_employer and url not in endorsed:
+        portal = portal_match(row, url, employer_hosts)
+        witness = corroboration(row, url, evidence) if tier == 5 else None
+        if tier == 5 and not (eligible_portal(url) and (portal or same_employer or url in endorsed or witness)):
             blocked.add(url)
             if checks.get(link_key(url), {}).get('status') != 'broken':
                 job.setdefault('unverified_application_url', url)
             continue
-        direct = tier == 1 or same_employer
-        specific = row.get('kind') == '具体岗位' or re.search(r'jobAdId=|/detail/|/jobs?/\d+|positionId=', url, re.I)
-        priority = (1 if specific else 2) if direct else (2 if tier == 2 else 4 if tier < 5 else 5)
+        if tier == 5:
+            # A portal proves employer identity, not the particular role or batch.
+            priority = 2 if portal or same_employer else 5
+        elif tier == 1 or same_employer or portal:
+            specific = row.get('kind') == '具体岗位' or re.search(r'jobAdId=|/detail/|/jobs?/\d+|positionId=', url, re.I)
+            priority = 1 if specific else 2
+        else:
+            priority = 2 if tier == 2 else 4
         check = checks.get(link_key(url), {}).get('status')
         if check != 'broken':
             options.append((priority, row, url))
@@ -222,9 +335,20 @@ def select_routes(job, checks, employer_hosts):
             job['emails'] = list(dict.fromkeys([value, *(job.get('emails') or [])]))
         else:
             job['application_url'] = value
+            if source_priority(provider) == 5:
+                if portal_match(provider, value, employer_hosts):
+                    job['application_evidence'] = '企业名称与已核对的招聘官网匹配'
+                else:
+                    source = corroboration(provider, value, evidence)
+                    job['application_evidence'] = ('同一单位的招聘入口也见于' + source
+                                                   if source else '招聘入口与同一公告的公开来源交叉核对')
     elif original.get('application_url') and checks.get(link_key(original['application_url']), {}).get('status') == 'broken':
         # Keep the failed address for the next probe. The UI suppresses this exact URL.
         job['application_url'] = original['application_url']
+
+    # Keep directory links separate from announcements and direct applications.
+    if not options and directory:
+        job['recruitment_lookup_url'] = directory['url']
 
 
 def apply_checks(jobs, checks, now):
@@ -232,7 +356,7 @@ def apply_checks(jobs, checks, now):
     counts = Counter()
     for row in jobs:
         row.pop('link_check', None)
-        url = row.get('application_url') or row.get('source_url')
+        url = row.get('application_url') or row.get('source_url') or row.get('recruitment_lookup_url')
         if not url:
             counts['missing'] += 1
             continue
@@ -242,4 +366,6 @@ def apply_checks(jobs, checks, now):
         status = check['status']
         counts[status] += 1
         row['link_check'] = dict(url=url, status=status, at=check['at'])
+        if check.get('reason') and check['reason'] != status:
+            row['link_check']['reason'] = check['reason']
     return dict(counts)

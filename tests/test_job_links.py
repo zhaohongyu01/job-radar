@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import audit_job_links as checker
+import job_links as links
 from job_links import apply_checks, destination
 
 
@@ -17,6 +19,67 @@ class JobLinkTests(unittest.TestCase):
         self.assertIsNone(destination('邮箱投递：hr@example.org'))
         portal = 'https://example.org/校招?next=abc#/jobs/济南'
         self.assertEqual(destination(portal), portal)
+
+    def test_employer_portal_and_independent_tenant_evidence(self):
+        school = dict(source_id='sdu', source_name='山东大学', company='甲科技有限公司',
+                      source_url='https://example.edu/news', graduation_years=['2027'],
+                      application_url='https://app.mokahr.com/campus_apply/acme/123?from=sdu')
+        evidence = links.recruitment_evidence([school], {}, '2026-12-23')
+
+        def lead(company, url, year='2027', body=''):
+            row = dict(source_id='offerjack', company=company, application_url=url,
+                       graduation_years=[year], body=body, source_url='')
+            job = dict(row, primary_facts=row, duplicate_sources=[])
+            links.select_routes(job, {}, {}, evidence)
+            return job
+
+        portal = 'https://job.byd.com/portal/pc/'
+        self.assertEqual(lead('比亚迪-研发团队专场', portal)['application_priority'], 2)
+        self.assertIsNone(lead('比亚迪经销商', portal)['application_url'])
+        self.assertIsNone(lead('比亚迪', portal + '?redirect=other')['application_url'])
+        self.assertIsNone(destination('https://invalid.uri/'))
+        tenant = 'https://app.mokahr.com/campus_apply/acme/123?from=jack'
+        self.assertIn('山东大学', lead('甲科技', tenant)['application_evidence'])
+        self.assertIsNone(lead('甲科技', tenant.replace('123', '456'))['application_url'])
+        self.assertIsNone(lead('甲科技', tenant, '2026')['application_url'])
+        self.assertIsNone(lead('乙科技', tenant)['application_url'])
+        orphan = lead('天健-研后专场', None, body='财务审计、金融审计')
+        self.assertIsNone(orphan['application_url'])
+        self.assertIn('zhaopin.pccpa.cn', orphan['recruitment_lookup_url'])
+        self.assertNotIn('recruitment_lookup_url', lead('天健', None, body='其他行业'))
+        branch = lead('招商银行济南分行', 'https://cmb-recruitment-mobile.paas.cmbchina.com/positionList/school?orgId=1')
+        self.assertIsNone(branch['application_url'])
+        self.assertEqual(branch['recruitment_lookup_url'], 'https://career.cmbchina.com/')
+
+    def test_dynamic_detail_requires_id_name_and_active_status(self):
+        jid = '5fb2ec0e-76d6-4eca-ba68-0420dfb65d3c'
+        url = 'https://jobs.hisense.com/social/detail?jobAdId=' + jid
+        shell = (200, '<script src="app.js"></script>', '')
+        for change in ({}, {'Id': 'other'}, {'JobAdName': '另一岗位'}, {'Status': 0}):
+            data = dict({'Id': jid, 'JobAdName': '销售经理', 'Status': 1}, **change)
+            detail = (200, json.dumps({'Code': 200, 'Data': data}), '')
+            with patch.object(checker, 'fetch_page', side_effect=[shell, detail]):
+                reason = checker.probe(url, '销售经理')
+                result = checker.next_check(reason, {}, dt.datetime.now(checker.TZ))
+                self.assertEqual(result['status'], 'unknown' if change else 'ok')
+                if not change:
+                    self.assertEqual(result['reason'], 'official_detail')
+        with patch.object(checker, 'fetch_page', return_value=(403, '访问受限', '')) as fetch:
+            self.assertEqual(checker.probe(url, '销售经理'), 'restricted')
+            fetch.assert_called_once()
+        self.assertEqual(checker.classify(200, '操作失败！ 该信息已过期！ 页面自动跳转'), 'missing')
+        self.assertEqual(checker.classify(200, 'You need to enable JavaScript to run this app.'), 'unknown')
+
+    def test_link_rotation_skips_past_events_and_revisits_unknowns(self):
+        now = dt.datetime.now(checker.TZ)
+        rows = [dict(id=str(i), source_id='demo', source_url=f'https://example.org/{i}') for i in range(10)]
+        rows[0].update(kind='宣讲会', talk_event={'date': '2020-01-01'})
+        key = links.link_key(rows[-1]['source_url'])
+        cache = {key: checker.next_check('dynamic', {}, now - dt.timedelta(days=3))}
+        with patch.object(checker, 'probe', return_value='ok'), patch.object(checker.time, 'sleep'):
+            _, report, total = checker.audit(rows, cache, now, 4)
+        self.assertEqual((total, len(report)), (9, 4))
+        self.assertIn('9', {item['job_id'] for item in report})
 
     def test_no_false_withdrawal_and_repeated_failures_recover(self):
         self.assertEqual(checker.classify(200, '<body><script src="app.js"></script></body>'), 'unknown')

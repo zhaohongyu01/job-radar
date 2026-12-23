@@ -1,0 +1,29 @@
+{
+  "checked_on": "2026-12-23",
+  "note": "仅关联招聘入口，不合并母子公司的岗位。键为已核对招聘页的完整主机名，值为来源单位名称匹配规则。多租户平台禁止使用平台根域名。",
+  "lookup": [
+    {"url": "https://zhaopin.pccpa.cn/hr/recruit/school", "keyword": "财务审计|金融审计|司法审计"},
+    {"url": "https://career.cmbchina.com/", "prefer_over": ["career.cmbchina.com/positionlist/", "cmb-recruitment-mobile.paas.cmbchina.com/positionlist/"]}
+  ],
+  "portals": {
+    "job.byd.com": "比亚迪(?:股份有限公司|集团)?",
+    "career.cmbchina.com": "招商银行(?:股份有限公司)?(?:总行|[一-龥]{2,8}分行)?",
+    "cnnc.zhiye.com": "中国核工业集团(?:有限公司)?|中核(?:集团|超碳|地质科技有限公司|二三|二四|工程|工程咨询有限公司|科技|武汉|七院|西仪|环境)",
+    "recruit.cscec.com": "中国建筑(?:集团|股份有限公司)?|中建(?:六局（中建丝路）|一局集团华南建设有限公司|城服|方程|三局城发公司|七局国际公司|安装石化工程分公司|安装集团)",
+    "zhaopin.ccccltd.cn": "中国交建|中交(?:集团|投资|海峰风电|疏浚|一航院|三航院|华南交通建设有限公司|公规院)",
+    "career.cec.com.cn": "中国电子(?:信息产业集团有限公司)?",
+    "faw-zhaopin.hotjob.cn": "中国一汽(?:双百计划|启明信息|研发总院)?|一汽(?:资本控股|丰田|奔腾|股权|出行科技有限公司)",
+    "sinochem.hotjob.cn": "中国中化(?:集团|杭州水处理)?|中化(?:蓝天|装备|资本)",
+    "wondersharecampus.zhiye.com": "万兴科技(?:集团股份有限公司)?",
+    "job.xiaohongshu.com": "小红书(?:平台部|大商业工程)?",
+    "cmhk.zhiye.com": "招商局集团|招商局太平湾",
+    "zhaopin.csg.cn": "(?:中国)?南方电网(?:有限责任公司|产业发展集团|储能股份有限公司)?|南网(?:科研院|超高压公司)",
+    "zhaopin.xdf.cn": "新东方(?:教育科技集团|华南区)?",
+    "jobs.bilibili.com": "哔哩哔哩|B站|bilibili",
+    "career.huawei.com": "华为(?:技术有限公司)?",
+    "talent.lenovo.com.cn": "联想(?:集团)?",
+    "campus.sf-express.com": "顺丰(?:科技|集团|速运|科技有限公司)?",
+    "job.zte.com.cn": "中兴通讯(?:股份有限公司)?",
+    "zhaopin.pccpa.cn": "天健(?:会计师事务所(?:（特殊普通合伙）)?)?"
+  }
+}

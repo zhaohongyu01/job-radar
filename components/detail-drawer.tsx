@@ -454,14 +454,28 @@ export function DetailDrawer({
                 {selected.date_label || '发布'} {publicationText(selected)}，最近采集{' '}
                 {formatDate(selected.last_verified_at, true)}
               </SheetDescription>
-              {!unavailable && activeChannel?.isPrimary && selected.link_check && selected.link_check.url === (selected.application_url || selected.source_url) && (
+              {!unavailable && activeChannel?.isPrimary && selected.link_check && selected.link_check.url === (selected.application_url || selected.source_url || selected.recruitment_lookup_url) && (
                 <p className="detail-foot-note">
                   链接检查 {formatDate(selected.link_check.at, true)} · {({
-                    ok: '页面可访问，招聘状态以原文为准',
+                    ok: selected.link_check.reason === 'official_detail'
+                      ? '官网岗位编号和名称一致，是否仍可投递请查看官网'
+                      : '页面有内容，招聘状态以原文为准',
                     broken: '多次检查均无法打开，已隐藏失效入口',
-                    unknown: '暂无法确认，请以实际打开结果为准',
+                    unknown: selected.link_check.reason === 'restricted'
+                      ? '来源限制访问，可能需要登录或验证'
+                      : '暂无法确认，请以实际打开结果为准',
                     suspect: '页面可能失效，等待再次检查',
                   })[selected.link_check.status]}
+                </p>
+              )}
+              {!unavailable && activeChannel?.isPrimary && selected.application_evidence && action?.url === selected.application_url && (
+                <p className="detail-foot-note">{selected.application_evidence}。请在招聘页核对岗位、城市和批次。</p>
+              )}
+              {!unavailable && activeChannel?.isPrimary && selected.recruitment_lookup_url && !selected.application_url && (
+                <p className="detail-foot-note">
+                  本批次岗位尚未核实，可到
+                  <OutLink url={selected.recruitment_lookup_url}>企业招聘官网</OutLink>
+                  按岗位和城市查找。
                 </p>
               )}
               {!unavailable && activeChannel?.isPrimary && selected.application_email && (
@@ -612,7 +626,7 @@ export function DetailDrawer({
                           }}
                         >
                           <ExternalLink size={14} />
-                          <span>查看原公告</span>
+                          <span>{activeChannel?.isPrimary && selected.provenance === '第三方线索' ? '查看线索' : '查看原公告'}</span>
                         </a>
                       )}
                   </PopoverContent>
@@ -627,7 +641,7 @@ export function DetailDrawer({
                         onOpen={() => onRead(selected)}
                         className="quiet-link detail-sticky-source"
                       >
-                        原公告
+                        {activeChannel?.isPrimary && selected.provenance === '第三方线索' ? '原线索' : '原公告'}
                       </OutLink>
                     )}
                   <OutLink

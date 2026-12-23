@@ -101,7 +101,7 @@ def snapshot_state(snapshot, load_asset):
             restored.update(
                 id=copy_id,
                 title=source_title,
-                source_url=source.get('url') or source_facts.get('source_url') or full['source_url'],
+                source_url=source_facts.get('source_url', source.get('url') or full['source_url']),
                 source_name=source_name,
                 source_id=source_facts.get('source_id') or source_ids.get(source_name, full.get('source_id', '')),
             )
@@ -112,6 +112,9 @@ def snapshot_state(snapshot, load_asset):
             rows.append(restored)
         for item in rows:
             row = {k: v for k, v in item.items() if k not in {'duplicate_ids', 'duplicate_sources', 'primary_facts'}}
+            for field in collector.job_links.ROUTE_FIELDS:
+                row.pop(field, None)
+            row.pop('link_check', None)
             if collector.requires_position_detail(row) and not row.get('detail_verification'):
                 row['detail_verification'] = 'verified'
             if row['id'] in jobs:

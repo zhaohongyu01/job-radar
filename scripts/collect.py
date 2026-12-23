@@ -23,6 +23,8 @@ import time
 import urllib.parse
 import urllib.request
 import collector_runtime
+import job_links
+from collections import Counter
 from campus_talks import (SDU_CALENDAR, sdu_calendar, sdu_recruitment_body, bysjy_calendar,
                          sdnu_graduate_list, sdnu_graduate_event)
 from bs4 import BeautifulSoup
@@ -1452,9 +1454,11 @@ def offerjack_list(page, city='', page_size=20):
                 ('所属行业',row.get('industry')),('报名截止',row.get('deadline'))]
         body=''.join('<p>'+html_lib.escape(f'{k}：{v}')+'</p>' for k,v in values if v)
         body+='<p>第三方公开整理的招聘线索；岗位城市和投递入口尚未通过企业原公告交叉核验。</p>'
-        original=safe_url(row.get('announcementLink') or '', 'https://www.offerjack.cn/',True)
+        original=job_links.destination(row.get('announcementLink'))
         if original: body+='<p><a href="'+html_lib.escape(original,quote=True)+'">原招聘公告（来源提供）</a></p>'
-        items.append({'identity':'offerjack:'+str(identity_value), 'url':original or 'https://www.offerjack.cn/',
+        # Inline-only rows still need a distinct queue key. Never publish that key as a URL.
+        identity = 'offerjack:' + str(identity_value)
+        items.append({'identity':identity, 'url':original or identity,
             'title':company+' · '+batch+'招聘',
             'published_at':(row.get('updateTime') or row.get('createTime') or '')[:10] or None,
             'inline_html':'<div id="zoom">'+body+'</div>', 'structured':row})
@@ -2614,7 +2618,7 @@ def parse_detail(html, item, source, *, fetched=False):
         if m: application_url=safe_url(m[0],item['url'],True)
     if source.get('adapter')=='offerjack' and structured.get('deliveryAddress'):
         address=structured.get('deliveryAddress')
-        delivery=safe_url(address,item['url'],True) if isinstance(address,str) and re.match(r'^https?://',address.strip(),re.I) else None
+        delivery=job_links.destination(address)
         if delivery and delivery!=item['url']: application_url=delivery
     if source.get('adapter')=='upc':
         if structured.get('dwwz'):
@@ -2711,6 +2715,9 @@ def parse_detail(html, item, source, *, fetched=False):
         if event_lines:
             raw_job['body'] += '\n\n宣讲活动信息：\n' + '\n'.join(event_lines)
         raw_job['talk_event'] = extract_talk_event(dict(raw_job, structured=structured))
+    if source.get('adapter') == 'offerjack':
+        raw_job['structured'] = structured
+        job_links.clean_job_links(raw_job)
     raw_job.update(employer_identity(raw_job))
     return enrich_job_with_positions(raw_job, positions)
 
@@ -3664,120 +3671,7 @@ def _merge_job_into_parent(parent, job):
         parent['lifecycle_stage'] = job['lifecycle_stage']
 
 
-_UNIVERSITY_SOURCE_ID_RE = re.compile(
-    r'(?:-announcements|-positions|-jobs)$|^(?:sdu|nankai|upc|sdei-news|sdei-jobfairs)$'
-)
-_UNIVERSITY_SOURCE_NAME_RE = re.compile(r'大学|学院|高校|学生就业服务平台')
-
-
-def _is_university_or_third_party_primary(job):
-    sid = job.get('source_id') or ''
-    if sid.endswith('-talks'):
-        return False
-    if job.get('provenance') == '第三方线索':
-        return True
-    if _UNIVERSITY_SOURCE_ID_RE.search(sid):
-        return True
-    return bool(_UNIVERSITY_SOURCE_NAME_RE.search(job.get('source_name') or ''))
-
-
-def _is_sdufe_source_entry(entry):
-    name = entry.get('source_name') or entry.get('source') or entry.get('title') or ''
-    url = entry.get('url') or ''
-    return '山东财经大学' in name or '/jobsdufe/' in url
-
-
-def _trailing_url_numeric_id(url):
-    m = re.search(r'(\d{4,})(?:/)?(?:\?.*)?$', url or '')
-    return int(m.group(1)) if m else 0
-
-
-def _promote_preferred_campus_primary(parent):
-    """Prefer 山东财经大学 as the primary display source among peer university
-    portals (or third-party clues) without changing record id or demoting
-    official enterprise / government portals.
-    """
-    dup_sources = parent.get('duplicate_sources') or []
-    if not dup_sources:
-        return parent
-    sid = parent.get('source_id') or ''
-    if sid.endswith('-talks'):
-        return parent
-    if '山东财经大学' in (parent.get('source_name') or '') or sid.startswith('jobsdufe'):
-        return parent
-    if not _is_university_or_third_party_primary(parent):
-        return parent
-
-    best_idx = -1
-    best_rank = None
-    for idx, cand in enumerate(dup_sources):
-        url = cand.get('url') or ''
-        if not url or not _is_sdufe_source_entry(cand) or (cand.get('facts') or {}).get('source_unavailable'):
-            continue
-        facts = cand.get('facts') if isinstance(cand.get('facts'), dict) else {}
-        cand_title = cand.get('announcement_title') or facts.get('title') or cand.get('title') or ''
-        rank = (
-            1 if (cand.get('application_url') or facts.get('application_url')) else 0,
-            0 if '面向我校' in cand_title else 1,
-            len(facts.get('body') or ''),
-            cand.get('published_at') or facts.get('published_at') or '',
-            _trailing_url_numeric_id(url),
-        )
-        if best_rank is None or rank > best_rank:
-            best_rank = rank
-            best_idx = idx
-    if best_idx < 0:
-        return parent
-
-    preferred = dup_sources[best_idx]
-    pref_facts = preferred.get('facts') if isinstance(preferred.get('facts'), dict) else {}
-    former_facts = parent.get('primary_facts') or {
-        field: value for field, value in parent.items()
-        if field not in {'duplicate_ids', 'duplicate_sources', 'primary_facts', 'fingerprint', 'content_fingerprint', 'details_available', 'search_text'}
-    }
-    former_entry = {
-        'id': parent['id'],
-        'identity': parent.get('identity'),
-        'source': parent.get('source_name') or parent.get('source_id', ''),
-        'source_name': parent.get('source_name', ''),
-        'title': parent.get('source_name', ''),
-        'announcement_title': parent.get('title', ''),
-        'url': parent.get('source_url', ''),
-        'facts': former_facts,
-        **({'published_at': parent['published_at']} if parent.get('published_at') else {}),
-        **({'application_url': parent['application_url']} if parent.get('application_url') else {}),
-    }
-
-    next_dups = [d for i, d in enumerate(dup_sources) if i != best_idx]
-    if not any(d.get('id') == former_entry['id'] for d in next_dups):
-        next_dups.insert(0, former_entry)
-    parent['duplicate_sources'] = next_dups
-
-    next_name = preferred.get('source_name') or preferred.get('source') or '山东财经大学'
-    next_url = preferred.get('url') or ''
-    parent['source_name'] = next_name
-    parent['source_url'] = next_url
-    if parent.get('kind') == '具体岗位' or '具体岗位' in next_name or '/companyissueinfo/' in next_url:
-        parent['source_id'] = 'jobsdufe-positions'
-    else:
-        parent['source_id'] = 'jobsdufe-announcements'
-    parent['provenance'] = '公开原始来源'
-    if pref_facts:
-        parent['primary_facts'] = pref_facts
-    if not parent.get('application_url') and (preferred.get('application_url') or pref_facts.get('application_url')):
-        parent['application_url'] = preferred.get('application_url') or pref_facts.get('application_url')
-    pref_title = preferred.get('announcement_title') or pref_facts.get('title') or ''
-    if '面向我校' in (parent.get('title') or '') and pref_title and '面向我校' not in pref_title:
-        parent['title'] = pref_title
-    pref_body = pref_facts.get('body') or ''
-    if pref_body and len(pref_body) >= max(100, int(len(parent.get('body') or '') * 0.8)):
-        parent['body'] = pref_body
-        if pref_facts.get('excerpt'):
-            parent['excerpt'] = pref_facts['excerpt']
-    return parent
-
-
-def deduplicate(jobs):
+def deduplicate(jobs, checks=None):
     """Collapse same-opportunity reposts and cross-channel listings.
     Preserve every source URL, application URLs, and differing job/location facts.
     """
@@ -3884,9 +3778,13 @@ def deduplicate(jobs):
             candidates.append(item)
             result.append(item)
 
+    employer_hosts = {}
+    for source in SOURCES:
+        if source.get('adapter') in {'official_bank', 'zhiye_jobs', 'haier_jobs', 'haier_campus'}:
+            employer = source['name'].split('·')[0].strip()
+            employer_hosts.setdefault(employer, set()).add(urllib.parse.urlsplit(source['url']).hostname)
     for item in result:
-        if not item.get('source_unavailable'):
-            _promote_preferred_campus_primary(item)
+        job_links.select_routes(item, checks or {}, employer_hosts)
         primary = item['primary_facts']
         if primary.get('source_unavailable'):
             # Keep the card ID and its original record for snapshot restoration.
@@ -3894,7 +3792,7 @@ def deduplicate(jobs):
                        and not s['facts'].get('source_unavailable') and s['facts'].get('listing_status') != 'withdrawn'
                        and not str(s['facts'].get('classification_note') or '').startswith('仅核实')]
             if options:
-                best = max(options, key=lambda s: s['facts'].get('last_verified_at') or '')
+                best = options[0]  # already ranked by availability and provenance
                 item['alternate_source_url'] = best['url']
                 item['alternate_source_name'] = best['source_name']
                 item['listing_status'] = best['facts'].get('listing_status') or 'unconfirmed'
@@ -4051,9 +3949,12 @@ def attach_talk_events(jobs):
             job['talk_events'].sort(key=lambda event: (event['date'], event.get('start_time') or '', event['id']))
 
 
-def public_record(job):
+def public_record(job, link_repairs=None):
     """Recompute derived location labels from retained text, without advancing verification time."""
     row = {k:v for k,v in job.items() if k!='fingerprint'}
+    for field in job_links.ROUTE_FIELDS:
+        row.pop(field, None)
+    row.pop('link_check', None)
     row.pop('alternate_source_url', None)
     row.pop('alternate_source_name', None)
     if row.get('source_id') == 'sdu' and not row.get('emails'):
@@ -4087,6 +3988,8 @@ def public_record(job):
         row['talk_event'] = extract_talk_event(row)
     row['provenance']='第三方线索' if row.get('source_id') in {'wondercv','offerjack'} else '公开原始来源'
     row.setdefault('kind','招聘公告')
+    if job_links.clean_job_links(row) and link_repairs is not None:
+        link_repairs[row.get('source_id', 'unknown')] += 1
     if row['kind'] == '宣讲会':
         return row  # an event title must not infer job location, cohort or eligibility
     observed_day = max((str(row.get(field) or '')[:10] for field in ('first_seen_at', 'last_verified_at', 'updated_at')), default='')
@@ -4184,7 +4087,7 @@ def public_record(job):
 def public_summary(job):
     """Keep listing/filter fields in the index; full announcement text lives separately."""
     heavy={
-        'body','attachments','links','emails','qr_attachment','deadline_evidence',
+        'body','attachments','links','emails','qr_attachment','deadline_evidence','unverified_application_url',
         'possible_cities','province_possible','details_available','company_original',
         'positions','primary_facts','structured','identity','fingerprint','content_fingerprint','inline_announcement_fingerprint','fingerprint_version',
         'probe_attempt_at','listing_missing_count','listing_missing_at','listing_signature',
@@ -4307,7 +4210,13 @@ def export_snapshot(state, public_dir, days=180, changes=None):
     jobs=repair_sdu_urls(state['jobs'])
     eligible = [j for j in jobs.values() if publishable_job(j)]
     snap_day = sqlite_shanghai_day(state.get('last_run_at')) or dt.datetime.now(TZ).date().isoformat()
-    public_jobs=sort_jobs_by_newest(deduplicate([public_record(j) for j in eligible]), snap_day)
+    repairs = Counter()
+    now = dt.datetime.now(TZ)
+    checks = {k: v for k, v in job_links.load_checks().items()
+              if now - dt.datetime.fromisoformat(v['at']) <= dt.timedelta(days=7)}
+    public_jobs=sort_jobs_by_newest(deduplicate([public_record(j, repairs) for j in eligible], checks), snap_day)
+    link_quality = job_links.apply_checks(public_jobs, checks, now)
+    link_quality.update(repaired=sum(repairs.values()), repaired_by_source=dict(repairs))
     attach_talk_events(public_jobs)
     assets=public_dir/'job-assets'
     assets.mkdir(parents=True,exist_ok=True)
@@ -4355,7 +4264,7 @@ def export_snapshot(state, public_dir, days=180, changes=None):
               'detail_shards':detail_shards,'search_url':search_url,
               'jobs':[public_summary(j) for j in public_jobs],
               'sources':[public_calendar_source(_sync_source_pending_from_state(source, state.get('pending'))) for source in state['sources'].values()],
-              'changes':changes or {},'projection_version':1}
+              'changes':changes or {},'projection_version':1,'link_quality':link_quality}
     from city_coverage import build_city_coverage
     snapshot['coverage_url'] = asset('coverage', build_city_coverage(dict(snapshot, jobs=public_jobs)))
     if len(search_shards) > 1:
@@ -5122,7 +5031,7 @@ def run(args):
                 if old_job.get('source_id')!=source['id']: continue
                 # API inventories are their own recheck; their JS detail pages
                 # must not be passed to the generic announcement HTML parser.
-                if is_active_listing_source or source.get('adapter') == 'bysjy_jobs': continue
+                if is_active_listing_source or is_offerjack or source.get('adapter') == 'bysjy_jobs': continue
                 url=old_job.get('source_url')
                 if not url or url in existing_urls or j_id in existing_ids: continue
                 d_line=old_job.get('deadline')

@@ -26,7 +26,7 @@ import {
   isUnread,
   personalFor,
 } from '@/lib/jobs';
-import { applyActiveChannel } from '@/lib/job-sources';
+import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
 import { buildGroupRoleItems } from '@/lib/grouping';
 import type { GroupRoleItem } from '@/lib/grouping';
 import { cardSummaryFor } from '@/lib/card-summary';
@@ -175,19 +175,8 @@ export function JobSplitPreview({
     structuredBody.extractedEducation ||
     '学历未注明';
   const displayTypes = effectiveJobTypes(job);
-  const applyHref = externalUrl(
-    activeChannel && !activeChannel.isPrimary
-      ? activeChannel.applicationUrl || activeJob.source_url
-      : activeJob.application_url || activeJob.source_url,
-  );
-  const applyLabel =
-    activeChannel && !activeChannel.isPrimary
-      ? activeChannel.applicationUrl
-        ? '前往投递'
-        : '查看该源公告'
-      : activeJob.application_url
-        ? '前往投递'
-        : '查看原公告';
+  const { url, label: applyLabel } = announcementAction(job, activeChannel);
+  const applyHref = externalUrl(url);
   const currentStageKey = record.application_stage || (applied ? 'applied' : 'planned');
   const isHydrating = Boolean(selected && selected.id === job.id && detailLoading && !job.body);
   const compactLocation =

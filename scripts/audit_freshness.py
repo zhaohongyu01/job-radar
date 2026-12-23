@@ -112,6 +112,7 @@ def audit(snapshot, now=None):
         'latest_publication': max(valid_dates, default=None),
         'published_last_7_days': sum(recent_cutoff <= value <= today for value in valid_dates),
         'future_publication_dates': len(future),
+        'link_quality': snapshot.get('link_quality', {}),
         'sources_total': len(sources),
         'sources_checked_last_24_hours': checked,
         'source_statuses': dict(Counter(s['status'] for s in sources)),
@@ -170,6 +171,13 @@ if __name__ == '__main__':
                 f"- 24 小时内巡检：{report['sources_checked_last_24_hours']}/{report['sources_total']} 个来源。\n"
                 f"- 已知待补详情：{report['pending_details']}；后续宣讲：{report['upcoming_talks']} 场。\n"
                 '- 每个来源的巡检时间、失败原因和待续详情见产物 freshness-report.json。\n')
+            links = report['link_quality']
+            repaired = links.get('repaired_by_source', {})
+            handle.write(f"\n### 岗位链接质量\n\n本轮清洗 {links.get('repaired', 0)} 条源记录（修正或移除错误入口）。"
+                         f"合并后无外链 {links.get('missing', 0)} 条，近七天巡检可访问 {links.get('ok', 0)} 条，"
+                         f"重复失效 {links.get('broken', 0)} 条，待复核 {links.get('unknown', 0) + links.get('suspect', 0)} 条。\n\n")
+            if repaired:
+                handle.write('清洗来源：' + '、'.join(f'{s} {n}' for s, n in sorted(repaired.items())) + '\n\n')
             handle.write('\n| 高校 | 已接渠道 | 后续宣讲 | 地点待核实 | 日历巡检 |\n|---|---|---:|---:|---|\n')
             for row in report['universities']:
                 state = '、'.join(c['status'] for c in row['calendar_sources']) or '未接入'

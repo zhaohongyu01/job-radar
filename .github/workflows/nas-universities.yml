@@ -330,8 +330,18 @@ jobs:
             python scripts/nas_queue.py diagnose
           fi
 
+      - name: Restore latest independent link checks
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: data/link-checks.json
+          key: job-link-checks-v1-read
+          restore-keys: job-link-checks-v1-
+
       - name: Merge Universities Shard
         id: merge
+        env:
+          JOB_LINK_CACHE: data/link-checks.json
         run: |
           python scripts/ci_collect.py merge \
             --data-dir data \

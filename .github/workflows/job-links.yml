@@ -1,0 +1,40 @@
+name: Job Link Checks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 1,13 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: job-link-checks
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - uses: actions/cache/restore@v6
+        with:
+          path: data/link-checks.json
+          key: job-link-checks-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: job-link-checks-v1-
+      - run: python scripts/audit_job_links.py
+      - uses: actions/cache/save@v6
+        with:
+          path: data/link-checks.json
+          key: job-link-checks-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: link-report
+          path: data/link-report.json
+          retention-days: 7

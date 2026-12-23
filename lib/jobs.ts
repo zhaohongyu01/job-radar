@@ -143,6 +143,7 @@ export type Job = {
     url: string;
     published_at?: string | null;
     application_url?: string;
+    suppress_application?: boolean;
     facts?: Record<string, unknown>;
   }[];
   duplicate_ids?: string[];
@@ -186,6 +187,12 @@ export type Job = {
   lifecycle_stage?: LifecycleStage;
   listing_status?: 'active' | 'unconfirmed' | 'withdrawn';
   listing_checked_at?: string;
+  link_check?: { url: string; at: string; status: 'ok' | 'suspect' | 'unknown' | 'broken' };
+  source_priority?: number;
+  application_priority?: number;
+  application_source_name?: string;
+  application_email?: string;
+  unverified_application_url?: string;
   source_unavailable?: boolean;
   alternate_source_url?: string;
   alternate_source_name?: string;
@@ -957,8 +964,14 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
       existing.published_at = job.published_at;
     }
   }
-  if (!existing.application_url && job.application_url) {
+  // Extra cross-shard merges must respect the two independent export decisions.
+  const applicationRank = (row: Job) => row.application_priority ?? (row.application_url ? 5 : 6);
+  if (applicationRank(job) < applicationRank(existing)) {
     existing.application_url = job.application_url;
+    existing.application_email = job.application_email;
+    existing.application_priority = job.application_priority;
+    existing.application_source_name = job.application_source_name;
+    existing.link_check = job.link_check;
   }
   if (job.deadline) {
     if (!existing.deadline || job.deadline > existing.deadline) {
@@ -1016,11 +1029,24 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
   if (job.sample_positions?.length && !(existing.sample_positions?.length)) {
     existing.sample_positions = job.sample_positions;
   }
-  if (existing.provenance === '第三方线索' && job.provenance === '公开原始来源') {
+  const preferSource = existing.source_priority && job.source_priority
+    ? job.source_priority < existing.source_priority
+    : existing.provenance === '第三方线索' && job.provenance === '公开原始来源';
+  if (preferSource && job.source_url && !job.source_unavailable && !existing.source_unavailable &&
+      job.listing_status !== 'withdrawn' && !(job.link_check?.status === 'broken' && job.link_check.url === job.source_url)) {
+    const previous = {
+      source_name: existing.source_name, title: existing.source_name, announcement_title: existing.title,
+      url: existing.source_url, published_at: existing.published_at,
+      facts: { body: existing.body, excerpt: existing.excerpt },
+    };
+    existing.duplicate_sources = [previous, ...(existing.duplicate_sources ?? []).filter((s) => s.url !== job.source_url)];
+    existing.source_priority = job.source_priority;
+    existing.date_label = job.date_label;
+    if (!existing.application_url) existing.link_check = job.link_check;
     existing.source_name = job.source_name;
     existing.source_url = job.source_url;
     existing.source_id = job.source_id;
-    existing.provenance = '公开原始来源';
+    existing.provenance = job.provenance;
     existing.title = job.title;
     if (job.body) {
       existing.body = job.body;
@@ -1035,7 +1061,7 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
     ) {
       existing.title = job.title;
     }
-    if ((job.body?.length ?? 0) > (existing.body?.length ?? 0) + 200) {
+    if (!existing.source_priority && (job.body?.length ?? 0) > (existing.body?.length ?? 0) + 200) {
       existing.body = job.body;
       existing.excerpt = job.excerpt || existing.excerpt;
     }
@@ -1153,6 +1179,7 @@ function trailingUrlNumericId(url: string | undefined): number {
  * are never demoted.
  */
 export function promotePreferredCampusPrimary(job: Job): Job {
+  if (job.source_priority) return job; // New snapshots already rank every source, including unavailable ones.
   if (!job.duplicate_sources?.length) return job;
   if (job.source_id?.endsWith('-talks')) return job;
   if ((job.source_name ?? '').includes('山东财经大学') || (job.source_id ?? '').startsWith('jobsdufe')) {
@@ -2532,7 +2559,7 @@ export function sdeiPositionListUrl(url: string): string | null {
 export function externalUrl(url: string | null | undefined) {
   try {
     const u = new URL(url ?? '');
-    return ['https:', 'http:'].includes(u.protocol) ? u.href : undefined;
+    return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password ? u.href : undefined;
   } catch {
     return undefined;
   }

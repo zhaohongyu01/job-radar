@@ -225,6 +225,23 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('上海',job['cities'])
         self.assertNotIn('济南',job['cities'])
 
+    def test_offerjack_text_is_not_a_relative_url_and_old_links_are_cleaned(self):
+        name = '天健-研后专场'
+        record = dict(id='38577', enterpriseName=name, recruitmentBatch='秋招补录',
+                      announcementLink=name, deliveryAddress='投递链接', position='财务审计、资产评估、税务咨询')
+        with patch.object(c, 'fetch', return_value=json.dumps({'code':0, 'data':{'records':[record]}})):
+            item = c.offerjack_list(1)[0][0]
+        source = next(s for s in c.SOURCES if s['id']=='offerjack')
+        job = c.parse_detail(item['inline_html'], item, source)
+        self.assertFalse(job['source_url'] or job['application_url'] or job['links'])
+        old_url = 'https://www.offerjack.cn/' + name
+        old = dict(job, source_url=old_url, links=[{'url': old_url}], application_url='http://mailto:apply@example.org')
+        fixed = c.public_record(old)
+        self.assertEqual(fixed['id'], job['id'])
+        self.assertFalse(fixed['source_url'] or fixed['application_url'] or fixed['links'])
+        self.assertIn('apply@example.org', fixed['emails'])
+        self.assertEqual(old['source_url'], old_url)
+
     def test_public_supplement_exposes_authentication_limit_without_fallback(self):
         payload=json.dumps({'code':401,'msg':'未登录用户只能查看第一页数据','data':None},ensure_ascii=False)
         with patch.object(c,'fetch',return_value=payload):
@@ -695,6 +712,34 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('财务 / 经济',summary['directions'])
         self.assertNotIn('search_text',summary)
         self.assertIn('duplicate_sources',summary)
+
+    def test_source_and_application_are_ranked_independently(self):
+        base = dict(company='甲公司', kind='招聘公告', title='甲公司2027届秋招', types=['校招'],
+                    graduation_years=['2027'], cities=[], body='报名邮箱：hr@example.com')
+        def channel(key, sid, name, apply=None):
+            return c.public_record(dict(base, id=key, source_id=sid, source_name=name,
+                                        source_url='https://source.example/' + key, application_url=apply))
+        jack = channel('a','offerjack','Jacky','https://unrelated.example/landing')
+        school = channel('b','sdu','山东大学','https://school.example/apply')
+        preferred = channel('c','jobsdufe-announcements','山东财经大学')
+        gov = channel('d','hrss','人社局')
+        portal = channel('e','hisense-campus','企业官网','https://company.example/home')
+        position = channel('f','hisense-campus','企业官网','https://company.example/detail/101')
+        group, = c.deduplicate([jack, school, preferred])
+        self.assertEqual((group['source_id'],group['application_url']),('jobsdufe-announcements',school['application_url']))
+        self.assertTrue(next(d for d in group['duplicate_sources'] if d['id']=='a')['suppress_application'])
+        group, = c.deduplicate([jack, gov, school])
+        self.assertEqual(group['source_id'], 'hrss')
+        self.assertEqual(group['application_email'], 'hr@example.com')
+        group, = c.deduplicate([school, jack, gov, preferred, portal, position])
+        self.assertEqual(group['id'], 'a')
+        self.assertEqual(group['source_id'], 'hisense-campus')
+        self.assertEqual(group['application_url'], position['application_url'])
+        self.assertEqual(len(group['duplicate_sources']), 5)
+        self.assertEqual(group['primary_facts']['id'], 'e')
+        failed = {c.job_links.link_key(position['application_url']): {'status':'broken'}}
+        group, = c.deduplicate([position, portal], failed)
+        self.assertEqual(group['application_url'], portal['application_url'])
 
     def test_cross_channel_campus_recruitment_merges_without_duplicates(self):
         sdu_job = {

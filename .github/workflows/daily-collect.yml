@@ -258,10 +258,20 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.reuse_run_id || github.run_id }}
 
+      - name: Restore latest independent link checks
+        if: ${{ !inputs.deploy_only }}
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: data/link-checks.json
+          key: job-link-checks-v1-read
+          restore-keys: job-link-checks-v1-
+
       - name: Merge Collector Shards
         if: ${{ !inputs.deploy_only }}
         id: merge
         env:
+          JOB_LINK_CACHE: data/link-checks.json
           REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
         run: |
           if [ -n "$REUSE_RUN_ID" ]; then

@@ -227,8 +227,8 @@ export function useBackup({
     (job: Job) => {
       void (async () => {
         try {
-          const [{ externalUrl, formatCompanyDisplay, locationSummary }, { formatDate: date, extractSalary }] =
-            await Promise.all([import('@/lib/jobs'), import('@/components/job-card')]);
+          const [{ externalUrl, formatCompanyDisplay, locationSummary }, { formatDate: date, extractSalary }, { announcementAction }] =
+            await Promise.all([import('@/lib/jobs'), import('@/components/job-card'), import('@/lib/job-sources')]);
           const { cleanTitle, salary } = extractSalary(job);
           const salaryText = salary ? ` (${salary})` : '';
           const comp = formatCompanyDisplay(job.company, job.title, job.source_id).displayCompany;
@@ -236,7 +236,7 @@ export function useBackup({
           const loc = locationSummary(job);
           const locText = loc ? `\n【地点】${loc}` : '';
           const deadlineText = job.deadline ? `\n【截止】${date(job.deadline, true)}` : '';
-          const url = externalUrl(job.application_url || job.source_url) || '';
+          const url = externalUrl(announcementAction(job).url) || '';
           const urlText = url ? `\n【来源】${url}` : '';
           const shareUrl =
             typeof window !== 'undefined'

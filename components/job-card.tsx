@@ -613,7 +613,7 @@ function JobCardInner({
               )}{' '}
               · {job.date_label || '发布'} {publicationText(job, now)}
               {activeChannel.isPrimary && job.last_verified_at && (
-                <span> · {unavailable ? '上次可读' : '核验'} {formatDate(job.last_verified_at)}</span>
+                <span> · {unavailable ? '上次可读' : '采集'} {formatDate(job.last_verified_at)}</span>
               )}
             </span>
             {sdeiPositionListUrl(effectiveSourceUrl) && (
@@ -632,8 +632,8 @@ function JobCardInner({
         </div>
 
         <div className="opp-actions">
-          <button type="button" className="btn btn-ghost btn-sm job-detail-link" onClick={openDetails}>
-            {unavailable && !effectiveApplyUrl ? '查看留存详情' : '详情'}
+          <button type="button" className={`btn btn-sm job-detail-link ${effectiveApplyUrl ? 'btn-ghost' : 'btn-tonal'}`} onClick={openDetails}>
+            {effectiveApplyUrl ? '详情' : effectiveApplyLabel}
           </button>
           <OutLink
             className={`btn btn-sm opp-apply-cta ${activeChannel.applicationUrl ? 'btn-primary' : 'btn-tonal'}`}

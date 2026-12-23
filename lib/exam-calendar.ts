@@ -118,12 +118,13 @@ export function exportPendingDeadlinesCalendar(jobs: Job[], now: number): string
     if (!job.deadline) continue;
     const dateStr = shanghaiDay(job.deadline);
     if (!/^20\d{2}-\d{2}-\d{2}$/.test(dateStr)) continue;
+    const blocked = job.link_check?.status === 'broken' ? job.link_check.url : undefined;
     const descParts = [
       `招聘企业：${job.company}`,
       `岗位标题：${job.title}`,
       `截止日期：${dateStr}`,
-      job.application_url ? `投递入口：${job.application_url}` : '',
-      `原公告：${job.source_url}`,
+      job.application_url && job.application_url !== blocked ? `投递入口：${job.application_url}` : '',
+      job.source_url && job.source_url !== blocked ? `原公告：${job.source_url}` : '',
     ].filter(Boolean);
     items.push({
       uid: `job-deadline-${job.id}@job-radar.local`,

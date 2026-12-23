@@ -383,6 +383,7 @@ export function DetailDrawer({
     () =>
       (selected?.links ?? []).filter(
         (link) =>
+          !(selected?.link_check?.status === 'broken' && selected.link_check.url === link.url) &&
           !isPastCohortRecruitmentLink(
             link.url,
             link.title,
@@ -450,9 +451,37 @@ export function DetailDrawer({
                 {displaySalary && <span className="opp-salary">{displaySalary}</span>}
               </div>
               <SheetDescription className="sr-only">
-                {selected.date_label || '发布'} {publicationText(selected)}，最近核验{' '}
+                {selected.date_label || '发布'} {publicationText(selected)}，最近采集{' '}
                 {formatDate(selected.last_verified_at, true)}
               </SheetDescription>
+              {!unavailable && activeChannel?.isPrimary && selected.link_check && selected.link_check.url === (selected.application_url || selected.source_url) && (
+                <p className="detail-foot-note">
+                  链接检查 {formatDate(selected.link_check.at, true)} · {({
+                    ok: '页面可访问，招聘状态以原文为准',
+                    broken: '多次检查均无法打开，已隐藏失效入口',
+                    unknown: '暂无法确认，请以实际打开结果为准',
+                    suspect: '页面可能失效，等待再次检查',
+                  })[selected.link_check.status]}
+                </p>
+              )}
+              {!unavailable && activeChannel?.isPrimary && selected.application_email && (
+                <div className="email-row">
+                  <span>投递邮箱</span>
+                  <code>{selected.application_email}</code>
+                  <Button size="sm" variant="outline" onClick={() => void navigator.clipboard
+                    .writeText(selected.application_email!)
+                    .then(() => setNotice('投递邮箱已复制'))
+                    .catch(() => setNotice('复制失败，请手动选择邮箱'))}>复制</Button>
+                </div>
+              )}
+              {!unavailable && activeChannel?.isPrimary && selected.application_source_name && selected.application_source_name !== selected.source_name && (
+                <p className="detail-foot-note">投递方式来自 {selected.application_source_name}</p>
+              )}
+              {!unavailable && !action?.url && !selected.application_email && (
+                <p className="detail-foot-note">
+                  {selected.emails?.length ? '暂无可用网页入口，可在下方查看联系邮箱。' : '暂无可用网页入口，以下为采集到的招聘信息。'}
+                </p>
+              )}
               {unavailable && (
                 <output className="opp-trust is-unverified">
                   {selected.listing_status === 'withdrawn' ? '原公告已多次确认无法读取。' : '原公告暂时无法读取。'}
@@ -569,7 +598,7 @@ export function DetailDrawer({
                         <span>标为未读</span>
                       </button>
                     )}
-                    {!unavailable && activeSelected.application_url &&
+                    {!unavailable && (activeSelected.application_url || selected.application_email) &&
                       activeSelected.source_url &&
                       activeSelected.application_url !== activeSelected.source_url && (
                         <a
@@ -590,7 +619,7 @@ export function DetailDrawer({
                 </Popover>
 
                 <div className="detail-sticky-cta detail-desktop-only">
-                  {!unavailable && activeSelected.application_url &&
+                  {!unavailable && (activeSelected.application_url || selected.application_email) &&
                     activeSelected.source_url &&
                     activeSelected.application_url !== activeSelected.source_url && (
                       <OutLink
@@ -937,6 +966,11 @@ export function DetailDrawer({
                       ))}
                     </dl>
 
+                    {selected.unverified_application_url && selected.unverified_application_url !== selected.source_url && (
+                      <p className="detail-foot-note">
+                        <OutLink url={selected.unverified_application_url}>第三方提供的链接</OutLink> · 尚未核实归属，请与招聘单位确认
+                      </p>
+                    )}
                     {(Boolean(sdeiPositionListUrl(selected.source_url)) ||
                       (selected.emails ?? []).length > 0) && (
                       <div className="apply-extra-bar" id="drawer-sec-apply">
@@ -948,7 +982,7 @@ export function DetailDrawer({
                             </OutLink>
                           </div>
                         )}
-                        {(selected.emails ?? []).map((email) => (
+                        {(selected.emails ?? []).filter((email) => email !== selected.application_email || !activeChannel?.isPrimary).map((email) => (
                           <div className="email-row" key={email}>
                             <code>{email}</code>
                             <Button
@@ -1143,7 +1177,7 @@ export function DetailDrawer({
                       </p>
                     )}
                     <p className="detail-foot-note">
-                      自动提炼要素供快速筛选，应届资格与专业条件以原公告为准 · 最近核验{' '}
+                      自动提炼要素供快速筛选，应届资格与专业条件以原公告为准 · 最近采集{' '}
                       {formatDate(selected.last_verified_at, true)} · 版本 v{selected.revision} · 按{' '}
                       <kbd className="kbd">?</kbd> 查看快捷键
                     </p>

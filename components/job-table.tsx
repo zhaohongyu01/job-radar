@@ -1,5 +1,6 @@
 'use client';
 
+import { announcementAction } from '@/lib/job-sources';
 import { Fragment, useState } from 'react';
 import { Bookmark, ChevronDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -62,7 +63,8 @@ export function JobTable({
     const unread = isUnread(job, personal);
     const expired = isExpired(job, now);
     const countdown = getDeadlineCountdown(job.deadline, now);
-    const href = externalUrl(job.application_url || job.source_url);
+    const action = announcementAction(job);
+    const href = externalUrl(action.url);
     const cityTalks = talkEventsForCity(job, city, now);
     const talk = cityTalks[0];
     const salInfo = extractSalary(job);
@@ -186,7 +188,7 @@ export function JobTable({
         <td>
           <div className="table-actions">
             <Button size="sm" variant="outline" onClick={() => onDetail(job)}>
-              详情
+              {href ? '详情' : action.label}
             </Button>
             <Button
               size="sm"
@@ -206,7 +208,7 @@ export function JobTable({
                 className="quiet-link"
                 onClick={() => onRead(job)}
               >
-                {job.application_url ? '投递 ↗' : '原文 ↗'}
+                {action.label} ↗
               </a>
             )}
           </div>

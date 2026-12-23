@@ -13,16 +13,19 @@ export function jobDetailUrl(snapshot: Pick<Snapshot, 'detail_shards' | 'details
 }
 
 export function announcementAction(job: Job, channel?: JobSourceChannel | null) {
-  if (channel && !channel.isPrimary) {
-    return { url: channel.applicationUrl || channel.url, label: channel.applicationUrl ? '前往投递' : '查看该源公告' };
-  }
-  if (job.source_unavailable) {
+  const secondary = channel && !channel.isPrimary;
+  if (!secondary && job.source_unavailable) {
     return { url: job.alternate_source_url, label: job.alternate_source_url ? '查看其他来源' : '查看留存详情' };
   }
-  return {
-    url: job.application_url || job.source_url,
-    label: job.application_url ? '前往投递' : job.provenance === '第三方线索' ? '查看线索' : '查看原公告',
-  };
+  if (!secondary && job.application_email) return { url: undefined, label: '查看投递邮箱' };
+  const blocked = job.link_check?.status === 'broken' ? job.link_check.url : undefined;
+  const apply = secondary ? channel.applicationUrl : job.application_url;
+  const source = secondary ? channel.url : job.source_url;
+  if (apply && apply !== blocked) return { url: apply, label: '前往投递' };
+  if (source && source !== blocked) {
+    return { url: source, label: secondary ? '查看该源公告' : job.provenance === '第三方线索' ? '查看线索' : '查看原公告' };
+  }
+  return { url: undefined, label: '查看详情' };
 }
 
 export type JobSourceChannel = {
@@ -171,7 +174,8 @@ export function extractJobChannels(job: Job): JobSourceChannel[] {
   const rawChannels: JobSourceChannel[] = [];
   const seenUrls = new Set<string>();
 
-  const primaryUrl = job.source_url || '';
+  const blocked = job.link_check?.status === 'broken' ? job.link_check.url : undefined;
+  const primaryUrl = job.source_url === blocked ? '' : job.source_url || '';
   const primaryName = job.source_name || job.source || job.source_id || '原发布渠道';
   rawChannels.push({
     key: primaryUrl || `primary:${job.id}`,
@@ -179,7 +183,7 @@ export function extractJobChannels(job: Job): JobSourceChannel[] {
     sourceName: primaryName,
     title: job.title || primaryName,
     url: primaryUrl,
-    applicationUrl: job.application_url || null,
+    applicationUrl: job.application_url === blocked ? null : job.application_url || null,
     publishedAt: job.published_at || null,
     body: job.body,
     excerpt: job.excerpt,
@@ -189,7 +193,7 @@ export function extractJobChannels(job: Job): JobSourceChannel[] {
   const dupSources = job.duplicate_sources ?? [];
   if (dupSources.length > 0) {
     dupSources.forEach((dup, idx) => {
-      const url = dup.url || '';
+      const url = dup.url === blocked ? '' : dup.url || '';
       if (url && seenUrls.has(url)) return;
       if (url) seenUrls.add(url);
       const sourceName = dup.source_name || dup.source || dup.title || '同步渠道';
@@ -200,7 +204,8 @@ export function extractJobChannels(job: Job): JobSourceChannel[] {
         (dup.title && dup.title !== sourceName ? dup.title : job.title || sourceName);
       const body = readFactString(dup.facts, 'body');
       const excerpt = readFactString(dup.facts, 'excerpt');
-      const appUrl = dup.application_url || readFactString(dup.facts, 'application_url') || null;
+      const candidate = dup.application_url || readFactString(dup.facts, 'application_url') || null;
+      const appUrl = dup.suppress_application || candidate === blocked ? null : candidate;
       const pubAt = dup.published_at || readFactString(dup.facts, 'published_at') || null;
       rawChannels.push({
         key: url || `dup:${dup.id || idx}:${sourceName}`,
@@ -273,14 +278,17 @@ export function applyActiveChannel(
     (channelKey ? channels.find((c) => c.key === channelKey) : undefined) ?? primaryChannel;
 
   if (!activeChannel || activeChannel.isPrimary || activeChannel.previewOnly) {
-    return { jobView: job, activeChannel: primaryChannel, channels };
+    const jobView = job.link_check?.status === 'broken'
+      ? { ...job, source_url: primaryChannel.url, application_url: primaryChannel.applicationUrl }
+      : job;
+    return { jobView, activeChannel: primaryChannel, channels };
   }
 
   const jobView: Job = {
     ...job,
     source_name: activeChannel.sourceName,
-    source_url: activeChannel.url || job.source_url,
-    application_url: activeChannel.applicationUrl ?? job.application_url,
+    source_url: activeChannel.url,
+    application_url: activeChannel.applicationUrl,
     title: activeChannel.title || job.title,
     published_at: activeChannel.publishedAt ?? job.published_at,
     body: activeChannel.body || job.body,

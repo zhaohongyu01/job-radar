@@ -13,6 +13,29 @@ import { fixtureJob } from './fixtures/job.ts';
 import { assessOpportunityValidity } from '../lib/opportunity-validity.ts';
 import { isExpired } from '../lib/jobs.ts';
 
+void test('lead without a valid URL opens details and repeated link failures fall back to the original', () => {
+  const lead = fixtureJob({ source_url: '', application_url: null, provenance: '第三方线索' });
+  assert.deepEqual(announcementAction(lead), { label: '查看详情', url: undefined });
+  const portal = 'https://example.org/apply';
+  const job = fixtureJob({ source_url: 'https://example.org/notice', application_url: portal,
+    link_check: { url: portal, at: '2026-12-23T08:00:00+08:00', status: 'broken' } });
+  assert.equal(announcementAction(job).url, job.source_url);
+  assert.equal(applyActiveChannel(job, null).activeChannel.applicationUrl, null);
+  assert.equal(announcementAction({ ...job, application_url: portal + '/new' }).url, portal + '/new');
+});
+
+void test('cross-shard merge retains official application independently from the preferred notice', () => {
+  const school = fixtureJob({ id: 'school', source_priority: 3, source_id: 'jobsdufe-announcements',
+    source_name: '山东财经大学', source_url: 'https://school.example/notice', application_url: null });
+  const enterprise = fixtureJob({ id: 'corp', source_priority: 1, source_id: 'hisense-campus',
+    source_name: '企业官网', source_url: 'https://company.example/notice', application_url: null,
+    application_email: 'hr@company.example', application_priority: 3 });
+  const merged = mergeDetailRecords(school, school, [enterprise]);
+  assert.equal(merged.source_id, 'hisense-campus');
+  assert.equal(announcementAction(merged).label, '查看投递邮箱');
+  assert.equal(applyActiveChannel(merged, school.source_url).activeChannel.sourceName, '山东财经大学');
+});
+
 void test('unavailable announcement keeps the saved detail, offers a repost and respects withdrawal', () => {
   const job = fixtureJob({ source_unavailable: true, listing_status: 'unconfirmed', deadline: null });
   assert.equal(announcementAction(job).url, undefined);

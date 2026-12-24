@@ -2,8 +2,8 @@ name: Civil Service Exams Pipeline
 
 on:
   schedule:
-    # 09:30, 15:30, 20:30 Asia/Shanghai (UTC+8) — aligned with official government portal publishing windows
-    - cron: '30 1,7,12 * * *'
+    # 09:19, 15:19, 20:19 Asia/Shanghai (UTC+8) — off-peak minutes aligned with official government portal publishing windows
+    - cron: '19 1,7,12 * * *'
   workflow_dispatch:
     inputs:
       runner_mode:

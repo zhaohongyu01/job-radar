@@ -2,8 +2,8 @@ name: NAS Universities Pipeline
 
 on:
   schedule:
-    # 每天北京时间 04:00 (UTC 20:00) 与 13:00 (UTC 05:00) 自动触发（比主站提前 1 小时）
-    - cron: '0 5,20 * * *'
+    # 每天北京时间 04:17 (UTC 20:17) 与 13:17 (UTC 05:17) 自动触发（避开整点队列拥堵，比主站提前约 1 小时）
+    - cron: '17 5,20 * * *'
   workflow_dispatch:
     inputs:
       reuse_run_id:

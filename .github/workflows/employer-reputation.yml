@@ -2,7 +2,8 @@ name: Employer Reputation Pipeline
 
 on:
   schedule:
-    - cron: '30 22 * * *'
+    # 每天北京时间 06:41 (UTC 22:41) 自动触发（避开整点/半点队列拥堵）
+    - cron: '41 22 * * *'
   workflow_dispatch:
     inputs:
       runner_mode:

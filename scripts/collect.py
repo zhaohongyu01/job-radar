@@ -33,7 +33,7 @@ from city_registry import (CITIES, PROVINCE_CITIES, CODE_CITY, cities_in_text,
                            work_cities, resolve_event_city, resolve_event_school, collection_cities)
 from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, check_jysd_robots, scu_calendar, check_scu_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots, sjtu_online_calendar
 from opportunity_facts import employment_type, availability_evidence
-from employer_identity import employer_identity
+from employer_identity import employer_identity, effective_dedup_company, official_brand
 
 ROOT = Path(__file__).resolve().parents[1]
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -227,10 +227,30 @@ for school, name in SDEI_SCHOOLS:
                         'url': f'https://school.gxjy.sdei.edu.cn/{school}/front/JiuYeInfo?type=' + ('zwxx' if channel == 'positions' else 'zpgg'),
                         'adapter': 'sdei', 'school': school, 'channel': channel,
                         **({'default_type': '校招'} if channel == 'positions' else {})})
+_SDEI_SCHOOL_NAMES = {school: name for school, name in SDEI_SCHOOLS}
+_SDEI_TALK_URL_SCHOOL_RE = re.compile(
+    r'^https://school\.gxjy\.sdei\.edu\.cn/([^/]+)/school/TblCareerFairReviewRecord/detail/',
+    re.I,
+)
+
+
+def _sdei_talk_school_name(job):
+    sid = str(job.get('source_id') or '')
+    if sid.endswith('-talks'):
+        name = _SDEI_SCHOOL_NAMES.get(sid[:-len('-talks')])
+        if name:
+            return name
+    url = str(job.get('source_url') or job.get('url') or '')
+    match = _SDEI_TALK_URL_SCHOOL_RE.match(url)
+    if match:
+        return _SDEI_SCHOOL_NAMES.get(match.group(1).lower(), '')
+    return ''
+
+
 for school, name in SDEI_SCHOOLS:
     SOURCES.append({'id': f'{school}-talks', 'name': f'{name} · 宣讲会招聘',
                     'url': f'https://school.gxjy.sdei.edu.cn/{school}/front/JiuYeInfo?type=xjh',
-                    'adapter': 'sdei', 'school': school, 'channel': 'talks'})
+                    'adapter': 'sdei', 'school': school, 'school_name': name, 'channel': 'talks'})
 SOURCES.append({'id': 'upc', 'name': '中国石油大学（华东）就业网', 'url': 'https://career.upc.edu.cn/career/zpxx/zpxx', 'adapter': 'upc'})
 SOURCES.append({'id': 'qdhrss', 'name': '青岛市人社局 · 招聘与引才', 'url': 'https://hrss.qingdao.gov.cn/zxzx_47/tzgg_47/', 'adapter': 'qdhrss', 'allow_empty_pages': True})
 SOURCES.append({'id': 'wondercv', 'name': '超级简历 · 公开校招线索', 'url': 'https://www.wondercv.com/xiaozhao/', 'adapter': 'wondercv'})
@@ -393,6 +413,78 @@ SOURCES.extend([
      'institution': '玲珑轮胎', 'default_type': '社招', 'pack': 'large-enterprises',
      'scope': '山东及全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
      'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'cnnc-campus', 'name': '中国核工业集团 · 校园招聘',
+     'url': 'https://cnnc.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '597206e2-aa7e-45ff-9670-438829c508e2', 'business_type': '2',
+     'institution': '中国核工业集团', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['国企'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'cnnc-social', 'name': '中国核工业集团 · 社会招聘',
+     'url': 'https://cnnc.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': '597206e2-aa7e-45ff-9670-438829c508e2', 'business_type': '1',
+     'institution': '中国核工业集团', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['国企'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'cmhk-campus', 'name': '招商局集团 · 校园招聘',
+     'url': 'https://cmhk.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'ad6df64e-8702-483f-a2ec-c44deefceec4', 'business_type': '2',
+     'institution': '招商局集团', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['国企'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'cmhk-social', 'name': '招商局集团 · 社会招聘',
+     'url': 'https://cmhk.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'ad6df64e-8702-483f-a2ec-c44deefceec4', 'business_type': '1',
+     'institution': '招商局集团', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['国企'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'gotion-campus', 'name': '国轩高科 · 校园招聘',
+     'url': 'https://gotion.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '03791637-1b40-4bb0-a12e-63545b45f982', 'business_type': '2',
+     'institution': '国轩高科', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '山东及全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'gotion-social', 'name': '国轩高科 · 社会招聘',
+     'url': 'https://gotion.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': '03791637-1b40-4bb0-a12e-63545b45f982', 'business_type': '1',
+     'institution': '国轩高科', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '山东及全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'iflytek-campus', 'name': '科大讯飞 · 校园招聘',
+     'url': 'https://iflytek.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '6e2235dc-4b88-4698-b96a-5a73c705d8db', 'business_type': '2',
+     'institution': '科大讯飞', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'iflytek-social', 'name': '科大讯飞 · 社会招聘',
+     'url': 'https://iflytek.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': '6e2235dc-4b88-4698-b96a-5a73c705d8db', 'business_type': '1',
+     'institution': '科大讯飞', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'dahua-campus', 'name': '大华股份 · 校园招聘',
+     'url': 'https://dahua.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '455a866e-2e06-4ff1-8c1f-8dd03749a267', 'business_type': '2',
+     'institution': '大华股份', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'dahua-social', 'name': '大华股份 · 社会招聘',
+     'url': 'https://dahua.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': '455a866e-2e06-4ff1-8c1f-8dd03749a267', 'business_type': '1',
+     'institution': '大华股份', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'boe-social', 'name': '京东方 · 社会招聘',
+     'url': 'https://boe.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'e71a8ad7-a321-4305-80db-73f2f18f8d22', 'business_type': '1',
+     'institution': '京东方', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'wondershare-campus', 'name': '万兴科技 · 校园招聘',
+     'url': 'https://wondersharecampus.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '12e57743-0fb9-4982-8f9b-ddaaa3e74460', 'business_type': '2',
+     'institution': '万兴科技', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
 ])
 # Keep the source registry self-describing.  The UI can show these fields and
 # future city source packs can select them without changing the collector's
@@ -410,15 +502,21 @@ for _source in SOURCES:
 # historical baseline. Feeds sharing the school platform stay on one runner;
 # independent university hosts run in the other pack.
 _sdei_source_ids = [s['id'] for s in SOURCES if s.get('adapter') == 'sdei']
+_OFFICIAL_DIRECT_POSITION_SOURCES = {
+    s['id'] for s in SOURCES
+    if s.get('adapter') in {'zhiye_jobs', 'haier_jobs', 'haier_campus', 'official_bank'}
+}
 SOURCE_PACKS = {
     'regional-official': ['jinan', 'jinan-employment', 'gzw', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
-    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdnu-graduate-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
+    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
-    # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF, and
+    # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF,
+    # www.yjsjy.sdnu.edu.cn returns Errno 101 Network is unreachable from overseas
+    # cloud runners while returning the full list page from China NAS IP, and
     # hrss.qingdao.gov.cn / career.upc.edu.cn time out or geo-block overseas cloud
     # runners while succeeding in <1s from China NAS IP. Ownership is exclusive.
     # Jinan HRSS also links to local hospital sites that the hosted runner cannot reach.
-    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'qdhrss', 'upc', 'hrss'],
+    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'hrss'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     'public-leads': ['wondercv', 'offerjack'],
@@ -966,9 +1064,14 @@ def sdei_list(source, page):
         elif talks:
             if not row.get('id') or not row.get('fairName'):
                 raise ValueError('talk list missing id/fairName')
+            talk_row = dict(row)
+            if not (isinstance(talk_row.get('schoolName'), str) and talk_row['schoolName'].strip()):
+                school_label = source.get('school_name') or _SDEI_SCHOOL_NAMES.get(source.get('school'), '')
+                if school_label:
+                    talk_row['schoolName'] = school_label
             item = {'url': base + 'school/TblCareerFairReviewRecord/detail/' + urllib.parse.quote(str(row['id']), safe=''),
                     'title': str(row['fairName']), 'published_at': None,
-                    'structured': row, 'kind': '招聘公告'}
+                    'structured': talk_row, 'kind': '招聘公告'}
             # fairDate is the event date, not publication or application expiry.
             # Calendar facts can be published now; jobs and work cities need the detail.
             article = row.get('fairDetail') or ''
@@ -1544,9 +1647,20 @@ def qdhrss_list(html, base):
     return items, max(pages, default=1)
 
 
-OVERSEAS_LOCATION_PATTERN = re.compile(r'海外|国外|境外|境外地区|海外地区')
+OVERSEAS_LOCATION_PATTERN = re.compile(
+    r'海外|国外|境外|境外地区|海外地区|港澳台?地区|'
+    r'香港(?![东南西北中]?[路街巷道])|澳门(?![东南西北中]?[路街巷道])|台湾(?![东南西北中]?[路街巷道])|'
+    r'美国|加拿大|墨西哥|巴西|阿根廷|智利|秘鲁|哥伦比亚|委内瑞拉|厄瓜多尔|巴拿马|'
+    r'英国|德国|法国|意大利|西班牙|葡萄牙|荷兰|比利时|瑞士|瑞典|挪威|丹麦|芬兰|波兰|捷克|斯洛伐克|匈牙利|奥地利|希腊|爱尔兰|罗马尼亚|保加利亚|塞尔维亚|乌克兰|俄罗斯|白俄罗斯|塞浦路斯|土耳其|'
+    r'日本|韩国|新加坡|马来西亚|泰国|越南|印度尼西亚|印尼|菲律宾|缅甸|柬埔寨|老挝|文莱|印度|巴基斯坦|孟加拉(?:国)?|斯里兰卡|尼泊尔|(?<!内)蒙古(?:国)?|'
+    r'哈萨克斯坦|乌兹别克斯坦|吉尔吉斯斯坦|塔吉克斯坦|'
+    r'阿联酋|迪拜|沙特(?:阿拉伯)?|卡塔尔|科威特|阿曼|巴林|以色列|约旦|伊拉克|伊朗|'
+    r'埃及|摩洛哥|阿尔及利亚|突尼斯|南非|尼日利亚|肯尼亚|埃塞俄比亚|坦桑尼亚|加纳|安哥拉|赞比亚|津巴布韦|刚果|几内亚|利比里亚|马达加斯加|'
+    r'澳大利亚|澳洲|新西兰|东南亚|中东|北美|南美|拉美|欧洲|非洲|亚太地区|欧美'
+)
 DOMESTIC_LOCATION_PATTERN = re.compile(
-    r'国内|中国大陆|境内|全国|各地可选|不限城市|各地招聘|各省市|山东|广东|江苏|浙江|安徽|福建|湖北|湖南|河南|陕西|四川|云南|贵州|江西|广西|海南|山西|河北|辽宁|吉林|黑龙江|甘肃|青海|宁夏|新疆|西藏|内蒙古'
+    r'国内|中国大陆|中国内地|境内|内地|全国|各地可选|不限城市|各地招聘|各省市|雄安|'
+    r'北京|天津|上海|重庆|山东|广东|江苏|浙江|安徽|福建|湖北|湖南|河南|陕西|四川|云南|贵州|江西|广西|海南|山西|河北|辽宁|吉林|黑龙江|甘肃|青海|宁夏|新疆|西藏|内蒙古'
 )
 
 
@@ -1908,8 +2022,12 @@ def refine_facts(job, *, fresh_detail=False):
         row['application_url'] = None
     # Several distinct application paths require the original announcement to disambiguate.
     # An explicit current notice can replace a stale probe URL, but offline
-    # reprojection must not overwrite a retained application link by guessing.
-    if ((fresh_detail or not row.get('application_url')) and len(set(application)) == 1
+    # reprojection must not overwrite a retained application link by guessing,
+    # and prose URLs must never overwrite a structured official job detail URL.
+    protected_detail_app = _has_protected_official_detail_url(row)
+    if ((fresh_detail or not row.get('application_url')) and not protected_detail_app
+            and len(set(application)) == 1
+            and not _is_downgraded_same_host_home_url(row.get('application_url'), application[0])
             and not _is_past_cohort_recruitment_url(application[0], row.get('title'), min_cohort)):
         row['application_url']=application[0]
     elif not application and not row.get('application_url'):
@@ -1918,6 +2036,36 @@ def refine_facts(job, *, fresh_detail=False):
             row['application_url'] = link_apps[0]
     row['emails']=list(dict.fromkeys(emails))
     return row
+
+
+def _has_protected_official_detail_url(row):
+    app_url = (row.get('application_url') or '').strip()
+    src_url = (row.get('source_url') or '').strip()
+    if not app_url or app_url != src_url or row.get('kind') != '具体岗位':
+        return False
+    sid = row.get('source_id') or ''
+    if sid in _OFFICIAL_DIRECT_POSITION_SOURCES:
+        return True
+    return bool(re.search(r'/(?:campus|social)/detail\?jobAdId=|/job/detail|/position/detail', app_url, re.I))
+
+
+def _is_downgraded_same_host_home_url(existing_url, candidate_url):
+    if not existing_url or not candidate_url:
+        return False
+    try:
+        ex = urllib.parse.urlsplit(existing_url)
+        ca = urllib.parse.urlsplit(candidate_url)
+    except ValueError:
+        return False
+    ex_host = (ex.hostname or '').lower().removeprefix('www.')
+    ca_host = (ca.hostname or '').lower().removeprefix('www.')
+    if not ex_host or ex_host != ca_host:
+        return False
+    ex_path = ex.path.strip('/')
+    ca_path = ca.path.strip('/')
+    ex_specific = bool(ex.query) or ('/' in ex_path) or bool(re.search(r'detail|job|position|view|\d{4,}', ex_path, re.I))
+    ca_generic = not ca.query and ca_path.lower() in {'', 'index.html', 'home', 'campus', 'social', 'jobs', 'careers'}
+    return ex_specific and ca_generic
 
 
 def requires_position_detail(job):
@@ -2450,7 +2598,9 @@ def parse_detail(html, item, source, *, fetched=False):
         page_text = ''
     elif source.get('channel') == 'talks':
         page_text = clean(root.text())
-        inline_calendar = item.get('inline_talk_content') and extract_talk_event(dict(item, id=item_id(item)))
+        inline_calendar = item.get('inline_talk_content') and extract_talk_event(
+            dict(item, id=item_id(item), source_id=source['id'], source_url=item.get('url', ''))
+        )
         if not inline_calendar and not re.search(r'宣讲时间|宣讲类别|宣讲学校', page_text):
             raise ValueError('talk detail missing event information')
         # Select the recruitment article, excluding school navigation, event
@@ -2706,13 +2856,14 @@ def parse_detail(html, item, source, *, fetched=False):
         # and event dates must never seed work-city or deadline inference.
         event_lines = []
         for label, pattern in (
+            ('宣讲类别', r'宣讲类别\s*[：:]\s*([^\n]+)'),
             ('宣讲时间', r'宣讲时间\s*[：:]\s*([^\n]+)'),
             ('宣讲学校', r'宣讲学校\s*[：:]\s*([^\n]+)'),
             ('举办地点', r'举办地点\s*[：:]\s*([^\n]+)'),
         ):
             event_match = re.search(pattern, page_text)
             if event_match:
-                value = re.split(r'宣讲学校\s*[：:]|举办地点\s*[：:]', event_match[1])[0].strip()
+                value = re.split(r'宣讲时间\s*[：:]|宣讲学校\s*[：:]|举办地点\s*[：:]|宣讲类别\s*[：:]', event_match[1])[0].strip()
                 event_lines.append(f'{label}：{value}')
         if event_lines:
             raw_job['body'] += '\n\n宣讲活动信息：\n' + '\n'.join(event_lines)
@@ -3673,6 +3824,47 @@ def _merge_job_into_parent(parent, job):
         parent['lifecycle_stage'] = job['lifecycle_stage']
 
 
+def _position_condition_signature(job):
+    """Differentiate distinct official direct job postings with different hiring conditions."""
+    if job.get('kind') != '具体岗位':
+        return ''
+    sid = job.get('source_id') or ''
+    if sid not in _OFFICIAL_DIRECT_POSITION_SOURCES and not official_brand(sid, job.get('employer_brand')):
+        return ''
+    structured = job.get('structured') or {}
+    types = sorted(str(t).strip() for t in (job.get('types') or []) if str(t).strip())
+    edu = re.sub(r'\s+', '', str(job.get('education') or ''))
+    if edu == '未明确/见原公告':
+        edu = ''
+    body = str(job.get('body') or job.get('excerpt') or '')
+
+    def _body_field(label):
+        m = re.search(rf'(?:^|\n){label}\s*[：:]\s*([^\n]+)', body)
+        return clean(m[1]) if m else ''
+
+    salary = clean(str(structured.get('Salary') or structured.get('salary_label') or _body_field('薪资') or ''))
+    exp = clean(str(structured.get('YearsOfWorking') or structured.get('work_experience_label') or _body_field('工作经验') or ''))
+    duty = clean(str(structured.get('Duty') or ''))
+    req = clean(str(structured.get('Require') or ''))
+    if duty or req:
+        content = re.sub(r'\s+', '', f'{duty}\n{req}')
+    else:
+        kept_lines = [
+            line.strip() for line in body.splitlines()
+            if line.strip() and not re.match(r'^(?:招聘单位|岗位名称|工作地点|报名截止时间|发布时间)\s*[：:]', line.strip())
+        ]
+        content = re.sub(r'\s+', '', '\n'.join(kept_lines))
+    if not (types or edu or salary or exp or content):
+        fallback = str(job.get('identity') or job.get('application_url') or job.get('source_url') or job.get('id') or '')
+        return hashlib.sha256(fallback.encode('utf-8')).hexdigest()[:12]
+    payload = json.dumps(
+        {'t': types, 'e': edu, 's': salary, 'x': exp, 'c': content},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode('utf-8')).hexdigest()[:12]
+
+
 def deduplicate(jobs, checks=None):
     """Collapse same-opportunity reposts and cross-channel listings.
     Preserve every source URL, application URLs, and differing job/location facts.
@@ -3681,7 +3873,8 @@ def deduplicate(jobs, checks=None):
     sdu_keys = {}
     for job in sorted(jobs, key=lambda j: (j.get('first_seen_at', ''), j['id'])):
         text = re.sub(r'\s+', '', job.get('body', ''))
-        company = re.sub(r'\s+', '', job.get('company') or '')
+        dedup_company = effective_dedup_company(job)
+        company = re.sub(r'\s+', '', dedup_company or '')
         kind = job.get('kind', '招聘公告')
         cities = tuple(sorted(job.get('cities', [])))
         norm_comp = normalize_company(company)
@@ -3695,7 +3888,9 @@ def deduplicate(jobs, checks=None):
             if not company or not job.get('title'):
                 key = ('position_fallback', job['id'])
             else:
-                key = ('position', norm_comp, re.sub(r'\s+', '', job['title']), cities)
+                pos_sig = job.get('position_signature') or _position_condition_signature(job)
+                compact_title = re.sub(r'\s+', '', job['title'])
+                key = ('position', norm_comp, compact_title, cities, pos_sig) if pos_sig else ('position', norm_comp, compact_title, cities)
         else:
             # Keep campaign years separate from graduation cohorts.  A title
             # such as ``2026年校园招聘`` may recruit the 2027届 cohort; use
@@ -3804,6 +3999,10 @@ def deduplicate(jobs, checks=None):
     return result
 
 
+_ONLINE_EVENT_RE = re.compile(r'线上|在线|直播|空中宣讲|腾讯会议|网络会议|云宣讲')
+_ONLINE_TITLE_RE = re.compile(r'线上宣讲|在线宣讲|空中宣讲|云宣讲|直播宣讲|线上招聘宣讲|线上专场|空中专场')
+
+
 def extract_talk_event(job):
     """Read event facts independently of recruitment work cities and deadlines."""
     cancelled = bool(re.search(r'已取消|已停办|取消宣讲', job.get('title', '')))
@@ -3830,13 +4029,37 @@ def extract_talk_event(job):
     end_text = field('fairEndTime', '宣讲时间')
     times = re.findall(r'(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d', end_text)
     end = times[-1] if len(times) > 1 else (times[0] if structured.get('fairEndTime') else '')
-    school = field('schoolName', '宣讲学校')
+    school = field('schoolName', '宣讲学校') or _sdei_talk_school_name(job)
     venue = field('fairAddress', '举办地点')
+    fair_type = field('fairType', '宣讲类别')
+    title_text = clean(str(job.get('title') or ''))
     if not school:
         return None
     publishing_school = school
     school = resolve_event_school(publishing_school, venue)
-    city, city_resolution = resolve_event_city(school, venue)
+    mode = ''
+    if fair_type:
+        has_online = bool(_ONLINE_EVENT_RE.search(fair_type))
+        has_offline = '线下' in fair_type
+        if has_online and has_offline:
+            mode = 'hybrid'
+        elif has_online:
+            mode = 'online'
+        elif has_offline:
+            mode = 'offline'
+    if not mode:
+        if _ONLINE_EVENT_RE.search(venue):
+            mode = 'online'
+        elif venue:
+            mode = 'offline'
+        elif _ONLINE_TITLE_RE.search(title_text):
+            mode = 'online'
+        else:
+            mode = 'unknown'
+    if mode == 'online':
+        city, city_resolution = None, {'method': 'unknown', 'reason': 'online'}
+    else:
+        city, city_resolution = resolve_event_city(school, venue)
     return {'id': job['id'], 'date': date,
             **({'source_school': publishing_school} if school != publishing_school else {}),
             'start_time': start[0] if start else None, 'end_time': end or None,
@@ -3848,7 +4071,7 @@ def extract_talk_event(job):
                            'talk' if re.search(r'宣讲', job.get('title', '')) else
                            'guidance' if re.search(r'指导|辅导', job.get('title', '')) else
                            'talk' if job.get('kind') == '宣讲会' else 'unknown'),
-            'mode': 'online' if re.search(r'线上|直播|空中宣讲|腾讯会议', venue) else 'offline' if venue else 'unknown'}
+            'mode': mode}
 
 
 def calendar_record(item, source, old=None):
@@ -3858,7 +4081,7 @@ def calendar_record(item, source, old=None):
         # actually read from the matching detail on every later head pass.
         item = dict(item, structured={**(old.get('structured') or {}), **(item.get('structured') or {})})
     identifier = item.get('target_id') or hashlib.sha256(item.get('identity', item['url']).encode()).hexdigest()[:20]
-    event = extract_talk_event(dict(item, id=identifier, source_url=item['url']))
+    event = extract_talk_event(dict(item, id=identifier, source_id=source['id'], source_url=item['url']))
     cancelled = bool(re.search(r'已取消|已停办|取消宣讲', item.get('title', '')))
     if not event and not (old and cancelled):
         return None
@@ -3973,6 +4196,9 @@ def public_record(job, link_repairs=None):
             url_value = str(row.get(url_field) or '')
             if re.search(r'/(?:campus|social)/detail\?jobAdId=\d+$', url_value):
                 row[url_field] = re.sub(r'jobAdId=\d+$', f'jobAdId={structured_uuid}', url_value)
+    if (row.get('source_id') in _OFFICIAL_DIRECT_POSITION_SOURCES and row.get('kind') == '具体岗位'
+            and _is_downgraded_same_host_home_url(row.get('source_url'), row.get('application_url'))):
+        row['application_url'] = row['source_url']
     row.update(employer_identity(row))
     if row.get('event_verification') == 'official_list' and row.get('detail_verification') == 'failed':
         event_only = calendar_record({'url': row['source_url'], 'title': row['title'],
@@ -4084,6 +4310,9 @@ def public_record(job, link_repairs=None):
             row['recent_change'] = recent_change
     if not row.get('lifecycle_stage'):
         row['lifecycle_stage'] = compute_lifecycle_stage(row, row.get('updated_at') or row.get('published_at') or '')
+    pos_sig = _position_condition_signature(row)
+    if pos_sig:
+        row['position_signature'] = pos_sig
     return row
 
 
@@ -4957,7 +5186,7 @@ def run(args):
                 if item.get('calendar_only'):
                     continue  # this adapter verifies events only, not recruitment eligibility
                 if source.get('channel') == 'talks':
-                    event = extract_talk_event(dict(item, id=item_id(item)))
+                    event = extract_talk_event(dict(item, id=item_id(item), source_id=source['id'], source_url=item.get('url', '')))
                     if event and event['date'] < now[:10]:
                         if item.get('url') in prior_pending_urls:
                             expired_pruned_urls.add(item['url'])
@@ -5191,7 +5420,7 @@ def run(args):
             def record_detail_failure(item, error):
                 if (isinstance(error, TalkWithoutRecruitment) and source.get('adapter') == 'sdei'
                         and item['url'] in inventory_urls
-                        and extract_talk_event(dict(item, id=item_id(item)))):
+                        and extract_talk_event(dict(item, id=item_id(item), source_id=source['id'], source_url=item.get('url', '')))):
                     # calendar_record already saved the official listing. A
                     # missing article cannot invalidate the event or verify a job.
                     item['detail_retry_after'] = (dt.datetime.now(TZ) + dt.timedelta(hours=24)).isoformat(timespec='seconds')

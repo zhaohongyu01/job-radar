@@ -293,3 +293,74 @@ await test('agendaEntries deduplicates equivalent campus rooms while keeping dis
   assert.equal(cityEvents.length, 1);
   assert.equal(cityEvents[0].venue, '舜耕校区6号教学楼114教室');
 });
+
+await test('agendaEntries surfaces online talks from fairType and explicit online title fallback even when venue is empty', () => {
+  const now = Date.parse('2026-12-24T10:00:00+08:00');
+  const byFairType: Job = {
+    ...job,
+    id: 'ldu-online-1',
+    title: '逐星而行，滤见未来-艾里奥斯生物科技（上海）有限公司27届校园宣讲会',
+    company: '艾里奥斯生物科技（上海）有限公司',
+    source_id: 'ldu-talks',
+    source_name: '鲁东大学 · 宣讲会招聘',
+    source_url: 'https://school.gxjy.sdei.edu.cn/ldu/school/TblCareerFairReviewRecord/detail/online1',
+    kind: '宣讲会',
+    cities: [],
+    location_evidence: [],
+    types: ['校招'],
+    graduation_years: ['2027'],
+    sectors: ['企业 / 其他'],
+    directions: [],
+    education: '本科',
+    deadline: null,
+    published_at: '2026-12-20',
+    excerpt: '',
+    first_seen_at: '2026-12-20T00:00:00Z',
+    updated_at: '2026-12-20T00:00:00Z',
+    last_verified_at: '2026-12-20T00:00:00Z',
+    revision: 1,
+    application_url: null,
+    deadline_precision: null,
+    talk_event: {
+      id: 'ldu-online-1',
+      date: '2026-12-24',
+      start_time: '17:00',
+      end_time: '18:30',
+      city: null,
+      school: '鲁东大学',
+      venue: '',
+      mode: 'online',
+      url: 'https://school.gxjy.sdei.edu.cn/ldu/school/TblCareerFairReviewRecord/detail/online1',
+    },
+    talk_events: undefined,
+  };
+  const legacyUnknownOnline: Job = {
+    ...byFairType,
+    id: 'ouc-online-legacy',
+    title: '2027天津德嘉线上宣讲会',
+    source_id: 'ouc-talks',
+    talk_event: {
+      ...byFairType.talk_event!,
+      id: 'ouc-online-legacy',
+      school: '中国海洋大学',
+      mode: 'unknown',
+    },
+  };
+
+  const onlineOnly = agendaEntries(
+    [byFairType, legacyUnknownOnline],
+    {},
+    { ...defaultAgenda('全部城市'), mode: 'online' },
+    now,
+  );
+  assert.deepEqual(onlineOnly.map((e) => e.event.id).sort(), ['ldu-online-1', 'ouc-online-legacy']);
+  assert.ok(onlineOnly.every((e) => e.event.mode === 'online' && e.event.city === null));
+
+  const qdIncludeOnline = agendaEntries(
+    [byFairType, legacyUnknownOnline],
+    {},
+    { ...defaultAgenda('青岛'), includeOnline: true },
+    now,
+  );
+  assert.equal(qdIncludeOnline.length, 2);
+});

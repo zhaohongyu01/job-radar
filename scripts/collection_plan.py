@@ -5,6 +5,7 @@ from collections import deque
 import hashlib
 import json
 import re
+import ssl
 import urllib.error
 
 
@@ -88,9 +89,9 @@ def scan_plan(definitions, priority, freshness_first=False, backfill_priority=No
         high_backlog_ratio=high_backlog_ratio,
         active_sdei_schools=active_sdei_schools,
     )
-    # NAS owns Nankai and SCU (overseas cloud IPs blocked by HTTP 403 WAF).
-    # Do not leave them behind all 54 school head scans where the shard deadline can starve them.
-    early_nas = [source for source in others if source['id'] in {'nankai', 'scu-talks'}]
+    # NAS owns Nankai, SCU and SDNU Graduate (overseas cloud IPs blocked or unreachable).
+    # Do not leave them behind all 72 school head scans where the shard deadline can starve them.
+    early_nas = [source for source in others if source['id'] in {'nankai', 'scu-talks', 'sdnu-graduate-talks'}]
     if early_nas:
         early_ids = {source['id'] for source in early_nas}
         others = [source for source in others if source['id'] not in early_ids]
@@ -108,8 +109,15 @@ def retry_due(item, now):
 
 
 def defer_detail(item, now, error=None):
-    transport = isinstance(error, (TimeoutError, ConnectionError)) or (
-        isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError))
+    cert_error = isinstance(error, ssl.SSLCertVerificationError) or (
+        isinstance(error, urllib.error.URLError)
+        and isinstance(getattr(error, 'reason', None), ssl.SSLCertVerificationError)
+    )
+    transport = not cert_error and (
+        isinstance(error, (TimeoutError, ConnectionError)) or (
+            isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError)
+        )
+    )
     if transport:
         # A temporary route outage is not evidence of a broken detail URL.
         # Keep a separate bounded backoff so it cannot exile a valid item for
@@ -120,9 +128,9 @@ def defer_detail(item, now, error=None):
         return
     attempts = min(12, int(item.get('detail_failures') or 0) + 1)
     item['detail_failures'] = attempts
-    # A broken historical URL must not consume every later run's detail budget.
+    # A broken historical URL or expired TLS certificate must not consume every later run's detail budget.
     hours = min(72, 2 ** min(attempts, 7))
-    if isinstance(error, ValueError) or getattr(error, 'code', None) in (404, 410):
+    if cert_error or isinstance(error, ValueError) or getattr(error, 'code', None) in (404, 410):
         hours = max(24, hours)
     item['detail_retry_after'] = (now + dt.timedelta(hours=hours)).isoformat(timespec='seconds')
 

@@ -50,6 +50,14 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('tsingtao-campus', c.source_pack_ids('large-enterprises'))
         self.assertIn('qilu-pharma-campus', c.source_pack_ids('large-enterprises'))
         self.assertIn('linglong-campus', c.source_pack_ids('large-enterprises'))
+        for sid in (
+            'cnnc-campus', 'cnnc-social', 'cmhk-campus', 'cmhk-social',
+            'gotion-campus', 'gotion-social', 'iflytek-campus', 'iflytek-social',
+            'dahua-campus', 'dahua-social', 'boe-social', 'wondershare-campus',
+        ):
+            self.assertIn(sid, c.source_pack_ids('large-enterprises'))
+        self.assertIn('sdnu-graduate-talks', c.source_pack_ids('universities-b'))
+        self.assertNotIn('sdnu-graduate-talks', c.source_pack_ids('universities-a'))
         self.assertIn('sdjzu-jobs', c.source_pack_ids('universities-a'))
         self.assertIn('sdjt-jobs', c.source_pack_ids('universities-a'))
         self.assertIn('ouc-announcements', c.source_pack_ids('universities-b'))
@@ -2999,6 +3007,93 @@ class CollectionTests(unittest.TestCase):
                     self.assertEqual(public['deadline'], '2027-01-15T12:00:00+08:00')
                     self.assertEqual(public['deadline_precision'], 'minute')
                     self.assertIn('2027-01-15 12:00', public['deadline_evidence'])
+
+    def test_official_direct_position_dedup_preserves_distinct_conditions_and_isolates_brands(self):
+        gotion_a = c.public_record({
+            'id': 'g-a', 'identity': 'zhiye:gotion-social:101',
+            'source_id': 'gotion-social', 'source_name': '国轩高科 · 社会招聘',
+            'source_url': 'https://gotion.zhiye.com/social/detail?jobAdId=aaa',
+            'application_url': 'https://gotion.zhiye.com/social/detail?jobAdId=aaa',
+            'company': '电芯研发部', 'title': '钠离子电池研发工程师', 'kind': '具体岗位',
+            'types': ['社招'], 'cities': ['合肥'], 'location_evidence': ['工作地点：合肥'],
+            'education': '硕士研究生',
+            'structured': {'Salary': '10K-25K', 'YearsOfWorking': '1年', 'Duty': '负责钠离子电芯正负极材料开发', 'Require': '化学相关专业'},
+            'body': '薪资：10K-25K\n工作经验：1年\n岗位职责：负责钠离子电芯正负极材料开发',
+        })
+        gotion_b = c.public_record({
+            'id': 'g-b', 'identity': 'zhiye:gotion-social:102',
+            'source_id': 'gotion-social', 'source_name': '国轩高科 · 社会招聘',
+            'source_url': 'https://gotion.zhiye.com/social/detail?jobAdId=bbb',
+            'application_url': 'https://gotion.zhiye.com/social/detail?jobAdId=bbb',
+            'company': '化学体系部', 'title': '钠离子电池研发工程师', 'kind': '具体岗位',
+            'types': ['社招'], 'cities': ['合肥'], 'location_evidence': ['工作地点：合肥'],
+            'education': '硕士研究生',
+            'structured': {'Salary': '12K-24K', 'YearsOfWorking': '2年', 'Duty': '负责钠离子电池化学体系设计与实验方案', 'Require': '电化学专业'},
+            'body': '薪资：12K-24K\n工作经验：2年\n岗位职责：负责钠离子电池化学体系设计与实验方案',
+        })
+        gotion_dup = c.public_record({
+            'id': 'g-dup', 'identity': 'zhiye:gotion-social:103',
+            'source_id': 'gotion-social', 'source_name': '国轩高科 · 社会招聘',
+            'source_url': 'https://gotion.zhiye.com/social/detail?jobAdId=ccc',
+            'application_url': 'https://gotion.zhiye.com/social/detail?jobAdId=ccc',
+            'company': '电芯研发二部', 'title': '钠离子电池研发工程师', 'kind': '具体岗位',
+            'types': ['社招'], 'cities': ['合肥'], 'location_evidence': ['工作地点：合肥'],
+            'education': '硕士研究生',
+            'structured': {'Salary': '10K-25K', 'YearsOfWorking': '1年', 'Duty': '负责钠离子电芯正负极材料开发', 'Require': '化学相关专业'},
+            'body': '薪资：10K-25K\n工作经验：1年\n岗位职责：负责钠离子电芯正负极材料开发',
+        })
+        self.assertNotEqual(gotion_a['position_signature'], gotion_b['position_signature'])
+        self.assertEqual(gotion_a['position_signature'], gotion_dup['position_signature'])
+        merged = c.deduplicate([gotion_a, gotion_b, gotion_dup])
+        self.assertEqual(len(merged), 2)
+        self.assertEqual({m['id'] for m in merged}, {'g-a', 'g-b'})
+        # Same department name ("南京公司") across different brands must never merge.
+        cmhk_nj = c.public_record({
+            'id': 'c-nj', 'source_id': 'cmhk-social', 'source_name': '招商局集团 · 社会招聘',
+            'source_url': 'https://cmhk.zhiye.com/social/detail?jobAdId=1',
+            'application_url': 'https://cmhk.zhiye.com/social/detail?jobAdId=1',
+            'company': '南京公司', 'title': '操作工', 'kind': '具体岗位', 'types': ['社招'],
+            'cities': ['南京'], 'location_evidence': ['工作地点：南京'], 'body': '岗位职责：现场作业',
+        })
+        gotion_nj = c.public_record({
+            'id': 'g-nj', 'source_id': 'gotion-social', 'source_name': '国轩高科 · 社会招聘',
+            'source_url': 'https://gotion.zhiye.com/social/detail?jobAdId=2',
+            'application_url': 'https://gotion.zhiye.com/social/detail?jobAdId=2',
+            'company': '南京公司', 'title': '操作工', 'kind': '具体岗位', 'types': ['社招'],
+            'cities': ['南京'], 'location_evidence': ['工作地点：南京'], 'body': '岗位职责：现场作业',
+        })
+        self.assertEqual(len(c.deduplicate([cmhk_nj, gotion_nj])), 2)
+
+    def test_structured_official_detail_url_not_overwritten_by_prose_homepage(self):
+        cnnc = next(s for s in c.SOURCES if s['id'] == 'cnnc-campus')
+        detail_url = 'https://cnnc.zhiye.com/campus/detail?jobAdId=645e9693-7a3c-4748-ba18-b13c436471fd'
+        item = {
+            'identity': 'zhiye:cnnc-campus:31375',
+            'url': detail_url,
+            'application_url': detail_url,
+            'title': '运行工程师（2027届）(J31375)',
+            'company': '中核运行',
+            'kind': '具体岗位',
+            'inline_html': '<div id="zoom"><p>工作地点：连云港</p><p>投递网址：https://cnnc.zhiye.com</p></div>',
+            'structured': {'Id': '645e9693-7a3c-4748-ba18-b13c436471fd'},
+        }
+        parsed = c.parse_detail(item['inline_html'], item, cnnc, fetched=False)
+        self.assertEqual(parsed['application_url'], detail_url)
+
+        # public_record self-heals a previously downgraded same-host homepage URL
+        healed = c.public_record(dict(parsed, application_url='https://cnnc.zhiye.com'))
+        self.assertEqual(healed['application_url'], detail_url)
+
+    def test_domestic_status_classifies_explicit_overseas_countries_without_false_positives(self):
+        self.assertEqual(c.domestic_status(['工作地点：越南'], []), 'overseas')
+        self.assertEqual(c.domestic_status(['工作地点：德国·下萨克森州'], []), 'overseas')
+        self.assertEqual(c.domestic_status(['工作地点：印度尼西亚'], []), 'overseas')
+        self.assertEqual(c.domestic_status(['工作地点：香港特别行政区'], []), 'overseas')
+        self.assertEqual(c.domestic_status(['工作地点：蒙古'], []), 'overseas')
+        self.assertEqual(c.domestic_status(['工作地点：内蒙古自治区'], []), 'domestic')
+        self.assertEqual(c.domestic_status(['工作地点：青岛市市南区香港中路'], []), 'domestic')
+        self.assertEqual(c.domestic_status(['工作地点：海南省·昌江黎族自治县'], []), 'domestic')
+        self.assertEqual(c.domestic_status(['工作地点：北京、越南'], ['北京']), 'mixed')
 
 
 if __name__=='__main__': unittest.main()

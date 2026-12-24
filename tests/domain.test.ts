@@ -1737,3 +1737,60 @@ void test('sector filter 银行 matches 银行 / 金融 and date-only deadline u
   const countsNextDay = computePersonalCounts([bankFinance], { 'bf-1': { saved: true } }, nowAfterMidnight);
   assert.equal(countsNextDay.dueSoon, 0);
 });
+
+void test('mergeDuplicateOpportunities preserves distinct official direct postings and isolates same-name departments across brands', () => {
+  const roleA: Job = {
+    ...job,
+    id: 'gotion-na-1',
+    source_id: 'gotion-social',
+    company: '电芯研发部',
+    title: '钠离子电池研发工程师',
+    kind: '具体岗位',
+    types: ['社招'],
+    cities: ['合肥'],
+    education: '硕士研究生',
+    excerpt: '薪资：10K-25K\n工作经验：1年\n岗位职责：负责钠离子电芯正负极材料开发',
+    position_signature: 'sig-na-1',
+  };
+  const roleB: Job = {
+    ...roleA,
+    id: 'gotion-na-2',
+    company: '化学体系部',
+    excerpt: '薪资：12K-24K\n工作经验：2年\n岗位职责：负责钠离子电池化学体系设计',
+    position_signature: 'sig-na-2',
+  };
+  const roleDup: Job = { ...roleA, id: 'gotion-na-dup', company: '电芯研发二部' };
+  const mergedWithSig = mergeDuplicateOpportunities([roleA, roleB, roleDup]);
+  assert.deepEqual(mergedWithSig.map((j) => j.id), ['gotion-na-1', 'gotion-na-2']);
+
+  // Fallback without precomputed position_signature (matching jobs.json without body) still preserves distinct roles
+  const { position_signature: _a, body: _ba, ...rawA } = roleA;
+  const { position_signature: _b, body: _bb, ...rawB } = roleB;
+  assert.equal(mergeDuplicateOpportunities([rawA as Job, rawB as Job]).length, 2);
+
+  // Different brands sharing internal unit name "南京公司" never merge
+  const cmhkNj: Job = { ...roleA, id: 'cmhk-nj', source_id: 'cmhk-social', company: '南京公司', title: '操作工', cities: ['南京'], position_signature: 'same' };
+  const gotionNj: Job = { ...roleA, id: 'gotion-nj', source_id: 'gotion-social', company: '南京公司', title: '操作工', cities: ['南京'], position_signature: 'same' };
+  assert.equal(mergeDuplicateOpportunities([cmhkNj, gotionNj]).length, 2);
+});
+
+void test('isDomestic excludes explicit overseas country location_evidence while preserving domestic provinces and road names', () => {
+  for (const loc of ['工作地点：越南', '工作地点：泰国', '工作地点：德国·下萨克森州', '工作地点：印度尼西亚', '工作地点：香港特别行政区']) {
+    assert.equal(
+      isDomestic({ ...job, cities: [], location_evidence: [loc], domestic_status: 'unknown' }),
+      false,
+      `${loc} should be classified as non-domestic`,
+    );
+  }
+  for (const loc of ['工作地点：内蒙古自治区', '工作地点：海南省·昌江黎族自治县', '工作地点：青岛市市南区香港中路']) {
+    assert.equal(
+      isDomestic({ ...job, cities: [], location_evidence: [loc], domestic_status: 'unknown' }),
+      true,
+      `${loc} must stay domestic`,
+    );
+  }
+  assert.equal(
+    isDomestic({ ...job, cities: ['北京'], location_evidence: ['工作地点：北京、越南'], domestic_status: 'mixed' }),
+    true,
+  );
+});

@@ -1,5 +1,5 @@
 import type { Job } from './jobs.ts';
-import { duplicateSourceNames, effectiveEventCity, effectiveJobSectors, hasLongTermText, hasSelectionNotice, meaningfulChangeDates,
+import { duplicateSourceNames, effectiveEventCity, effectiveEventMode, effectiveJobSectors, hasLongTermText, hasSelectionNotice, meaningfulChangeDates,
   mergeDuplicateOpportunities, parseSalaryRange, positionChangeDates } from './jobs.ts';
 import { extractSalary } from './salary-display.ts';
 import { buildCardSummaries, extractCardSummary, validateCardSummary } from './card-summary.ts';
@@ -42,18 +42,23 @@ export function projectBrowsingJobs(input: Job[], fullText: Readonly<Record<stri
     if (result.sectors?.length) {
       result.sectors = effectiveJobSectors(result);
     }
-    if (result.talk_event && !result.talk_event.city) {
-      const resolvedCity = effectiveEventCity(result.talk_event);
-      if (resolvedCity) result.talk_event = { ...result.talk_event, city: resolvedCity };
+    if (result.talk_event) {
+      const resolvedMode = effectiveEventMode(result.talk_event, result.title);
+      const resolvedCity = effectiveEventCity({ ...result.talk_event, mode: resolvedMode }, result.title);
+      const nextCity = resolvedMode === 'online' ? null : result.talk_event.city || resolvedCity;
+      if (resolvedMode !== result.talk_event.mode || nextCity !== result.talk_event.city) {
+        result.talk_event = { ...result.talk_event, mode: resolvedMode, city: nextCity };
+      }
     }
     if (result.talk_events?.length) {
       let changed = false;
       const normalizedEvents = result.talk_events.map((event) => {
-        if (event.city) return event;
-        const resolvedCity = effectiveEventCity(event);
-        if (!resolvedCity) return event;
+        const resolvedMode = effectiveEventMode(event, result.title);
+        const resolvedCity = effectiveEventCity({ ...event, mode: resolvedMode }, result.title);
+        const nextCity = resolvedMode === 'online' ? null : event.city || resolvedCity;
+        if (resolvedMode === event.mode && nextCity === event.city) return event;
         changed = true;
-        return { ...event, city: resolvedCity };
+        return { ...event, mode: resolvedMode, city: nextCity };
       });
       if (changed) result.talk_events = normalizedEvents;
     }
@@ -76,7 +81,7 @@ export function projectBrowsingJobs(input: Job[], fullText: Readonly<Record<stri
         }
       }
     }
-    for (const field of ['body', 'timeline', 'duplicate_sources', 'classification_note'] as const) delete result[field];
+    for (const field of ['body', 'timeline', 'duplicate_sources', 'classification_note', 'position_signature'] as const) delete result[field];
     // Version 2 keeps one display string, avoiding a second copy of the source
     // preview in every row. Original excerpts stay in canonical assets/search;
     // salary/stage/change facts above always use the original source record.

@@ -67,6 +67,102 @@ class TalkEventTests(unittest.TestCase):
         collect.attach_talk_events(rows)
         self.assertNotIn('talk_attached_to', rows[2])
 
+    def test_sdei_talks_recover_school_name_when_list_api_omits_it(self):
+        # OUC/LDU SDEI list endpoints return schoolName=None; both calendar extraction
+        # and inline_talk_content detail parsing must resolve the school from the SDEI feed/URL.
+        ouc = next(s for s in collect.SOURCES if s['id'] == 'ouc-talks')
+        article = (
+            '<div>招聘对象：2027届本科及以上毕业生。招聘岗位：算法工程师、软件开发工程师。'
+            '工作地点：青岛市、济南市。简历投递方式：请登录官网网申或发送简历至 hr@example.com，'
+            '欢迎参加宣讲会现场交流与面试。</div>'
+        )
+        item = {
+            'url': 'https://school.gxjy.sdei.edu.cn/ouc/school/TblCareerFairReviewRecord/detail/20261215212625663d6ed7',
+            'title': '【线下宣讲】方田教育研后专场宣讲会',
+            'published_at': None,
+            'kind': '招聘公告',
+            'inline_html': '<article>' + article + '</article>',
+            'inline_talk_content': True,
+            'structured': {
+                'id': '20261215212625663d6ed7',
+                'fairName': '【线下宣讲】方田教育研后专场宣讲会',
+                'fairDate': '2026-12-24',
+                'fairStartTime': '14:00',
+                'fairEndTime': '15:20',
+                'fairAddress': '崂山校区教学区四区4405',
+                'schoolName': None,
+            },
+        }
+        cal = collect.calendar_record(item, ouc)
+        self.assertIsNotNone(cal)
+        self.assertEqual(cal['talk_event']['school'], '中国海洋大学')
+        self.assertEqual(cal['talk_event']['city'], '青岛')
+
+        parsed = collect.parse_detail(item['inline_html'], item, ouc)
+        self.assertEqual(parsed['talk_event']['school'], '中国海洋大学')
+        self.assertEqual(parsed['talk_event']['date'], '2026-12-24')
+
+        # Non-SDEI records without schoolName still fail closed (return None).
+        self.assertIsNone(collect.extract_talk_event({
+            'id': 'generic-1',
+            'source_id': 'other-source',
+            'source_url': 'https://example.org/talk/1',
+            'title': '某企业宣讲会',
+            'structured': {'fairDate': '2026-12-24', 'schoolName': None},
+        }))
+
+    def test_sdnu_graduate_talks_owned_by_nas_and_ssl_cert_error_uses_long_backoff(self):
+        import datetime as dt
+        import ssl
+        import urllib.error
+        import collection_plan as cp
+
+        self.assertIn('sdnu-graduate-talks', collect.SOURCE_PACKS['universities-b'])
+        self.assertNotIn('sdnu-graduate-talks', collect.SOURCE_PACKS['universities-a'])
+
+        now = dt.datetime(2026, 12, 24, 9, 0, tzinfo=collect.TZ)
+        item = {'url': 'https://www.sdjnwx.com/articles/3671'}
+        cert_err = urllib.error.URLError(ssl.SSLCertVerificationError(1, 'certificate has expired'))
+        cp.defer_detail(item, now, cert_err)
+        self.assertEqual(item.get('detail_failures'), 1)
+        self.assertNotIn('detail_transport_failures', item)
+        retry_at = dt.datetime.fromisoformat(item['detail_retry_after'])
+        self.assertGreaterEqual((retry_at - now).total_seconds(), 24 * 3600)
+
+    def test_online_talk_event_uses_official_fair_type_and_explicit_title_fallback(self):
+        ldu = next(s for s in collect.SOURCES if s['id'] == 'ldu-talks')
+        # Official fairType=线上宣讲会 with empty venue and non-online title
+        item_by_type = {
+            'url': 'https://school.gxjy.sdei.edu.cn/ldu/school/TblCareerFairReviewRecord/detail/online1',
+            'title': '逐星而行，滤见未来-艾里奥斯生物科技（上海）有限公司27届校园宣讲会',
+            'kind': '招聘公告',
+            'structured': {
+                'fairType': '线上宣讲会',
+                'fairDate': '2026-12-24',
+                'fairStartTime': '17:00',
+                'fairEndTime': '18:30',
+                'fairAddress': None,
+                'schoolName': None,
+            },
+        }
+        cal = collect.calendar_record(item_by_type, ldu)
+        self.assertIsNotNone(cal)
+        self.assertEqual(cal['talk_event']['mode'], 'online')
+        self.assertIsNone(cal['talk_event']['city'])
+        self.assertEqual(cal['talk_event']['school'], '鲁东大学')
+
+        # Explicit title fallback when fairType and venue are both omitted
+        ev_title = collect.extract_talk_event({
+            'id': 'online-title-only',
+            'source_id': 'ouc-talks',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/ouc/school/TblCareerFairReviewRecord/detail/online2',
+            'title': '2027天津德嘉线上宣讲会',
+            'structured': {'fairDate': '2026-12-24', 'fairStartTime': '17:00', 'fairAddress': None, 'schoolName': None},
+        })
+        self.assertIsNotNone(ev_title)
+        self.assertEqual(ev_title['mode'], 'online')
+        self.assertIsNone(ev_title['city'])
+
 
 if __name__ == '__main__':
     unittest.main()

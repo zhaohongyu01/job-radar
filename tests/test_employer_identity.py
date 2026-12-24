@@ -110,6 +110,37 @@ class EmployerIdentityTests(unittest.TestCase):
         })
         self.assertEqual(own_talk['company'], '山东大学')
 
+    def test_official_brand_whitelist_isolates_internal_units_and_preserves_legal_subsidiaries(self):
+        from employer_identity import effective_dedup_company
+
+        cmhk_nj = {'source_id': 'cmhk-social', 'company': '南京公司', 'kind': '具体岗位'}
+        gotion_nj = {'source_id': 'gotion-social', 'company': '南京公司', 'kind': '具体岗位'}
+        boe_proj = {'source_id': 'boe-social', 'company': '北京医院项目', 'kind': '具体岗位'}
+        boe_b11 = {'source_id': 'boe-social', 'company': 'B11', 'kind': '具体岗位'}
+        ifly_sales = {'source_id': 'iflytek-social', 'company': '销委会', 'kind': '具体岗位'}
+        ifly_cbg = {'source_id': 'iflytek-social', 'company': 'CBG', 'kind': '具体岗位'}
+
+        self.assertEqual(employer_identity(cmhk_nj), {'employer_brand': '招商局集团', 'company_department': '南京公司'})
+        self.assertEqual(employer_identity(gotion_nj), {'employer_brand': '国轩高科', 'company_department': '南京公司'})
+        self.assertEqual(employer_identity(boe_proj), {'employer_brand': '京东方', 'company_department': '北京医院项目'})
+        self.assertEqual(employer_identity(boe_b11), {'employer_brand': '京东方', 'company_department': 'B11'})
+        self.assertEqual(employer_identity(ifly_sales), {'employer_brand': '科大讯飞', 'company_department': '销委会'})
+        self.assertEqual(employer_identity(ifly_cbg), {'employer_brand': '科大讯飞', 'company_department': 'CBG'})
+        self.assertEqual(effective_dedup_company(cmhk_nj), '招商局集团')
+        self.assertEqual(effective_dedup_company(gotion_nj), '国轩高科')
+
+        # Standalone explicit legal entities retain their own identity without company_department.
+        for sid, legal in (
+            ('cnnc-campus', '中核四川环保工程有限责任公司'),
+            ('cnnc-social', '中国原子能科学研究院'),
+            ('cmhk-campus', '招商局南京油运股份有限公司'),
+            ('boe-social', '明德医院'),
+        ):
+            with self.subTest(sid=sid, legal=legal):
+                ident = employer_identity({'source_id': sid, 'company': legal, 'kind': '具体岗位'})
+                self.assertNotIn('company_department', ident)
+                self.assertEqual(effective_dedup_company({'source_id': sid, 'company': legal, 'kind': '具体岗位'}), legal)
+
 
 if __name__ == '__main__':
     unittest.main()

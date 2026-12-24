@@ -1,5 +1,5 @@
 {
-  "checked_on": "2026-12-23",
+  "checked_on": "2026-12-24",
   "note": "仅关联招聘入口，不合并母子公司的岗位。键为已核对招聘页的完整主机名，值为来源单位名称匹配规则。多租户平台禁止使用平台根域名。",
   "lookup": [
     {"url": "https://zhaopin.pccpa.cn/hr/recruit/school", "keyword": "财务审计|金融审计|司法审计"},
@@ -31,6 +31,9 @@
     "talent.lenovo.com.cn": "联想(?:集团)?",
     "campus.sf-express.com": "顺丰(?:科技|集团|速运|科技有限公司)?",
     "job.zte.com.cn": "中兴通讯(?:股份有限公司)?",
-    "zhaopin.pccpa.cn": "天健(?:会计师事务所(?:（特殊普通合伙）)?)?"
+    "zhaopin.pccpa.cn": "天健(?:会计师事务所(?:（特殊普通合伙）)?)?",
+    "iflytek.zhiye.com": "科大讯飞(?:股份有限公司)?",
+    "dahua.zhiye.com": "大华股份|浙江大华技术股份有限公司",
+    "boe.zhiye.com": "京东方(?:科技集团(?:股份有限公司)?)?"
   }
 }

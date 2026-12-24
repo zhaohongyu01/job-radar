@@ -1,6 +1,7 @@
 import type { Job, Personal, TalkEvent } from './jobs.ts';
 import {
   effectiveEventCity,
+  effectiveEventMode,
   normalizeCompanyName,
   personalFor,
   sanitizeVenueDisplay,
@@ -178,10 +179,13 @@ export function agendaEntries(jobs: Job[], personal: Personal, filters: AgendaFi
     for (const event of job.talk_events ?? (job.talk_event ? [job.talk_event] : [])) {
       if (onlySaved && !saved[event.id]?.saved) continue;
       if (!onlySaved && (event.status === 'cancelled' || Date.parse(`${event.date}T${event.end_time || '23:59'}:00+08:00`) < now)) continue;
-      const eventCity = effectiveEventCity(event);
-      if (filters.city !== '全部城市' && eventCity !== filters.city && !(filters.includeOnline && event.mode === 'online')) continue;
+      const eventTitle = job.title || parent?.title || '';
+      const eventMode = effectiveEventMode(event, eventTitle);
+      const eventWithMode = eventMode !== (event.mode || 'unknown') ? { ...event, mode: eventMode } : event;
+      const eventCity = effectiveEventCity(eventWithMode, eventTitle);
+      if (filters.city !== '全部城市' && eventCity !== filters.city && !(filters.includeOnline && eventMode === 'online')) continue;
       if (filters.school && event.school !== filters.school) continue;
-      if (filters.mode !== 'all' && (event.mode || 'unknown') !== filters.mode) continue;
+      if (filters.mode !== 'all' && eventMode !== filters.mode) continue;
       if (filters.eventType !== 'all' && (event.event_type || 'unknown') !== filters.eventType) continue;
       const today = shanghaiDay(now);
       const from = filters.range === 'today' || filters.range === 'week' ? today : filters.range === 'custom' ? filters.dateFrom : '';
@@ -189,7 +193,12 @@ export function agendaEntries(jobs: Job[], personal: Personal, filters: AgendaFi
       if ((from && event.date < from) || (to && event.date > to)) continue;
       if (seenEventIds.has(event.id)) continue;
       seenEventIds.add(event.id);
-      const normalizedEvent = eventCity && !event.city ? { ...event, city: eventCity } : event;
+      const normalizedEvent =
+        eventMode === 'online' && eventWithMode.city
+          ? { ...eventWithMode, city: null }
+          : eventCity && !eventWithMode.city
+            ? { ...eventWithMode, city: eventCity }
+            : eventWithMode;
       const candidate = {
         job: parent || job,
         event: normalizedEvent,

@@ -5,6 +5,7 @@ import re
 
 CONFIG = json.loads((Path(__file__).resolve().parents[1] / 'config/employer-brands.json').read_text(encoding='utf-8'))
 DEPARTMENT = re.compile(CONFIG['department_pattern'])
+LEGAL_ENTITY = re.compile(CONFIG['legal_entity_pattern'])
 
 AGENCY_COMPANY_PAT = re.compile(r'网聘|高层次人才网|千才汇|高博中进|月生信息|南方国际人力资源|前程无忧|智联招聘|猎聘|考仕网|高校人才网|神州硕博|高才信息|海天创高')
 TITLE_EMPLOYER_PAT = re.compile(
@@ -20,13 +21,46 @@ TITLE_EMPLOYER_PAT = re.compile(
 )
 
 
+def official_brand(source_id, explicit_brand=''):
+    return CONFIG['sources'].get(source_id or '') or CONFIG.get('reference_sources', {}).get(source_id or '') or (explicit_brand or '').strip()
+
+
+def is_explicit_legal_entity(company):
+    text = (company or '').strip()
+    if not text:
+        return False
+    return bool(LEGAL_ENTITY.search(text))
+
+
+def is_official_internal_unit(company, brand):
+    text = (company or '').strip()
+    brand_text = (brand or '').strip()
+    if not text or not brand_text:
+        return False
+    if text == brand_text:
+        return False
+    return not LEGAL_ENTITY.search(text)
+
+
+def effective_dedup_company(job):
+    company = (job.get('company') or '').strip()
+    brand = official_brand(job.get('source_id'), job.get('employer_brand'))
+    if not company:
+        return brand
+    if brand and is_official_internal_unit(company, brand) and (
+        job.get('kind') == '具体岗位' or DEPARTMENT.search(company)
+    ):
+        return brand
+    return company
+
+
 def employer_identity(job):
     brand = CONFIG['sources'].get(job.get('source_id'))
     if not brand:
         return {}
     result = {'employer_brand': brand}
     company = (job.get('company') or '').strip()
-    if company and DEPARTMENT.search(company):
+    if company and is_official_internal_unit(company, brand):
         result['company_department'] = company
     return result
 

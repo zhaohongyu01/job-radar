@@ -180,6 +180,7 @@ export type Job = {
   employment_type?: 'full_time' | 'internship' | 'part_time' | 'unknown';
   employer_brand?: string;
   company_department?: string;
+  position_signature?: string;
   availability_evidence?: { kind: 'open' | 'long_term'; text: string; checked_at?: string | null; url?: string; verified: boolean } | null;
   position_count?: number;
   sample_positions?: string[];
@@ -460,29 +461,58 @@ export function normalizeCompanyName(name?: string | null): string {
   return out;
 }
 const departmentPattern = new RegExp(employerBrands.department_pattern);
-export function employerBrand(sourceId?: string): string {
-  return (employerBrands.sources as Record<string, string>)[sourceId || ''] || '';
+const legalEntityPattern = new RegExp(employerBrands.legal_entity_pattern);
+export function employerBrand(sourceId?: string, explicitBrand?: string): string {
+  return (
+    (employerBrands.sources as Record<string, string>)[sourceId || ''] ||
+    (employerBrands.reference_sources as Record<string, string>)[sourceId || ''] ||
+    (explicitBrand || '').trim()
+  );
+}
+export function isOfficialInternalUnit(company?: string | null, brand?: string): boolean {
+  const raw = stripDirtyCompanySuffix(company);
+  const brandText = (brand || '').trim();
+  if (!raw || !brandText) return false;
+  if (raw === brandText) return false;
+  return !legalEntityPattern.test(raw);
+}
+export function effectiveDedupCompany(
+  job: Pick<Job, 'company' | 'source_id' | 'employer_brand' | 'kind'>,
+): string {
+  const raw = stripDirtyCompanySuffix(job.company);
+  const brand = employerBrand(job.source_id, job.employer_brand);
+  if (!raw) return brand;
+  if (
+    brand &&
+    isOfficialInternalUnit(raw, brand) &&
+    (job.kind === '具体岗位' || departmentPattern.test(raw))
+  ) {
+    return brand;
+  }
+  return raw;
 }
 export function employerGroupName(job: Job): string {
   const raw = stripDirtyCompanySuffix(job.company);
-  const brand =
-    employerBrand(job.source_id) ||
-    (employerBrands.reference_sources as Record<string, string>)[job.source_id || ''] ||
-    '';
+  const brand = employerBrand(job.source_id, job.employer_brand);
   if (!raw) return brand;
-  return departmentPattern.test(raw) ? brand || raw : raw;
+  return brand && isOfficialInternalUnit(raw, brand) ? brand : raw;
 }
-export function formatCompanyDisplay(company?: string | null, title?: string | null, sourceId?: string): { displayCompany: string; monogram: string } {
+export function formatCompanyDisplay(
+  company?: string | null,
+  title?: string | null,
+  sourceId?: string,
+  explicitBrand?: string,
+): { displayCompany: string; monogram: string } {
   const rawComp = stripDirtyCompanySuffix(company);
   const rawTitle = (title ?? '').trim();
-  const brand = employerBrand(sourceId) || (employerBrands.reference_sources as Record<string, string>)[sourceId || ''] || '';
+  const brand = employerBrand(sourceId, explicitBrand);
   let displayCompany = rawComp || brand;
   if (rawComp === '所属区县及以下机构' && sourceId?.startsWith('picc-')) {
     const piccBranch = rawTitle.match(/^(人保(?:财险|寿险|健康|资产|金服|养老|再保险|科技)(?:公司)?)-([^-\s]+分公司)/);
     displayCompany = piccBranch
       ? `${piccBranch[1]}${piccBranch[2]} · ${rawComp}`
       : `${brand || '中国人民保险集团'} · ${rawComp}`;
-  } else if (brand && rawComp && departmentPattern.test(rawComp) && !rawComp.includes(brand)) {
+  } else if (brand && rawComp && isOfficialInternalUnit(rawComp, brand) && !rawComp.includes(brand)) {
     displayCompany = `${brand} · ${rawComp}`;
   }
 
@@ -500,7 +530,8 @@ export function effectiveJobTypes(job: Pick<Job, 'types' | 'source_id' | 'kind'>
   return [];
 }
 
-const ONLINE_EVENT_VENUE_RE = /线上|直播|空中宣讲|腾讯会议|网络会议/;
+const ONLINE_EVENT_VENUE_RE = /线上|在线|直播|空中宣讲|腾讯会议|网络会议|云宣讲/;
+const ONLINE_EVENT_TITLE_RE = /线上宣讲|在线宣讲|空中宣讲|云宣讲|直播宣讲|线上招聘宣讲|线上专场|空中专场/;
 const CAMPUS_LOCATION_RULES = campusLocations.rules.map((rule) => ({
   school: rule.school,
   city: rule.city,
@@ -509,11 +540,24 @@ const CAMPUS_LOCATION_RULES = campusLocations.rules.map((rule) => ({
   pattern: new RegExp(rule.venue_pattern),
 }));
 
+export function effectiveEventMode(
+  event: Pick<TalkEvent, 'mode' | 'venue'>,
+  title?: string | null,
+): NonNullable<TalkEvent['mode']> {
+  if (event.mode && event.mode !== 'unknown') return event.mode;
+  const venue = (event.venue || '').trim();
+  if (ONLINE_EVENT_VENUE_RE.test(venue)) return 'online';
+  if (venue) return 'offline';
+  if (ONLINE_EVENT_TITLE_RE.test(title || '')) return 'online';
+  return 'unknown';
+}
+
 export function effectiveEventCity(
   event: Pick<TalkEvent, 'city' | 'mode' | 'school' | 'venue'>,
+  title?: string | null,
 ): string | null {
   const venue = event.venue || '';
-  if (event.mode === 'online' || ONLINE_EVENT_VENUE_RE.test(venue)) return null;
+  if (effectiveEventMode(event, title) === 'online' || ONLINE_EVENT_VENUE_RE.test(venue)) return null;
   if (event.city) return event.city;
   const school = event.school || '';
   const matches = CAMPUS_LOCATION_RULES.filter(
@@ -1283,13 +1327,39 @@ export function promotePreferredCampusPrimary(job: Job): Job {
   return job;
 }
 
+function officialPositionConditionKey(job: Job): string {
+  if (job.position_signature) return job.position_signature;
+  const brand = employerBrand(job.source_id, job.employer_brand);
+  if (!brand) return '';
+  const types = effectiveJobTypes(job).slice().sort().join(',');
+  const edu = (job.education || '').replace(/\s+/g, '').replace(/^未明确\/见原公告$/, '');
+  const rawText =
+    job.body && job.excerpt && !job.body.includes(job.excerpt)
+      ? `${job.body}\n${job.excerpt}`
+      : job.body || job.excerpt || '';
+  const textLines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line &&
+        !/^(?:招聘单位|岗位名称|工作地点|报名截止时间|发布时间)[：:]/.test(line),
+    );
+  const normalizedText = textLines.join('\n').replace(/\s+/g, '');
+  if (types || edu || normalizedText) {
+    return `${types}|${edu}|${normalizedText}`;
+  }
+  return (job.application_url || job.source_url || '').trim() || job.id;
+}
+
 export function mergeDuplicateOpportunities(jobs: Job[]): Job[] {
   // The optional browsing index is already merged with this same function.
   if (jobs.length && jobs.every((job) => job.listing_facts?.version === 1)) return jobs;
   const groups = new Map<string, Job>();
   for (const job of jobs) {
     const company = job.company?.trim() ?? '';
-    const normComp = normalizeCompanyName(company);
+    const dedupComp = effectiveDedupCompany(job);
+    const normComp = normalizeCompanyName(dedupComp);
     const normTitle = normalizeTitleCore(job.title ?? '');
     const kind = job.kind ?? '招聘公告';
     const cities = (job.cities ?? []).slice().sort().join(',');
@@ -1298,10 +1368,14 @@ export function mergeDuplicateOpportunities(jobs: Job[]): Job[] {
     if (job.source_id?.endsWith('-talks')) {
       key = `talk_${job.id}`;
     } else if (kind === '具体岗位') {
-      if (!company || !job.title) {
+      if (!dedupComp || !job.title) {
         key = `pos_fallback_${job.id}`;
       } else {
-        key = `pos_${normComp}_${job.title.replace(/\s+/g, '')}_${cities}`;
+        const posSig = officialPositionConditionKey(job);
+        const compactTitle = job.title.replace(/\s+/g, '');
+        key = posSig
+          ? `pos_${normComp}_${compactTitle}_${cities}_${posSig}`
+          : `pos_${normComp}_${compactTitle}_${cities}`;
       }
     } else {
       // Keep campaign years separate from graduation cohorts. A title such as
@@ -1426,7 +1500,11 @@ export function mergePersonal(current: Personal, imported: Personal): Personal {
   return mergePersonalRecords(current, imported);
 }
 const OVERSEAS_BRANCH_RE =
-  /(?:香港|澳门)(?:分行|支行|子公司|分公司|代表处|办事处|地区|工作)|港澳台?地区|(?:香港|澳门|台湾|秘鲁|南非|巴西|墨西哥|海外|境外|新加坡|日本|韩国|美国|英国|德国|法国|澳大利亚|越南|泰国|印尼|马来西亚|俄罗斯|阿联酋|沙特)(?:公司|子公司|分公司|代表处|办事处)/;
+  /(?:香港|澳门)(?:分行|支行|子公司|分公司|代表处|办事处|地区|工作)|港澳台?地区|(?:香港|澳门|台湾|秘鲁|南非|巴西|墨西哥|海外|境外|新加坡|日本|韩国|美国|英国|德国|法国|澳大利亚|越南|泰国|印尼|印度尼西亚|马来西亚|俄罗斯|阿联酋|沙特|摩洛哥|斯洛伐克|匈牙利)(?:公司|子公司|分公司|代表处|办事处|基地)/;
+const OVERSEAS_LOCATION_RE =
+  /海外|国外|境外|境外地区|海外地区|港澳台?地区|香港(?![东南西北中]?[路街巷道])|澳门(?![东南西北中]?[路街巷道])|台湾(?![东南西北中]?[路街巷道])|美国|加拿大|墨西哥|巴西|阿根廷|智利|秘鲁|哥伦比亚|委内瑞拉|厄瓜多尔|巴拿马|英国|德国|法国|意大利|西班牙|葡萄牙|荷兰|比利时|瑞士|瑞典|挪威|丹麦|芬兰|波兰|捷克|斯洛伐克|匈牙利|奥地利|希腊|爱尔兰|罗马尼亚|保加利亚|塞尔维亚|乌克兰|俄罗斯|白俄罗斯|塞浦路斯|土耳其|日本|韩国|新加坡|马来西亚|泰国|越南|印度尼西亚|印尼|菲律宾|缅甸|柬埔寨|老挝|文莱|印度|巴基斯坦|孟加拉(?:国)?|斯里兰卡|尼泊尔|(?<!内)蒙古(?:国)?|哈萨克斯坦|乌兹别克斯坦|吉尔吉斯斯坦|塔吉克斯坦|阿联酋|迪拜|沙特(?:阿拉伯)?|卡塔尔|科威特|阿曼|巴林|以色列|约旦|伊拉克|伊朗|埃及|摩洛哥|阿尔及利亚|突尼斯|南非|尼日利亚|肯尼亚|埃塞俄比亚|坦桑尼亚|加纳|安哥拉|赞比亚|津巴布韦|刚果|几内亚|利比里亚|马达加斯加|澳大利亚|澳洲|新西兰|东南亚|中东|北美|南美|拉美|欧洲|非洲|亚太地区|欧美/;
+const DOMESTIC_LOCATION_RE =
+  /国内|中国大陆|中国内地|境内|内地|全国|各地可选|不限城市|各地招聘|各省市|雄安|北京|天津|上海|重庆|山东|广东|江苏|浙江|安徽|福建|湖北|湖南|河南|陕西|四川|云南|贵州|江西|广西|海南|山西|河北|辽宁|吉林|黑龙江|甘肃|青海|宁夏|新疆|西藏|内蒙古/;
 
 export function isDomestic(job: Job) {
   if (job.domestic_status === 'overseas') return false;
@@ -1436,16 +1514,24 @@ export function isDomestic(job: Job) {
     const headerText = `${job.company || ''} ${job.title || ''} ${evidence}`;
     if (
       OVERSEAS_BRANCH_RE.test(headerText) &&
-      !/国内|中国大陆|境内|内地|全国|各地可选|不限城市|各地招聘|各省市/.test(headerText)
+      !/国内|中国大陆|中国内地|境内|内地|全国|各地可选|不限城市|各地招聘|各省市/.test(headerText)
+    ) {
+      return false;
+    }
+    if (
+      OVERSEAS_LOCATION_RE.test(evidence) &&
+      !DOMESTIC_LOCATION_RE.test(evidence) &&
+      citiesInText(evidence, true).length === 0
     ) {
       return false;
     }
   }
   if (job.domestic_status) return true;
   return !(
-    /海外|国外|境外|境外地区|海外地区/.test(evidence) &&
+    OVERSEAS_LOCATION_RE.test(evidence) &&
     !job.cities.length &&
-    !/国内|中国大陆|境内|内地|全国|各地可选|不限城市|各地招聘|各省市/.test(evidence)
+    !DOMESTIC_LOCATION_RE.test(evidence) &&
+    citiesInText(evidence, true).length === 0
   );
 }
 const cityProvinces = new Map(Object.entries(PROVINCE_CITIES).flatMap(([province, cities]) => cities.map((city) => [city, province] as const)));

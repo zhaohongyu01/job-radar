@@ -39,7 +39,7 @@ function truncateBrochureRolePart(name: string): string {
 /** Build role chip metadata for a company group, disambiguating duplicate role names. */
 export function buildGroupRoleItems(jobs: Job[], groupCompany?: string): GroupRoleItem[] {
   const prelim = jobs.map((item) => {
-    const displayCompany = formatCompanyDisplay(item.company, item.title, item.source_id).displayCompany;
+    const displayCompany = formatCompanyDisplay(item.company, item.title, item.source_id, item.employer_brand).displayCompany;
     const salaryInfo = extractSalary(item);
     const salaryShort = salaryInfo.salary || '';
     const isBrochure = item.kind === '招聘公告';

@@ -215,3 +215,36 @@ void test('buildGroupNavigationIds and resolveGroupedPageForJob keep navigation 
   assert.equal(resolveGroupedPageForJob(groups, 'g3-a', 2), 2);
   assert.equal(resolveGroupedPageForJob(groups, 'missing', 2), null);
 });
+
+void test('same-name internal units from different official brands stay separate and display with brand prefix', async () => {
+  const { formatCompanyDisplay } = await import('../lib/jobs.ts');
+  const jobs: Job[] = [
+    { ...base, id: 'cmhk-1', source_id: 'cmhk-social', company: '南京公司', title: '成本管理岗', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'cmhk-2', source_id: 'cmhk-social', company: '南京公司', title: '产业管理岗', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'gotion-1', source_id: 'gotion-social', company: '南京公司', title: '操作工', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'boe-1', source_id: 'boe-social', company: '北京医院项目', title: '临床医生', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'boe-2', source_id: 'boe-social', company: 'B11', title: '工艺工程师', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'ifly-1', source_id: 'iflytek-social', company: '销委会', title: '大客户经理', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'ifly-2', source_id: 'iflytek-social', company: 'CBG', title: '产品经理', kind: '具体岗位', types: ['社招'], graduation_years: [] },
+    { ...base, id: 'cnnc-legal', source_id: 'cnnc-campus', company: '中核四川环保工程有限责任公司', title: '环保工程师', kind: '具体岗位', types: ['校招'], graduation_years: ['2027'] },
+  ];
+  assert.equal(formatCompanyDisplay('南京公司', '成本管理岗', 'cmhk-social').displayCompany, '招商局集团 · 南京公司');
+  assert.equal(formatCompanyDisplay('南京公司', '操作工', 'gotion-social').displayCompany, '国轩高科 · 南京公司');
+  assert.equal(formatCompanyDisplay('北京医院项目', '临床医生', 'boe-social').displayCompany, '京东方 · 北京医院项目');
+  assert.equal(formatCompanyDisplay('B11', '工艺工程师', 'boe-social').displayCompany, '京东方 · B11');
+  assert.equal(formatCompanyDisplay('销委会', '大客户经理', 'iflytek-social').displayCompany, '科大讯飞 · 销委会');
+  assert.equal(formatCompanyDisplay('CBG', '产品经理', 'iflytek-social').displayCompany, '科大讯飞 · CBG');
+  assert.equal(formatCompanyDisplay('中核四川环保工程有限责任公司', '环保工程师', 'cnnc-campus').displayCompany, '中核四川环保工程有限责任公司');
+
+  const groups = groupJobs(jobs);
+  assert.deepEqual(
+    groups.map((g) => [g.company, g.jobs.map((j) => j.id)]),
+    [
+      ['招商局集团', ['cmhk-1', 'cmhk-2']],
+      ['国轩高科', ['gotion-1']],
+      ['京东方', ['boe-1', 'boe-2']],
+      ['科大讯飞', ['ifly-1', 'ifly-2']],
+      ['中核四川环保工程有限责任公司', ['cnnc-legal']],
+    ],
+  );
+});

@@ -1240,6 +1240,102 @@
       "cities": [],
       "scope": "national_supplement",
       "connected": true
+    },
+    {
+      "source_id": "cnnc-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "cnnc-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "cmhk-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "cmhk-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "gotion-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "gotion-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "iflytek-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "iflytek-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "dahua-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "dahua-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "boe-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "wondershare-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
     }
   ],
   "planned": [

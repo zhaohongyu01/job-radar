@@ -55,6 +55,14 @@ jobs:
           restore-keys: |
             collector-state-v3-
 
+      - name: Restore published detail queues
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: data/published-queues.json
+          key: collector-queues-v1-read
+          restore-keys: collector-queues-v1-
+
       - name: Restore Published Baseline
         run: python scripts/ci_collect.py prepare --site https://sites-project.job-radar.workers.dev
 
@@ -329,6 +337,14 @@ jobs:
           else
             python scripts/nas_queue.py diagnose
           fi
+
+      - name: Keep pending details across overlapping publications
+        uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: data/published-queues.json
+          key: collector-queues-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: collector-queues-v1-
 
       - name: Restore latest independent link checks
         uses: actions/cache/restore@v6

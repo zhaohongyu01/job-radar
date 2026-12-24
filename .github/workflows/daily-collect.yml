@@ -74,6 +74,14 @@ jobs:
           restore-keys: |
             collector-state-v3-
 
+      - name: Restore published detail queues
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: data/published-queues.json
+          key: collector-queues-v1-read
+          restore-keys: collector-queues-v1-
+
       - name: Restore Published Baseline
         run: python scripts/ci_collect.py prepare --site https://sites-project.job-radar.workers.dev
 
@@ -257,6 +265,15 @@ jobs:
           merge-multiple: false
           github-token: ${{ github.token }}
           run-id: ${{ inputs.reuse_run_id || github.run_id }}
+
+      - name: Keep pending details across overlapping publications
+        if: ${{ !inputs.deploy_only }}
+        uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: data/published-queues.json
+          key: collector-queues-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: collector-queues-v1-
 
       - name: Restore latest independent link checks
         if: ${{ !inputs.deploy_only }}

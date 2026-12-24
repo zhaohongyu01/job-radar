@@ -242,6 +242,7 @@ def prepare(public_dir, data_dir, site):
                 index_hash = metadata['index_sha256']
             else:
                 remote_state, index_hash = load_live(public_dir, site, metadata)
+                restore_live_queues(remote_state, Path(data_dir) / 'published-queues.json')
                 states.append(dict(remote_state, priority=1))
             verified = True
         except OSError as error:
@@ -520,6 +521,39 @@ def _shard_state_paths(shards_dir):
     return paths
 
 
+def restore_live_queues(live, queue_path):
+    # The public snapshot has counts, but deliberately omits unpublished URLs.
+    # Only pair a queue with the exact source pass that produced the live count.
+    queues = {}
+    if queue_path.is_file():
+        try:
+            loaded = read_json(queue_path)
+            if not isinstance(loaded, dict):
+                raise ValueError('expected JSON object')
+            queues = loaded
+        except (OSError, ValueError, TypeError) as error:
+            print(f'::warning::已发布队列缓存不可用，跳过非空队列恢复：{error}', flush=True)
+    for sid, source in live.get('sources', {}).items():
+        if not isinstance(source, dict):
+            continue
+        pending_count = source.get('pending_details')
+        if isinstance(pending_count, bool) or not isinstance(pending_count, int):
+            continue
+        if pending_count == 0:
+            live.setdefault('pending', {})[sid] = []
+            continue
+        source_attempt = source.get('last_attempt_at')
+        entry = queues.get(sid)
+        if not isinstance(source_attempt, str) or not source_attempt or not isinstance(entry, dict):
+            continue
+        items = entry.get('items')
+        if (entry.get('last_attempt_at') == source_attempt
+                and isinstance(items, list)
+                and len(items) == pending_count
+                and all(isinstance(item, dict) and isinstance(item.get('url'), str) for item in items)):
+            live.setdefault('pending', {})[sid] = items
+
+
 def merge_shards(public_dir, data_dir, shards_dir, days=30, expected_shards=None):
     """Merge independent collector states and produce one guarded publication."""
     baseline_path = Path(data_dir) / 'state.json'
@@ -588,11 +622,16 @@ def merge_shards(public_dir, data_dir, shards_dir, days=30, expected_shards=None
         current = manifest(metadata['site'])
         if not metadata.get('live_verified') or not current or current['index_sha256'] != metadata.get('index_sha256'):
             live, _ = load_live(Path(public_dir), metadata['site'], current)
+            restore_live_queues(live, Path(data_dir) / 'published-queues.json')
             baseline = combine_states(baseline, live)
             merged = combine_states(dict(baseline, priority=1), dict(merged, priority=2))
     merged['jobs'] = collector.repair_sdu_urls(merged['jobs'])
 
     atomic_json(baseline_path, merged)
+    atomic_json(Path(data_dir) / 'published-queues.json', {
+        sid: {'last_attempt_at': source['last_attempt_at'], 'items': merged['pending'].get(sid, [])}
+        for sid, source in merged['sources'].items() if source.get('last_attempt_at')
+    })
     previous_snapshot_path = Path(public_dir) / 'jobs.json'
     previous_snapshot = read_json(previous_snapshot_path) if previous_snapshot_path.exists() else None
     snapshot = export_snapshot(

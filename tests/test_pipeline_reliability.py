@@ -266,6 +266,91 @@ class ReliabilityTests(unittest.TestCase):
                     ci.merge_shards(public, data, shards, expected_shards=['finance'])
                 self.assertEqual((public/'jobs.json').read_bytes(), before)
 
+    def test_concurrent_publication_preserves_newer_queue_including_empty(self):
+        with TemporaryDirectory() as temp:
+            public, data, shards, state = self.create_shard(Path(temp))
+            state['pending'] = {'fixture': [{'url': 'https://example.com/already-parsed'}]}
+            c.atomic_json(data/'state.json', state)
+            c.atomic_json(data/'ci-baseline.json', {'site': 'https://example.com', 'live_verified': False})
+            stamp = '2026-09-15T11:00:00+08:00'
+            source = dict(state['sources']['fixture'], last_attempt_at=stamp, pending_details=0)
+            live = dict(jobs=state['jobs'], sources={'fixture': source}, last_run_at=stamp)
+            c.atomic_json(data/'published-queues.json', {'fixture': {'last_attempt_at': stamp, 'items': []}})
+            with patch.object(ci, 'manifest', return_value=None), patch.object(ci, 'load_live', return_value=(live, '')):
+                ci.merge_shards(public, data, shards, expected_shards=['finance'])
+            self.assertEqual(ci.read_json(data/'state.json')['pending']['fixture'], [])
+            self.assertEqual(ci.read_json(data/'published-queues.json')['fixture']['items'], [])
+
+    def test_zero_pending_clears_stale_queue_even_without_queue_cache(self):
+        with TemporaryDirectory() as temp:
+            public, data, shards, state = self.create_shard(Path(temp))
+            state['pending'] = {'fixture': [{'url': 'https://example.com/already-parsed'}]}
+            c.atomic_json(data/'state.json', state)
+            c.atomic_json(data/'ci-baseline.json', {'site': 'https://example.com', 'live_verified': False})
+            stamp = '2026-09-15T11:00:00+08:00'
+            source = dict(state['sources']['fixture'], last_attempt_at=stamp, pending_details=0)
+            live = dict(jobs=state['jobs'], sources={'fixture': source}, last_run_at=stamp)
+            with patch.object(ci, 'manifest', return_value=None), patch.object(ci, 'load_live', return_value=(live, '')):
+                ci.merge_shards(public, data, shards, expected_shards=['finance'])
+            self.assertEqual(ci.read_json(data/'state.json')['pending']['fixture'], [])
+            pub_fixture = next(s for s in ci.read_json(public/'jobs.json')['sources'] if s['id'] == 'fixture')
+            self.assertEqual(pub_fixture['pending_details'], 0)
+
+    def test_corrupt_or_malformed_queue_cache_degrades_safely_without_blocking_merge(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            # 1) Truncated JSON logs warning, does not crash, and still clears pending_details=0
+            corrupt = root / 'corrupt.json'
+            corrupt.write_text('{"fixture":', encoding='utf-8')
+            live = {'sources': {
+                'fixture': {'last_attempt_at': '2026-09-15T11:00:00+08:00', 'pending_details': 1},
+                'cleared': {'last_attempt_at': '2026-09-15T11:00:00+08:00', 'pending_details': 0},
+            }}
+            ci.restore_live_queues(live, corrupt)
+            self.assertIn('::warning::', self.output.getvalue())
+            self.assertNotIn('fixture', live.get('pending', {}))
+            self.assertEqual(live['pending']['cleared'], [])
+
+            # 2) Non-list or invalid items (e.g. string matching pending_details length) must be ignored
+            malformed = root / 'malformed.json'
+            c.atomic_json(malformed, {
+                'fixture': {'last_attempt_at': '2026-09-15T11:00:00+08:00', 'items': 'X'},
+                'bad_item': {'last_attempt_at': '2026-09-15T11:00:00+08:00', 'items': [{'title': 'missing-url'}]},
+            })
+            live2 = {'sources': {
+                'fixture': {'last_attempt_at': '2026-09-15T11:00:00+08:00', 'pending_details': 1},
+                'bad_item': {'last_attempt_at': '2026-09-15T11:00:00+08:00', 'pending_details': 1},
+            }}
+            ci.restore_live_queues(live2, malformed)
+            self.assertEqual(live2.get('pending', {}), {})
+
+    def test_prepare_restores_newer_live_queues_when_cached_state_lags(self):
+        with TemporaryDirectory() as temp:
+            public, data = Path(temp)/'public', Path(temp)/'data'
+            state = fixture()
+            state['pending'] = {
+                'fixture': [
+                    {'url': 'https://example.com/old-1'},
+                    {'url': 'https://example.com/old-2'},
+                ]
+            }
+            c.export_snapshot(state, public)
+            c.atomic_json(data/'state.json', state)
+            stamp = '2026-09-15T11:00:00+08:00'
+            remaining_item = {'url': 'https://example.com/old-2'}
+            live_source = dict(state['sources']['fixture'], last_attempt_at=stamp, pending_details=1)
+            live = {'jobs': state['jobs'], 'sources': {'fixture': live_source}, 'last_run_at': stamp}
+            c.atomic_json(data/'published-queues.json', {
+                'fixture': {'last_attempt_at': stamp, 'items': [remaining_item]},
+            })
+            fake_manifest = {'schema_version': 1, 'generated_at': stamp, 'index_sha256': 'a' * 64}
+            with patch.object(ci, 'manifest', return_value=fake_manifest), \
+                 patch.object(ci, 'load_live', return_value=(live, 'a' * 64)):
+                ci.prepare(public, data, 'https://example.com')
+            restored = ci.read_json(data/'state.json')
+            self.assertEqual(restored['pending']['fixture'], [remaining_item])
+            self.assertTrue(ci.read_json(data/'ci-baseline.json')['live_verified'])
+
     def test_still_unreachable_live_baseline_cannot_be_overwritten(self):
         with TemporaryDirectory() as temp:
             public,data,shards,state = self.create_shard(Path(temp))

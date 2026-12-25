@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureJob } from './fixtures/job.ts';
 import { employerFromId, employerLabel, employerResearchLinks, resolveEmployer } from '../lib/employers.ts';
+import { formatMonthlyK, summarizeEmployerHiringProfile } from '../lib/employer-catalog.ts';
 import { commitEmployerPatch, EMPLOYER_PERSONAL_STORAGE, employerRecordConflicts,
   mergeEmployerRecords, readEmployerRecords, validateEmployerRecords } from '../lib/employer-personal.ts';
 import { createBackup, PERSONAL_STORAGE, validateBackup, writeBackup } from '../lib/personal-backup.ts';
@@ -175,4 +176,82 @@ await test('an atomic backup failure restores both job and company records', () 
   assert.throws(() => writeBackup(validateBackup({ version: 4, records: { '0123456789abcdef0123': { saved: true } },
     employer_records: { [entity.id]: { ...record, rating: 1 } } }), flaky), /quota/);
   assert.deepEqual(storage.values, before);
+});
+
+await test('summarizeEmployerHiringProfile computes objective active metrics with explicit sample size and date', () => {
+  const now = Date.parse('2026-12-25T08:00:00+08:00');
+  const activeA = fixtureJob({
+    id: 'hp-1',
+    source_id: 'hisense-campus',
+    company: '海信集团',
+    types: ['校招'],
+    cities: ['青岛', '北京'],
+    education: '本科及以上',
+    majors: ['计算机科学与技术', '软件工程'],
+    excerpt: '薪资：10k-20k',
+    deadline: '2027-01-31',
+    last_verified_at: '2026-12-24T08:00:00+08:00',
+  });
+  const activeB = fixtureJob({
+    id: 'hp-2',
+    source_id: 'hisense-social',
+    company: '海信集团',
+    types: ['社招'],
+    cities: ['青岛'],
+    education: '硕士研究生',
+    majors: ['计算机科学与技术', '专业不限'],
+    excerpt: '薪资：20k-30k',
+    deadline: null,
+    last_verified_at: '2026-12-25T06:00:00+08:00',
+  });
+  const activeNoSalaryNoCity = fixtureJob({
+    id: 'hp-3',
+    source_id: 'sdu',
+    company: '海信集团',
+    types: ['校招'],
+    cities: [],
+    education: '未明确 / 见原公告',
+    majors: [],
+    excerpt: '待遇优厚，欢迎投递',
+    deadline: null,
+    last_verified_at: '2026-12-20T06:00:00+08:00',
+  });
+  const expiredOld = fixtureJob({
+    id: 'hp-4',
+    source_id: 'hisense-campus',
+    company: '海信集团',
+    types: ['实习'],
+    cities: ['深圳'],
+    excerpt: '薪资：5k-8k',
+    deadline: '2026-11-01',
+    published_at: '2026-10-15',
+    updated_at: '2026-10-15T06:00:00+08:00',
+    last_verified_at: '2026-10-15T06:00:00+08:00',
+  });
+
+  const profile = summarizeEmployerHiringProfile([activeA, activeB, activeNoSalaryNoCity, expiredOld], now);
+  assert.equal(profile.totalCount, 4);
+  assert.equal(profile.activeCount, 3);
+  assert.equal(profile.sampleBasis, 'active');
+  assert.equal(profile.sampleCount, 3);
+  assert.equal(profile.asOfDate, '2026-12-25');
+  assert.equal(profile.officialDirectCount, 2);
+  assert.equal(profile.unknownCityCount, 1);
+  assert.deepEqual(profile.topCities, [{ city: '青岛', count: 2 }, { city: '北京', count: 1 }]);
+  assert.equal(profile.salaryDisclosedCount, 2);
+  assert.equal(profile.salaryDisclosureRate, 67);
+  assert.equal(profile.salaryMin, 10000);
+  assert.equal(profile.salaryMax, 30000);
+  assert.equal(profile.salaryMedian, 20000);
+  assert.equal(formatMonthlyK(12500), '12.5k');
+  assert.equal(formatMonthlyK(20000), '20k');
+  assert.deepEqual(profile.topMajors, [{ major: '计算机科学与技术', count: 2 }, { major: '软件工程', count: 1 }]);
+  assert.deepEqual(profile.educationBreakdown, [{ label: '本科及以上', count: 1 }, { label: '硕士及以上', count: 1 }]);
+
+  // When all records are expired, falls back to 'all' explicitly so historical facts stay visible
+  const historical = summarizeEmployerHiringProfile([expiredOld], now);
+  assert.equal(historical.activeCount, 0);
+  assert.equal(historical.sampleBasis, 'all');
+  assert.equal(historical.sampleCount, 1);
+  assert.equal(historical.asOfDate, '2026-10-15');
 });

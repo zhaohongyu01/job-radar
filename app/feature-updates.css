@@ -721,6 +721,56 @@
 .employer-opportunities { display: grid; gap: 10px; }
 .employer-opportunities article, .employer-event { padding-top: 8px; border-top: 1px solid var(--line); min-width: 0; }
 .employer-opportunities button { text-align: left; overflow-wrap: anywhere; }
+.employer-hiring-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.employer-hiring-grid > div {
+  display: grid;
+  gap: 3px;
+  padding: 9px 10px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.employer-hiring-grid dt { font-size: 12px; color: var(--ink-3); }
+.employer-hiring-grid dd { margin: 0; font-size: 13px; color: var(--ink); line-height: 1.45; }
+.employer-hiring-sub { display: block; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.employer-hiring-details { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.reputation-buckets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.reputation-bucket {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 8px 10px;
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  color: var(--ink);
+  min-width: 0;
+}
+.reputation-bucket:hover { background: var(--paper-sunken); }
+.reputation-bucket.is-active { background: var(--brand-soft); }
+.reputation-bucket-label { font-size: 12px; color: var(--ink-3); }
+.reputation-bucket strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+.reputation-bucket.is-active strong { color: var(--brand); }
+.reputation-bucket small { font-size: 12px; color: var(--ink-3); line-height: 1.4; }
+@media (max-width: 520px) {
+  .employer-hiring-grid { grid-template-columns: 1fr; }
+  .reputation-buckets { grid-template-columns: 1fr; }
+}
 .reputation-panel { display: grid; gap: 10px; min-width: 0; }
 .reputation-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 8px; }
 .reputation-controls label { display: grid; gap: 4px; min-width: 0; font-size: 12px; }

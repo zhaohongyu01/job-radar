@@ -10,7 +10,7 @@ import type { Job } from '@/lib/jobs';
 import { locationSummary, defaultFilters, isExpired } from '@/lib/jobs';
 import { extractSalary } from '@/lib/salary-display';
 import { formatUrlQuery } from '@/lib/browsing';
-import { employerEvents } from '@/lib/employer-catalog';
+import { employerEvents, formatMonthlyK, summarizeEmployerHiringProfile } from '@/lib/employer-catalog';
 import { REPUTATION_PROVIDERS } from '@/lib/reputation';
 import { ReputationPanel, PublicEmployerReferences } from '@/components/reputation-panel';
 
@@ -32,6 +32,7 @@ export default function EmployerDrawer({ profile, jobs, now, complete, onDetail,
   const opportunities = useMemo(() => jobs.filter(row => (history || !isExpired(row, now)) &&
     (city === '全部城市' || row.cities.includes(city) || includeUnknown && !row.cities.length)), [jobs, history, now, city, includeUnknown]);
   const events = useMemo(() => employerEvents(jobs), [jobs]);
+  const hiringProfile = useMemo(() => summarizeEmployerHiringProfile(jobs, now), [jobs, now]);
   const upcoming = events.filter(({ event }) => event.status !== 'cancelled' && Date.parse(`${event.date}T${event.end_time || '23:59'}:00+08:00`) >= now);
   const copyCompany = async () => {
     const url = new URL(window.location.href); url.search = formatUrlQuery(defaultFilters, null, profile.id); url.hash = '';
@@ -152,6 +153,82 @@ export default function EmployerDrawer({ profile, jobs, now, complete, onDetail,
           {profile.brand && profile.scope !== 'brand' ? `（集团参考：${profile.brand}，个人评分分别保存）` : ''}
         </SheetDescription></SheetHeader>
       <div className="employer-content">
+        <section className="employer-section employer-hiring-profile" aria-label="企业招聘画像">
+          <div className="employer-section-head">
+            <h3>客观招聘画像</h3>
+            <span className="employer-neutral">
+              {complete ? `样本 ${hiringProfile.sampleCount} 条${hiringProfile.sampleBasis === 'active' ? '在招' : '历史'}` : `预览样本 ${hiringProfile.sampleCount} 条`}
+              {hiringProfile.asOfDate ? ` · 更新至 ${hiringProfile.asOfDate}` : ''}
+            </span>
+          </div>
+          <dl className="employer-hiring-grid">
+            <div>
+              <dt>在招与收录</dt>
+              <dd>
+                <strong>{hiringProfile.activeCount}</strong> 条在招
+                {hiringProfile.totalCount > hiringProfile.activeCount && ` / 共 ${hiringProfile.totalCount} 条`}
+                {hiringProfile.officialDirectCount > 0 && ' · 含官方直招'}
+              </dd>
+            </div>
+            <div>
+              <dt>薪资公开</dt>
+              <dd>
+                {hiringProfile.salaryDisclosedCount > 0 ? (
+                  <>
+                    <strong>{hiringProfile.salaryDisclosureRate}%</strong>
+                    {`（${hiringProfile.salaryDisclosedCount}/${hiringProfile.sampleCount}条）`}
+                    {hiringProfile.salaryMin != null && hiringProfile.salaryMax != null && (
+                      <span className="employer-hiring-sub">
+                        月薪 {formatMonthlyK(hiringProfile.salaryMin)}–{formatMonthlyK(hiringProfile.salaryMax)}
+                        {hiringProfile.salaryMedian != null && ` · 中位 ${formatMonthlyK(hiringProfile.salaryMedian)}`}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="muted">暂无公开月薪样本</span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>招聘类型</dt>
+              <dd>
+                {hiringProfile.typeBreakdown.length > 0
+                  ? hiringProfile.typeBreakdown.map((item) => `${item.label} ${item.count}`).join(' · ')
+                  : <span className="muted">未明确</span>}
+              </dd>
+            </div>
+            <div>
+              <dt>学历要求</dt>
+              <dd>
+                {hiringProfile.educationBreakdown.length > 0
+                  ? hiringProfile.educationBreakdown.map((item) => `${item.label} ${item.count}`).join(' · ')
+                  : <span className="muted">见原公告</span>}
+              </dd>
+            </div>
+          </dl>
+          <div className="employer-hiring-details">
+            <p className="small">
+              <span className="muted">招聘城市：</span>
+              {hiringProfile.topCities.length > 0
+                ? `${hiringProfile.topCities.map((c) => `${c.city}(${c.count})`).join('、')}${hiringProfile.totalCities > hiringProfile.topCities.length ? ` 等 ${hiringProfile.totalCities} 城` : ''}`
+                : '暂未标明具体工作城市'}
+              {hiringProfile.unknownCityCount > 0 && hiringProfile.topCities.length > 0
+                ? `；另有 ${hiringProfile.unknownCityCount} 条未标城市`
+                : ''}
+            </p>
+            {hiringProfile.topMajors.length > 0 && (
+              <p className="small">
+                <span className="muted">高频专业：</span>
+                {hiringProfile.topMajors.map((m) => `${m.major}(${m.count})`).join('、')}
+              </p>
+            )}
+          </div>
+          <p className="small muted">
+            {complete
+              ? '以上仅统计本站已收录公开招聘事实，不代表员工内部评价或企业信用结论。'
+              : '完整索引加载中，当前仅统计已读取的预览样本，不作为最终全量数据。'}
+          </p>
+        </section>
         <section className="employer-section" aria-label="外部口碑">
           <ReputationPanel profile={profile} />
           <PublicEmployerReferences profile={profile} />

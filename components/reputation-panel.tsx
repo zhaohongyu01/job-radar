@@ -76,7 +76,39 @@ export function ReputationPanel({ profile }: { profile: EmployerProfile }) {
     {match.items.length > 1 && <label className="employer-field">评价来源<select aria-label="选择评价来源" value={item.id} onChange={event => setSourceId(event.target.value)}>
       {match.items.map(row => <option value={row.id} key={row.id}>{REPUTATION_PROVIDERS[row.provider].label} · {row.name}</option>)}
     </select></label>}
-    <p className="small muted">当前来源已收录员工体验 {item.experience_count} 条，面经 {item.interview_count} 条，求助 {item.question_count} 条，企业归属待核对 {item.unattributed_count || 0} 条。网友内容尚未经本站事实核验。</p>
+    <div className="reputation-buckets">
+      <button
+        type="button"
+        className={`reputation-bucket${activeKind === 'experience' ? ' is-active' : ''}`}
+        aria-pressed={activeKind === 'experience'}
+        onClick={() => setKind('experience')}
+      >
+        <span className="reputation-bucket-label">员工工作体验</span>
+        <strong>{item.experience_count} 条</strong>
+        <small>近一年 {item.recent_experience_count} 条 · 评分唯一依据</small>
+      </button>
+      <button
+        type="button"
+        className={`reputation-bucket${activeKind === 'interview' ? ' is-active' : ''}`}
+        aria-pressed={activeKind === 'interview'}
+        onClick={() => setKind('interview')}
+      >
+        <span className="reputation-bucket-label">面试经验</span>
+        <strong>{item.interview_count} 条</strong>
+        <small>仅供面试参考 · 不计工作体验分</small>
+      </button>
+      <button
+        type="button"
+        className={`reputation-bucket${activeKind === 'question' ? ' is-active' : ''}`}
+        aria-pressed={activeKind === 'question'}
+        onClick={() => setKind('question')}
+      >
+        <span className="reputation-bucket-label">求助讨论</span>
+        <strong>{item.question_count} 条</strong>
+        <small>{item.unattributed_count ? `另有归属待核对 ${item.unattributed_count} 条` : '交流讨论 · 不计评分'}</small>
+      </button>
+    </div>
+    <p className="small muted">当前来源已收录员工体验 {item.experience_count} 条，面经 {item.interview_count} 条，求助 {item.question_count} 条，企业归属待核对 {item.unattributed_count || 0} 条。面经与员工体验分开展示，网友内容尚未经本站事实核验。</p>
     {item.platform_score && <p className="small muted">{REPUTATION_PROVIDERS[item.provider].label}平台原生评分：{item.platform_score.value}/{item.platform_score.scale} · {item.platform_score.samples === null ? '平台未提供样本数' : `${item.platform_score.samples}份平台评分`} · 读取 {day(item.platform_score.checked_at)}。与下方文字倾向参考分分别显示。</p>}
     {match.reference && <p className="reputation-reference">以下对应“{item.name}”范围，仅供品牌或同名参考，不直接计入当前岗位的口碑筛选。</p>}
     <p className="small muted">最近体验发布：{day(item.latest_experience_at)} · 最近成功读取：{day(item.collected_at)}</p>
@@ -120,6 +152,11 @@ export function ReputationPanel({ profile }: { profile: EmployerProfile }) {
           const scoreBlock = (
             <div className="reputation-score">
               <strong>{summary.score == null ? '评价不足 · 暂无综合分' : `体验倾向参考 ${summary.score}/5`}</strong>
+              {summary.score == null && item.recent_experience_count === 0 && item.interview_count > 0 && (
+                <p className="small muted">
+                  当前仅有 {item.interview_count} 条面试经验，尚无近一年可归属的员工工作体验，因此不生成综合体验分。
+                </p>
+              )}
               {isUnscoredEmpty ? (
                 <details>
                   <summary>查看各维度样本与参考分计算规则</summary>

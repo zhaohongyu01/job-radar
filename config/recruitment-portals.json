@@ -1,5 +1,5 @@
 {
-  "checked_on": "2026-12-24",
+  "checked_on": "2026-12-25",
   "note": "仅关联招聘入口，不合并母子公司的岗位。键为已核对招聘页的完整主机名，值为来源单位名称匹配规则。多租户平台禁止使用平台根域名。",
   "lookup": [
     {"url": "https://zhaopin.pccpa.cn/hr/recruit/school", "keyword": "财务审计|金融审计|司法审计"},
@@ -34,6 +34,16 @@
     "zhaopin.pccpa.cn": "天健(?:会计师事务所(?:（特殊普通合伙）)?)?",
     "iflytek.zhiye.com": "科大讯飞(?:股份有限公司)?",
     "dahua.zhiye.com": "大华股份|浙江大华技术股份有限公司",
-    "boe.zhiye.com": "京东方(?:科技集团(?:股份有限公司)?)?"
+    "boe.zhiye.com": "京东方(?:科技集团(?:股份有限公司)?)?",
+    "cicc.zhiye.com": "中金公司|中国国际金融股份有限公司",
+    "guosen.zhiye.com": "国信证券(?:股份有限公司)?",
+    "changan.zhiye.com": "长安汽车|重庆长安汽车股份有限公司",
+    "sany.zhiye.com": "三一(?:集团|重工)(?:有限公司|股份有限公司)?",
+    "sunwoda.zhiye.com": "欣旺达(?:电子股份有限公司)?",
+    "h3c.zhiye.com": "新华三(?:集团|技术有限公司)?",
+    "mengniu.zhiye.com": "蒙牛(?:集团|乳业)?",
+    "wuxiapptec.zhiye.com": "药明康德(?:新药开发有限公司)?",
+    "mindray.zhiye.com": "迈瑞(?:医疗|生物医疗电子股份有限公司)?",
+    "united-imaging.zhiye.com": "联影(?:医疗|集团)?"
   }
 }

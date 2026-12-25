@@ -1336,6 +1336,142 @@
       "cities": [],
       "scope": "national_supplement",
       "connected": true
+    },
+    {
+      "source_id": "cicc-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "guosen-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "guosen-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "changan-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "changan-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "sany-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "sany-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "sunwoda-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "h3c-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "mengniu-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "mengniu-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "wuxiapptec-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "wuxiapptec-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "mindray-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "mindray-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "united-imaging-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "united-imaging-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
     }
   ],
   "planned": [

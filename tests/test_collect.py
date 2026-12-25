@@ -44,6 +44,8 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('picc-campus', c.source_pack_ids('finance'))
         self.assertIn('chinalife-campus', c.source_pack_ids('finance'))
         self.assertIn('chinastock-campus', c.source_pack_ids('finance'))
+        for sid in ('cicc-social', 'guosen-campus', 'guosen-social'):
+            self.assertIn(sid, c.source_pack_ids('finance'))
         self.assertIn('haier-social', c.source_pack_ids('large-enterprises'))
         self.assertIn('hisense-campus', c.source_pack_ids('large-enterprises'))
         self.assertIn('weichai-campus', c.source_pack_ids('large-enterprises'))
@@ -54,6 +56,10 @@ class CollectionTests(unittest.TestCase):
             'cnnc-campus', 'cnnc-social', 'cmhk-campus', 'cmhk-social',
             'gotion-campus', 'gotion-social', 'iflytek-campus', 'iflytek-social',
             'dahua-campus', 'dahua-social', 'boe-social', 'wondershare-campus',
+            'changan-campus', 'changan-social', 'sany-campus', 'sany-social',
+            'sunwoda-social', 'h3c-social', 'mengniu-campus', 'mengniu-social',
+            'wuxiapptec-campus', 'wuxiapptec-social', 'mindray-campus', 'mindray-social',
+            'united-imaging-campus', 'united-imaging-social',
         ):
             self.assertIn(sid, c.source_pack_ids('large-enterprises'))
         self.assertIn('sdnu-graduate-talks', c.source_pack_ids('universities-b'))

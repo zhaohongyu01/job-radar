@@ -139,32 +139,41 @@ def check_jysd_robots(fetch, source, user_agent='*'):
 
 
 def jysd_calendar(html, source):
-    """HDU's public HTML fragment: zlib/base64 packaging, never execute scripts.
+    """HDU's public calendar HTML (plain ul.infoList.teachinList or legacy zlib/base64 fragment).
 
-    Only the exact observed presentation wrapper is accepted. Authentication,
-    challenge pages and unknown wrappers fail closed instead of reporting zero.
+    Never execute scripts. Only the exact observed plain list or compressed wrapper
+    is accepted. Authentication, challenge pages and malformed wrappers fail closed.
     """
     if source.get('id') != 'hdu-talks' or urlsplit(source['url']).hostname != 'job.hdu.edu.cn':
         raise ValueError('Unverified JYSD calendar source')
     pattern = r'Base64\.decode\(unzip\("([A-Za-z0-9+/=]{1,200000})"\)\.substr\((\d{1,3})\)\)\.substr\((\d{1,3})\)\)'
     matches = list(re.finditer(pattern, html))
-    if len(matches) != 1:
+    if len(matches) > 1:
         raise ValueError('Public calendar fragment missing or changed')
-    encoded, outer, inner = matches[0].groups()
-    # Prefix lengths are randomized per response; they are literal offsets,
-    # not a new script format. Never evaluate JS or search for guessed offsets.
-    unpack = zlib.decompressobj()
-    raw = unpack.decompress(base64.b64decode(encoded, validate=True), 1_000_001)
-    if len(raw) > 1_000_000 or not unpack.eof or unpack.unused_data:
-        raise ValueError('Public calendar fragment too large or incomplete')
-    if int(outer) >= len(raw):
-        raise ValueError('Public calendar outer offset outside fragment')
-    decoded = base64.b64decode(raw[int(outer):], validate=True).decode('utf-8')
-    if int(inner) >= len(decoded):
-        raise ValueError('Public calendar inner offset outside fragment')
-    fragment = decoded[int(inner):]
-    soup = BeautifulSoup(fragment, 'html.parser')
-    rows, items = soup.select('ul.teachinList'), []
+    if len(matches) == 1:
+        encoded, outer, inner = matches[0].groups()
+        # Prefix lengths are randomized per response; they are literal offsets,
+        # not a new script format. Never evaluate JS or search for guessed offsets.
+        unpack = zlib.decompressobj()
+        raw = unpack.decompress(base64.b64decode(encoded, validate=True), 1_000_001)
+        if len(raw) > 1_000_000 or not unpack.eof or unpack.unused_data:
+            raise ValueError('Public calendar fragment too large or incomplete')
+        if int(outer) >= len(raw):
+            raise ValueError('Public calendar outer offset outside fragment')
+        decoded = base64.b64decode(raw[int(outer):], validate=True).decode('utf-8')
+        if int(inner) >= len(decoded):
+            raise ValueError('Public calendar inner offset outside fragment')
+        fragment = decoded[int(inner):]
+        soup = BeautifulSoup(fragment, 'html.parser')
+        rows = [u for u in soup.select('ul.teachinList') if 'infoTit' not in (u.get('class') or [])]
+    else:
+        if 'Base64.decode(unzip(' in html:
+            raise ValueError('Public calendar fragment missing or changed')
+        soup = BeautifulSoup(html, 'html.parser')
+        rows = soup.select('ul.infoList.teachinList')
+        if not rows:
+            raise ValueError('Public calendar fragment missing or changed')
+    items = []
     if not rows or len(rows) > 100:
         raise ValueError('Public calendar rows missing or changed')
     for row in rows:

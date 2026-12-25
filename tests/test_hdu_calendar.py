@@ -55,6 +55,34 @@ class HduCalendarTests(unittest.TestCase):
         self.assertEqual(resolve_event_city('杭州电子科技大学', '第12教研楼107')[0], '杭州')
         self.assertIsNone(resolve_event_city('杭州电子科技大学', '第9教研楼107')[0])
 
+    def test_plain_html_calendar_list_parses_identically_and_skips_header_row(self):
+        plain_html = (
+            '<html><body>'
+            '<ul class="infoTit teachinList teachin-index-front-list">'
+            '<li>宣讲单位</li><li>宣讲地点</li><li>宣讲时间</li></ul>'
+            '<ul class="infoList teachinList">'
+            '<li class="span8"><span class="status-text status-default status-offline">线下</span>'
+            '<a href="/teachin/view/id/137391">示例单位A</a></li>'
+            '<li class="span5">第7教研楼南205</li>'
+            '<li>2026-12-23 10:10-11:10（周三）</li></ul>'
+            '<ul class="infoList teachinList">'
+            '<li class="span8"><span class="status-text status-default status-online">线上</span>'
+            '<a href="/teachin/view/id/137387">示例单位B</a></li>'
+            '<li class="span5">线上宣讲</li>'
+            '<li>2026-12-18 14:00-15:00（周五）</li></ul>'
+            '<a href="/teachin/index/do1/job.hdu.edu.cn/domain/hdu/page/44">44</a>'
+            '</body></html>'
+        )
+        items, pages = jysd_calendar(plain_html, SOURCE)
+        self.assertEqual(pages, 44)
+        self.assertEqual(len(items), 2)
+        physical, online = [c.calendar_record(item, SOURCE) for item in items]
+        self.assertEqual(physical['talk_event']['city'], '杭州')
+        self.assertEqual(physical['talk_event']['mode'], 'offline')
+        self.assertEqual(physical['talk_event']['date'], '2026-12-23')
+        self.assertEqual(online['talk_event']['mode'], 'online')
+        self.assertIsNone(online['talk_event']['city'])
+
     def test_missing_changed_or_oversized_fragment_is_never_empty_success(self):
         for html in ['请登录', '<section id="content8370"></section>', document() * 2, document().replace('substr(88)', 'substring(88)')]:
             with self.assertRaises(ValueError): jysd_calendar(html, SOURCE)

@@ -4575,9 +4575,177 @@ def _sync_source_pending_from_state(source, pending_map):
     return row
 
 
+_ATS_TEST_RECORD_RE = re.compile(r'仅供测试使用|^测试(?:专业公司|岗位|职位)$')
+_SEARCH_HOT_SHARD_BYTES = 512 * 1024
+
+
+def _parse_snapshot_now(value, fallback):
+    raw = str(value or '').strip()
+    if raw:
+        try:
+            parsed = dt.datetime.fromisoformat(raw.replace('Z', '+00:00'))
+            return parsed.astimezone(TZ) if parsed.tzinfo else parsed.replace(tzinfo=TZ)
+        except ValueError:
+            pass
+    return fallback
+
+
+def _is_search_job_expired(job, snapshot_now_dt):
+    """Mirror lib/jobs.ts:isExpired(job, now) so active/expired search shards align cleanly."""
+    is_talk = job.get('kind') == '宣讲会' or str(job.get('source_id') or '').endswith('-talks')
+    talk_event = job.get('talk_event')
+    if is_talk and isinstance(talk_event, dict) and talk_event.get('status') == 'cancelled':
+        return True
+    if job.get('listing_status') == 'withdrawn':
+        return True
+    if (_ATS_TEST_RECORD_RE.search(str(job.get('company') or '').strip()) or
+            _ATS_TEST_RECORD_RE.search(str(job.get('title') or '').strip())):
+        return True
+    dl = str(job.get('deadline') or '').strip()
+    if dl:
+        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', dl):
+            try:
+                y, m, d = (int(part) for part in dl.split('-'))
+                dl_dt = dt.datetime(y, m, d, 23, 59, 59, 999000, tzinfo=TZ)
+                return dl_dt < snapshot_now_dt
+            except ValueError:
+                return False
+        try:
+            parsed = dt.datetime.fromisoformat(dl.replace('Z', '+00:00'))
+            dl_dt = parsed.astimezone(TZ) if parsed.tzinfo else parsed.replace(tzinfo=TZ)
+            return dl_dt < snapshot_now_dt
+        except ValueError:
+            return False
+    return False
+
+
+def _recent_search_months(snapshot_now_dt, count=6):
+    y, m = snapshot_now_dt.year, snapshot_now_dt.month
+    months = set()
+    for _ in range(count):
+        months.add(f'{y:04d}-{m:02d}')
+        m -= 1
+        if m == 0:
+            m = 12
+            y -= 1
+    return months
+
+
+def _search_bucket_key(job, recent_months, *, monthly_recent=True):
+    raw = str(job.get('published_at') or job.get('first_seen_at') or job.get('updated_at') or '').strip()
+    match = re.match(r'^(\d{4})-(\d{2})', raw)
+    if not match:
+        return 'undated'
+    ym = f'{match.group(1)}-{match.group(2)}'
+    if monthly_recent and ym in recent_months:
+        return ym
+    return match.group(1)
+
+
+def _search_entry_bytes(job_id, text):
+    return len(json.dumps([job_id, text], ensure_ascii=False, separators=(',', ':')).encode('utf-8')) + 2
+
+
+def _stable_hash_slot(key, bucket_count):
+    return int(hashlib.sha256(str(key or '').encode('utf-8')).hexdigest()[:8], 16) % bucket_count
+
+
+def partition_search_shards(
+    public_jobs,
+    search_texts,
+    snapshot_now_dt,
+    chunks_fn,
+    *,
+    chunk_bytes=4 * 1024 * 1024,
+    hot_bytes=_SEARCH_HOT_SHARD_BYTES,
+):
+    """Partition full-text search entries into active-first, source-grouped stable shards.
+
+    - Active and expired opportunities never share a shard, letting default searches
+      (showExpired=false) skip expired shards completely.
+    - Recent 6 months get monthly buckets and older dates get yearly buckets, keeping
+      shard count compact (~15-20 active, ~5-8 expired) while keeping historical shard
+      hashes immutable across daily publishes.
+    - Within each bucket, entries are sorted deterministically by (source_id, company, id)
+      so identical employers/sources sit adjacent inside gzip/Brotli sliding windows.
+    """
+    if not public_jobs:
+        return []
+    curr_month = f'{snapshot_now_dt.year:04d}-{snapshot_now_dt.month:02d}'
+    recent_months = _recent_search_months(snapshot_now_dt, 6)
+    target_bytes = max(1024, int(chunk_bytes * 0.875))
+
+    active_jobs = []
+    expired_jobs = []
+    for job in public_jobs:
+        if _is_search_job_expired(job, snapshot_now_dt):
+            expired_jobs.append(job)
+        else:
+            active_jobs.append(job)
+
+    def sort_key(job):
+        return (str(job.get('source_id') or ''), str(job.get('company') or ''), str(job['id']))
+
+    def emit_group(group_jobs, *, group_recent_months, peel_hot):
+        if not group_jobs:
+            return []
+        hot_rows = []
+        bucket_map = {}
+        total_group_bytes = sum(_search_entry_bytes(j['id'], search_texts[j['id']]) for j in group_jobs)
+        enable_hot = peel_hot and total_group_bytes > hot_bytes * 2
+        hot_size = 32
+        for job in group_jobs:
+            bkey = _search_bucket_key(job, group_recent_months, monthly_recent=bool(group_recent_months))
+            if enable_hot and bkey == curr_month:
+                eb = _search_entry_bytes(job['id'], search_texts[job['id']])
+                if not hot_rows or hot_size + eb <= hot_bytes:
+                    hot_rows.append(job)
+                    hot_size += eb
+                    continue
+            bucket_map.setdefault(bkey, []).append(job)
+
+        out_batches = []
+        if hot_rows:
+            hot_rows.sort(key=sort_key)
+            for batch in chunks_fn([[j['id'], search_texts[j['id']]] for j in hot_rows]):
+                out_batches.append(batch)
+
+        dated_keys = sorted((k for k in bucket_map if k != 'undated'), reverse=True)
+        if 'undated' in bucket_map:
+            dated_keys.append('undated')
+
+        for bkey in dated_keys:
+            rows = bucket_map[bkey]
+            rows.sort(key=sort_key)
+            bucket_bytes = 32 + sum(_search_entry_bytes(j['id'], search_texts[j['id']]) for j in rows)
+            if bucket_bytes <= chunk_bytes:
+                for batch in chunks_fn([[j['id'], search_texts[j['id']]] for j in rows]):
+                    out_batches.append(batch)
+                continue
+            raw_sub = max(2, (bucket_bytes + target_bytes - 1) // target_bytes)
+            sub_count = 1
+            while sub_count < raw_sub:
+                sub_count *= 2
+            subs = [[] for _ in range(sub_count)]
+            for job in rows:
+                source_key = str(job.get('source_id') or '') or str(job['id'])
+                subs[_stable_hash_slot(source_key, sub_count)].append(job)
+            for sub in subs:
+                if not sub:
+                    continue
+                for batch in chunks_fn([[j['id'], search_texts[j['id']]] for j in sub]):
+                    out_batches.append(batch)
+        return out_batches
+
+    active_batches = emit_group(active_jobs, group_recent_months=recent_months, peel_hot=True)
+    # Expired jobs isolate current month vs historical years so daily expirations never churn old years
+    expired_batches = emit_group(expired_jobs, group_recent_months={curr_month}, peel_hot=False)
+    return active_batches + expired_batches
+
+
 def export_snapshot(state, public_dir, days=180, changes=None):
     """Publish the index last; immutable assets cannot mix across refreshes."""
-    from snapshot_assets import chunks, MAX_ASSET_BYTES, FIRST_INDEX_BYTES, DETAIL_TARGET_BYTES, prune_unused_job_assets
+    from snapshot_assets import chunks, CHUNK_BYTES, MAX_ASSET_BYTES, FIRST_INDEX_BYTES, DETAIL_TARGET_BYTES, prune_unused_job_assets
     try:
         from build_radar_sqlite import shanghai_day as sqlite_shanghai_day, sort_jobs_by_newest
     except ImportError:
@@ -4597,6 +4765,8 @@ def export_snapshot(state, public_dir, days=180, changes=None):
     assets.mkdir(parents=True,exist_ok=True)
     def encode(payload):
         return json.dumps(payload,ensure_ascii=False,separators=(',',':'),sort_keys=True).encode('utf-8')
+    def encode_ordered(payload):
+        return json.dumps(payload,ensure_ascii=False,separators=(',',':'),sort_keys=False).encode('utf-8')
     def write_asset(prefix, content):
         if len(content) > MAX_ASSET_BYTES:
             raise ValueError(f'Generated {prefix} asset exceeds 25 MiB; publication stopped')
@@ -4628,9 +4798,17 @@ def export_snapshot(state, public_dir, days=180, changes=None):
         shards.setdefault(job['id'][:2],{})[job['id']]=job
     for key, rows in shards.items():
         write_details(key, rows)
-    search_chunks=list(chunks([[j['id'],build_search_text(j)] for j in public_jobs]))
-    search_shards=[asset('search',{'jobs':dict(batch)}) for batch in search_chunks]
-    search_url=search_shards[0] if search_shards else asset('search',{'jobs':{}})
+    snapshot_now_dt = _parse_snapshot_now(state.get('last_run_at'), now)
+    search_texts = {j['id']: build_search_text(j) for j in public_jobs}
+    search_chunks = partition_search_shards(
+        public_jobs,
+        search_texts,
+        snapshot_now_dt,
+        chunks,
+        chunk_bytes=CHUNK_BYTES,
+    )
+    search_shards = [write_asset('search', encode_ordered({'jobs': dict(batch)})) for batch in search_chunks]
+    search_url = search_shards[0] if search_shards else asset('search', {'jobs': {}})
     snapshot={'schema_version':2,'generated_at':state['last_run_at'],
               'last_success_at':max((j['last_verified_at'] for j in jobs.values()),default=None),
               'schedule_enabled':schedule_enabled(),'raw_records':len(eligible),

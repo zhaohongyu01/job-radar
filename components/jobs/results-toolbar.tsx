@@ -298,6 +298,7 @@ export interface ResultsToolbarProps {
   loading: boolean;
   progressiveProgress: { loaded: number; total: number } | null;
   searchPending: boolean;
+  searchProgress?: { loaded: number; total: number; cached: number } | null;
   searchError: string;
   onRetrySearch: () => void;
   filtered: Job[];
@@ -334,6 +335,7 @@ export function ResultsToolbar({
   loading,
   progressiveProgress,
   searchPending,
+  searchProgress,
   searchError,
   onRetrySearch,
   filtered,
@@ -412,7 +414,9 @@ export function ResultsToolbar({
               </div>
             ) : searchPending ? (
               <output>
-                正在读取全文索引，先显示标题/企业/岗位名称匹配的 {filtered.length} 条，完整结果稍后更新…
+                {searchProgress && searchProgress.total > 1
+                  ? `正在读取全文索引（${searchProgress.loaded} / ${searchProgress.total} 片），先显示标题/企业/岗位名称匹配的 ${filtered.length} 条，完整结果稍后更新…`
+                  : `正在读取全文索引，先显示标题/企业/岗位名称匹配的 ${filtered.length} 条，完整结果稍后更新…`}
               </output>
             ) : (
               <>

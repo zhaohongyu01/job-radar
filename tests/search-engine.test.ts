@@ -314,3 +314,199 @@ await test('search worker ignores out-of-order late snapshot init so newer snaps
   });
   assert.deepEqual(posted[2], { type: 'stale', reqId: 11, key: 'snap-C' });
 });
+
+function createFakeIndexedDb(initialEntries: Record<string, unknown> = {}) {
+  const storeData = new Map<string, unknown>(Object.entries(initialEntries));
+  const objectStoreNames = {
+    contains: (name: string) => name === 'search_shards',
+  };
+  const makeRequest = <T,>(getValue: () => T) => {
+    const req: { result?: T; onsuccess?: () => void; onerror?: () => void } = {};
+    queueMicrotask(() => {
+      req.result = getValue();
+      req.onsuccess?.();
+    });
+    return req;
+  };
+  const db = {
+    objectStoreNames,
+    createObjectStore: () => ({}),
+    close: () => {},
+    transaction: () => {
+      const tx: {
+        objectStore: () => unknown;
+        oncomplete?: () => void;
+        onerror?: () => void;
+      } = {
+        objectStore: () => ({
+          get: (key: string) => makeRequest(() => storeData.get(key)),
+          put: (value: unknown, key: string) => {
+            storeData.set(key, structuredClone(value));
+          },
+          delete: (key: string) => {
+            storeData.delete(key);
+          },
+          getAllKeys: () => makeRequest(() => [...storeData.keys()]),
+        }),
+      };
+      // Complete transaction after microtasks for store.get / getAllKeys resolve
+      queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()));
+      return tx;
+    },
+  };
+  const indexedDB = {
+    open: () => {
+      const req: { result?: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void; onerror?: () => void } = {};
+      queueMicrotask(() => {
+        req.result = db;
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  return { indexedDB, storeData };
+}
+
+await test('search worker caches shards in IndexedDB, heals corrupt cache entries and incrementally extends active->all without refetching active shards', async () => {
+  const activeHist = '/job-assets/search-11111111111111111111.json';
+  const activeCurr = '/job-assets/search-22222222222222222222.json';
+  const expiredHist = '/job-assets/search-33333333333333333333.json';
+  const staleOld = '/job-assets/search-deadbeefdeadbeefdead.json';
+
+  const { indexedDB, storeData } = createFakeIndexedDb({
+    [activeHist]: { savedAt: 1, jobs: { 'job-act-1': '历史在招正文 cached_hit' } },
+    [staleOld]: { savedAt: 1, jobs: { 'stale': 'old' } },
+  });
+
+  const posted: Array<Record<string, unknown>> = [];
+  const fetched: string[] = [];
+  const workerSelf: {
+    onmessage: ((ev: { data: unknown }) => Promise<void> | void) | null;
+    postMessage: (msg: Record<string, unknown>) => void;
+  } = {
+    onmessage: null,
+    postMessage(msg) {
+      posted.push(structuredClone(msg));
+    },
+  };
+
+  const serverData: Record<string, Record<string, string>> = {
+    [activeHist]: { 'job-act-1': '历史在招正文 cached_hit' },
+    [activeCurr]: { 'job-act-2': '当月在招正文 fresh_net' },
+    [expiredHist]: { 'job-exp-1': '历史已截止正文 archive_only' },
+  };
+
+  const fakeFetch = async (url: string) => {
+    const path = new URL(url).pathname;
+    fetched.push(path);
+    const jobs = serverData[path];
+    if (!jobs) return { ok: false, async json() { return {}; } };
+    return { ok: true, async json() { return { jobs }; } };
+  };
+
+  vm.runInNewContext(SEARCH_WORKER_SOURCE, {
+    self: workerSelf,
+    fetch: fakeFetch,
+    indexedDB,
+    Promise,
+    Error,
+    Object,
+    Array,
+    String,
+    RegExp,
+    Map,
+    Set,
+    Date,
+    queueMicrotask,
+  });
+
+  const meta = [
+    { id: 'job-act-1', prefix: '公司甲', suffix: '' },
+    { id: 'job-act-2', prefix: '公司乙', suffix: '' },
+    { id: 'job-exp-1', prefix: '公司丙', suffix: '' },
+  ];
+
+  // 1. Active-only init: activeHist served from IDB (0 network), only activeCurr fetched; staleOld pruned!
+  await workerSelf.onmessage!({
+    data: {
+      type: 'init',
+      reqId: 1,
+      key: 'snap1|active',
+      baseKey: 'snap1',
+      origin: 'https://example.test',
+      paths: [activeHist, activeCurr],
+      keepPaths: [activeHist, activeCurr, expiredHist],
+      meta,
+      requiredIds: ['job-act-1', 'job-act-2'],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fetched, [activeCurr]);
+  const ready1 = posted.find((m) => m.type === 'ready' && m.reqId === 1);
+  assert.equal(ready1?.count, 3);
+  assert.equal(ready1?.cachedCount, 1);
+  assert.equal(storeData.has(staleOld), false, 'stale shard must be pruned from IDB');
+  assert.equal(storeData.has(activeCurr), true, 'newly fetched shard must be persisted to IDB');
+
+  // Active query hits activeHist & activeCurr, does NOT yet match expired body text
+  await workerSelf.onmessage!({
+    data: { type: 'query', reqId: 2, key: 'snap1|active', query: 'cached_hit' },
+  });
+  assert.deepEqual(posted[posted.length - 1]?.matchedIds, ['job-act-1']);
+  await workerSelf.onmessage!({
+    data: { type: 'query', reqId: 3, key: 'snap1|active', query: 'archive_only' },
+  });
+  assert.deepEqual(posted[posted.length - 1]?.matchedIds, []);
+
+  // 2. Toggle showExpired -> incremental upgrade on SAME baseKey fetches ONLY expiredHist!
+  fetched.length = 0;
+  await workerSelf.onmessage!({
+    data: {
+      type: 'init',
+      reqId: 4,
+      key: 'snap1|all',
+      baseKey: 'snap1',
+      origin: 'https://example.test',
+      paths: [activeHist, activeCurr, expiredHist],
+      keepPaths: [activeHist, activeCurr, expiredHist],
+      meta,
+      requiredIds: ['job-act-1', 'job-act-2', 'job-exp-1'],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fetched, [expiredHist], 'active->all upgrade must only fetch expired shards');
+  await workerSelf.onmessage!({
+    data: { type: 'query', reqId: 5, key: 'snap1|all', query: 'archive_only' },
+  });
+  assert.deepEqual(posted[posted.length - 1]?.matchedIds, ['job-exp-1']);
+  await workerSelf.onmessage!({
+    data: { type: 'query', reqId: 6, key: 'snap1|all', query: 'fresh_net' },
+  });
+  assert.deepEqual(posted[posted.length - 1]?.matchedIds, ['job-act-2']);
+
+  // 3. Corrupt/truncated cached shard self-heals by bypassing IDB once and refetching from network
+  storeData.set(activeHist, { savedAt: 1, jobs: {} }); // truncated: missing job-act-1
+  fetched.length = 0;
+  await workerSelf.onmessage!({
+    data: {
+      type: 'init',
+      reqId: 7,
+      key: 'snap2|active',
+      baseKey: 'snap2',
+      origin: 'https://example.test',
+      paths: [activeHist, activeCurr],
+      keepPaths: [activeHist, activeCurr],
+      meta: meta.slice(0, 2),
+      requiredIds: ['job-act-1', 'job-act-2'],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fetched.sort(), [activeCurr, activeHist].sort(), 'corrupt cache triggers full network self-heal');
+  const readyHeal = posted.find((m) => m.type === 'ready' && m.reqId === 7);
+  assert.equal(readyHeal?.count, 2);
+  assert.deepEqual(
+    (storeData.get(activeHist) as { jobs: Record<string, string> })?.jobs,
+    serverData[activeHist],
+    'healed shard must overwrite corrupt IDB entry',
+  );
+});

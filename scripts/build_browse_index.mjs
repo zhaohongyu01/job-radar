@@ -150,11 +150,13 @@ export function buildBrowseIndex(directory) {
   }) : snapshot.jobs;
   if (!rows.length || new Set(rows.map((j) => j.id)).size !== rows.length ||
       (snapshot.index_shards?.length && rows.length !== snapshot.index_count)) throw Error('Canonical index incomplete');
-  const search = Object.assign({}, ...[snapshot.search_url, ...(snapshot.search_shards || [])].map((path) => {
+  const canonicalSearchPaths = [snapshot.search_url, ...(snapshot.search_shards || [])];
+  const canonicalSearchParts = canonicalSearchPaths.map((path) => {
     const part = loadAsset(path);
     if (!part.jobs || Array.isArray(part.jobs) || typeof part.jobs !== 'object') throw Error('Invalid canonical search');
-    return part.jobs;
-  }));
+    return { path, jobs: part.jobs };
+  });
+  const search = Object.assign({}, ...canonicalSearchParts.map((part) => part.jobs));
   if (rows.some((row) => typeof search[row.id] !== 'string')) throw Error('Canonical search incomplete');
   // The already-loaded canonical search assets contain the complete source
   // text. Extract introductions/responsibilities offline, without fetching
@@ -194,15 +196,80 @@ export function buildBrowseIndex(directory) {
     cityPreviewShards[city] = paths;
     shards.push(...paths);
   }
-  // Reuse canonical full text; only supplement excerpts not already present.
-  // Overlay rows contain both texts so the existing dictionary loader remains
-  // deterministic and never overwrites a full announcement with a short excerpt.
-  const supplements = orderedJobs.filter((job) => !search[job.id].includes(excerpts[job.id]))
-    .map((job) => [job.id, `${search[job.id]}\n${excerpts[job.id]}`]);
-  const searchShards = [snapshot.search_url, ...(snapshot.search_shards || []),
-    ...splitRows(supplements).map((batch) => asset('search', { jobs: Object.fromEntries(batch) }))];
-  const next = { ...snapshot, browse_index: { version: 2, count: jobs.length, shards, search_shards: searchShards,
-    city_preview_shards: cityPreviewShards } };
+  // Classify canonical search shards zero-copy into active vs expired groups,
+  // and keep supplements separated so default (non-expired) searches never fetch
+  // expired shards while preserving 100% full-text + excerpt recall.
+  const activeJobIdSet = new Set();
+  const expiredJobIdSet = new Set();
+  for (const job of orderedJobs) {
+    if (isExpired(job, snapshotNow)) expiredJobIdSet.add(job.id);
+    else activeJobIdSet.add(job.id);
+  }
+  const activeCanonicalSearch = [];
+  const expiredCanonicalSearch = [];
+  const rescuedActiveIds = new Set();
+  for (const { path, jobs: shardJobs } of canonicalSearchParts) {
+    let activeCount = 0;
+    let expiredCount = 0;
+    const activeIdsInShard = [];
+    for (const id of Object.keys(shardJobs)) {
+      if (activeJobIdSet.has(id)) {
+        activeCount += 1;
+        activeIdsInShard.push(id);
+      } else if (expiredJobIdSet.has(id)) {
+        expiredCount += 1;
+      }
+    }
+    if (activeCount === 0) {
+      expiredCanonicalSearch.push(path);
+    } else if (activeCount <= 25 && expiredCount >= 100) {
+      expiredCanonicalSearch.push(path);
+      for (const id of activeIdsInShard) rescuedActiveIds.add(id);
+    } else {
+      activeCanonicalSearch.push(path);
+    }
+  }
+  const activeSupplements = [];
+  const expiredSupplements = [];
+  for (const job of orderedJobs) {
+    const baseText = search[job.id];
+    const missingExcerpt = !baseText.includes(excerpts[job.id]);
+    const fullText = missingExcerpt ? `${baseText}\n${excerpts[job.id]}` : baseText;
+    if (activeJobIdSet.has(job.id)) {
+      if (missingExcerpt || rescuedActiveIds.has(job.id)) {
+        activeSupplements.push([job.id, fullText]);
+      }
+    } else if (missingExcerpt) {
+      expiredSupplements.push([job.id, fullText]);
+    }
+  }
+  const activeSuppPaths = splitRows(activeSupplements).map((batch) =>
+    asset('search', { jobs: Object.fromEntries(batch) }),
+  );
+  const expiredSuppPaths = splitRows(expiredSupplements).map((batch) =>
+    asset('search', { jobs: Object.fromEntries(batch) }),
+  );
+  const activeSearchShards = [...activeCanonicalSearch, ...activeSuppPaths];
+  const expiredSearchShards = [...expiredCanonicalSearch, ...expiredSuppPaths];
+  // Supplements always come after canonical shards so overlay excerpts win in full-union loads.
+  const searchShards = [
+    ...activeCanonicalSearch,
+    ...expiredCanonicalSearch,
+    ...activeSuppPaths,
+    ...expiredSuppPaths,
+  ];
+  const next = {
+    ...snapshot,
+    browse_index: {
+      version: 2,
+      count: jobs.length,
+      shards,
+      search_shards: searchShards,
+      active_search_shards: activeSearchShards,
+      expired_search_shards: expiredSearchShards,
+      city_preview_shards: cityPreviewShards,
+    },
+  };
   const bytes = JSON.stringify(next);
   // All immutable assets exist before publishing the entry point. Canonical
   // index/detail/search paths and collection timestamps remain unchanged.
@@ -216,6 +283,8 @@ export function buildBrowseIndex(directory) {
     next.coverage_url,
     ...(next.browse_index?.shards || []),
     ...(next.browse_index?.search_shards || []),
+    ...(next.browse_index?.active_search_shards || []),
+    ...(next.browse_index?.expired_search_shards || []),
   ].filter((path) => typeof path === 'string'));
   const assetsDir = realpathSync(resolve(root, 'job-assets'));
   if (within(root, assetsDir)) {

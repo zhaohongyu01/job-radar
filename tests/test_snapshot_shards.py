@@ -90,6 +90,112 @@ class SnapshotShardsTests(unittest.TestCase):
             self.assertTrue(unmanaged.exists())
             ci._snapshot_checks(second_disk, public)
 
+    def test_search_shards_separate_active_expired_and_preserve_historical_hashes(self):
+        base_state = fixture()
+        template = next(iter(base_state['jobs'].values()))
+
+        def make_job(jid, *, source_id, company, published_at, deadline, body, listing_status='active'):
+            return dict(
+                template,
+                id=jid,
+                source_id=source_id,
+                company=company,
+                title=f'{company}岗位-{jid[:6]}',
+                published_at=published_at,
+                first_seen_at=f'{published_at}T08:00:00+08:00',
+                updated_at=f'{published_at}T08:00:00+08:00',
+                deadline=deadline,
+                listing_status=listing_status,
+                body=body,
+                source_url=f'https://example.org/{jid}',
+            )
+
+        jobs = {
+            'aa000000000000000001': make_job(
+                'aa000000000000000001',
+                source_id='src-b',
+                company='乙企业',
+                published_at='2026-10-12',
+                deadline='2027-06-01',
+                body='历史在招正文甲',
+            ),
+            'aa000000000000000002': make_job(
+                'aa000000000000000002',
+                source_id='src-a',
+                company='甲企业',
+                published_at='2026-10-15',
+                deadline='2027-06-01',
+                body='历史在招正文乙',
+            ),
+            'aa000000000000000003': make_job(
+                'aa000000000000000003',
+                source_id='src-c',
+                company='丙企业',
+                published_at='2026-12-05',
+                deadline='2027-06-01',
+                body='当月在招正文丙',
+            ),
+            'bb000000000000000001': make_job(
+                'bb000000000000000001',
+                source_id='src-a',
+                company='已截止甲',
+                published_at='2026-09-10',
+                deadline='2026-10-01',
+                body='历史已截止正文',
+            ),
+            'bb000000000000000002': make_job(
+                'bb000000000000000002',
+                source_id='src-b',
+                company='已撤回乙',
+                published_at='2026-12-01',
+                deadline='2027-06-01',
+                body='当月已撤回正文',
+                listing_status='withdrawn',
+            ),
+        }
+        state1 = dict(base_state, last_run_at='2026-12-10T10:00:00+08:00', jobs=jobs)
+        with TemporaryDirectory() as tmp:
+            pub = Path(tmp) / 'public'
+            c.export_snapshot(state1, pub)
+            disk1 = ci.read_json(pub / 'jobs.json')
+            ci._snapshot_checks(disk1, pub)
+            shards1 = [disk1['search_url'], *disk1.get('search_shards', [])]
+            active_ids = {'aa000000000000000001', 'aa000000000000000002', 'aa000000000000000003'}
+            expired_ids = {'bb000000000000000001', 'bb000000000000000002'}
+            hist_active_shard = None
+            hist_expired_shard = None
+            for rel in shards1:
+                shard_jobs = ci.read_json(pub / rel.lstrip('/'))['jobs']
+                keys = set(shard_jobs)
+                # Active and expired jobs must NEVER share a shard
+                self.assertFalse(keys & active_ids and keys & expired_ids, f'mixed shard: {rel} -> {keys}')
+                if 'aa000000000000000001' in keys:
+                    hist_active_shard = rel
+                    # Source-grouped ordering inside JSON dict puts src-a before src-b
+                    self.assertEqual(list(shard_jobs.keys()), ['aa000000000000000002', 'aa000000000000000001'])
+                if 'bb000000000000000001' in keys:
+                    hist_expired_shard = rel
+            self.assertIsNotNone(hist_active_shard)
+            self.assertIsNotNone(hist_expired_shard)
+
+            # Round 2: add new current-month active job -> both historical active & expired shards stay hash-identical!
+            jobs2 = dict(jobs)
+            jobs2['aa000000000000000004'] = make_job(
+                'aa000000000000000004',
+                source_id='src-d',
+                company='新增当月企业',
+                published_at='2026-12-11',
+                deadline='2027-06-01',
+                body='新增当月正文',
+            )
+            state2 = dict(base_state, last_run_at='2026-12-11T10:00:00+08:00', jobs=jobs2)
+            c.export_snapshot(state2, pub)
+            disk2 = ci.read_json(pub / 'jobs.json')
+            ci._snapshot_checks(disk2, pub)
+            shards2 = [disk2['search_url'], *disk2.get('search_shards', [])]
+            self.assertIn(hist_active_shard, shards2)
+            self.assertIn(hist_expired_shard, shards2)
+
 
 if __name__ == '__main__':
     unittest.main()

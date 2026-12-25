@@ -235,6 +235,8 @@ export type Snapshot = {
     count: number;
     shards: string[];
     search_shards: string[];
+    active_search_shards?: string[];
+    expired_search_shards?: string[];
     city_preview_shards?: Record<string, string[]>;
   };
   schema_version: number;

@@ -375,10 +375,11 @@ function HomeContent() {
   const {
     searchPending,
     searchError,
+    searchProgress,
     matchedQueryIds,
     retrySearch,
     resetSearch,
-  } = useJobSearch(data, allJobs, filters.query, isCurrentData);
+  } = useJobSearch(data, allJobs, filters.query, isCurrentData, filters.showExpired);
 
   useEffect(() => {
     resetSearchRef.current = resetSearch;
@@ -871,6 +872,7 @@ function HomeContent() {
               loading={loading}
               progressiveProgress={progressiveProgress}
               searchPending={searchPending}
+              searchProgress={searchProgress}
               searchError={searchError}
               onRetrySearch={retrySearch}
               filtered={filtered}

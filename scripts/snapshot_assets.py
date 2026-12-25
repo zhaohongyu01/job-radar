@@ -27,6 +27,7 @@ def asset_paths(snapshot):
     return {*snapshot['detail_shards'].values(), snapshot['search_url'],
             *snapshot.get('index_shards', []), *snapshot.get('search_shards', []),
             *browse.get('shards', []), *browse.get('search_shards', []),
+            *browse.get('active_search_shards', []), *browse.get('expired_search_shards', []),
             *([snapshot['coverage_url']] if snapshot.get('coverage_url') else [])}
 
 

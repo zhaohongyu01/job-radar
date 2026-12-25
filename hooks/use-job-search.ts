@@ -7,11 +7,18 @@ import {
   JobSearchIndexEngine,
   SEARCH_WORKER_SOURCE,
 } from '@/lib/search-engine';
-import type { Job, Snapshot } from '@/lib/jobs';
+import { isExpired, type Job, type Snapshot } from '@/lib/jobs';
+
+export interface SearchLoadProgress {
+  loaded: number;
+  total: number;
+  cached: number;
+}
 
 export interface UseJobSearchResult {
   searchPending: boolean;
   searchError: string;
+  searchProgress: SearchLoadProgress | null;
   matchedQueryIds: ReadonlySet<string> | null;
   retrySearch: () => void;
   resetSearch: () => void;
@@ -22,10 +29,13 @@ export function useJobSearch(
   allJobs: Job[],
   query: string,
   isCurrentData: (candidate: Snapshot | null) => boolean,
+  showExpired = false,
 ): UseJobSearchResult {
   const [readyKey, setReadyKey] = useState<string | null>(null);
   const [searchError, setSearchError] = useState('');
+  const [searchProgress, setSearchProgress] = useState<SearchLoadProgress | null>(null);
   const [searchAttempt, setSearchAttempt] = useState(0);
+  const [fullScopeBaseKey, setFullScopeBaseKey] = useState<string | null>(null);
   const [matchedState, setMatchedState] = useState<{
     key: string;
     query: string;
@@ -37,20 +47,49 @@ export function useJobSearch(
   const fallbackEngineRef = useRef<{ key: string; engine: JobSearchIndexEngine } | null>(null);
   const initReqRef = useRef(0);
   const queryReqRef = useRef(0);
+  const bypassCacheRef = useRef(false);
   const staleRecoveryRef = useRef<{ key: string; count: number }>({ key: '', count: 0 });
   const previousQueryRef = useRef('');
 
   const trimmedQuery = query.trim();
   const needsSearch = Boolean(trimmedQuery && data?.search_url);
-  const searchPaths = useMemo(() => {
-    if (!data?.search_url) return null;
-    return supportedBrowseIndex(data)
-      ? data.browse_index!.search_shards
+
+  const { allSearchPaths, activeSearchPaths, hasActiveSplit } = useMemo(() => {
+    if (!data?.search_url) {
+      return { allSearchPaths: null, activeSearchPaths: null, hasActiveSplit: false };
+    }
+    const browse = supportedBrowseIndex(data);
+    const full = browse
+      ? browse.search_shards
       : [data.search_url, ...(data.search_shards ?? [])];
+    const hasSplit = Boolean(
+      browse &&
+      Array.isArray(browse.active_search_shards) &&
+      browse.active_search_shards.length < full.length,
+    );
+    return {
+      allSearchPaths: full,
+      activeSearchPaths: hasSplit ? browse!.active_search_shards! : full,
+      hasActiveSplit: hasSplit,
+    };
   }, [data]);
+
+  const snapshotBaseKey =
+    data && allSearchPaths
+      ? `${data.generated_at}|${allJobs.length}|${allSearchPaths.join(',')}`
+      : null;
+
+  const useActiveOnly = Boolean(
+    hasActiveSplit &&
+    !showExpired &&
+    snapshotBaseKey &&
+    fullScopeBaseKey !== snapshotBaseKey,
+  );
+
+  const searchPaths = useActiveOnly ? activeSearchPaths : allSearchPaths;
   const datasetKey =
-    data && searchPaths
-      ? `${data.generated_at}|${allJobs.length}|${searchPaths.join(',')}`
+    data && snapshotBaseKey && searchPaths
+      ? `${snapshotBaseKey}|${useActiveOnly ? 'active' : 'all'}`
       : null;
 
   const isIndexReady = Boolean(datasetKey && readyKey === datasetKey);
@@ -86,7 +125,9 @@ export function useJobSearch(
 
   // Load full-text search shards off the main thread on first non-empty query
   useEffect(() => {
-    if (!needsSearch || !data || !searchPaths || !datasetKey || readyKey === datasetKey) return;
+    if (!needsSearch || !data || !searchPaths || !allSearchPaths || !snapshotBaseKey || !datasetKey || readyKey === datasetKey) {
+      return;
+    }
     let cancelled = false;
     let cleanupWorkerListeners: (() => void) | null = null;
     const reqId = ++initReqRef.current;
@@ -95,8 +136,16 @@ export function useJobSearch(
     const timer = setTimeout(() => {
       if (cancelled) return;
       setSearchError('');
+      setSearchProgress(
+        searchPaths.length > 0 ? { loaded: 0, total: searchPaths.length, cached: 0 } : null,
+      );
       const meta = allJobs.map(extractJobSearchMeta);
-      const requiredIds = data.jobs.map((j) => j.id);
+      const nowMs = Date.now();
+      const requiredIds = useActiveOnly
+        ? data.jobs.filter((j) => !isExpired(j, nowMs)).map((j) => j.id)
+        : data.jobs.map((j) => j.id);
+      const bypassCache = bypassCacheRef.current;
+      bypassCacheRef.current = false;
       const worker = ensureWorker();
 
       if (worker) {
@@ -108,17 +157,36 @@ export function useJobSearch(
         const onMessage = (event: MessageEvent) => {
           const msg = event.data;
           if (!msg || msg.reqId !== reqId || cancelled) return;
-          if (msg.type === 'ready' && msg.key === datasetKey) {
+          if (msg.type === 'progress' && msg.key === datasetKey) {
+            if (isCurrentData(data)) {
+              setSearchProgress({
+                loaded: Number(msg.loaded) || 0,
+                total: Number(msg.total) || searchPaths.length,
+                cached: Number(msg.cached) || 0,
+              });
+            }
+          } else if (msg.type === 'ready' && msg.key === datasetKey) {
             detach();
             if (isCurrentData(data)) {
               if (staleRecoveryRef.current.key !== datasetKey) {
                 staleRecoveryRef.current = { key: datasetKey, count: 0 };
+              }
+              setSearchProgress(null);
+              if (!useActiveOnly) {
+                setFullScopeBaseKey(snapshotBaseKey);
               }
               setReadyKey(datasetKey);
             }
           } else if (msg.type === 'error') {
             detach();
             if (isCurrentData(data)) {
+              // Clock-skew safety net: if active-only shards missed an entry that looks active
+              // under the visitor's local clock, silently widen to all search shards.
+              if (msg.code === 'incomplete' && useActiveOnly && allSearchPaths.length > searchPaths.length) {
+                setFullScopeBaseKey(snapshotBaseKey);
+                return;
+              }
+              setSearchProgress(null);
               setSearchError(msg.message || '全文索引读取失败');
             }
           }
@@ -126,6 +194,7 @@ export function useJobSearch(
         const onError = () => {
           detach();
           if (!cancelled && isCurrentData(data)) {
+            setSearchProgress(null);
             setSearchError('全文索引读取失败，请刷新重试。');
           }
         };
@@ -136,10 +205,13 @@ export function useJobSearch(
           type: 'init',
           reqId,
           key: datasetKey,
+          baseKey: snapshotBaseKey,
           origin: window.location.origin,
           paths: searchPaths,
+          keepPaths: allSearchPaths,
           meta,
           requiredIds,
+          bypassCache,
         });
         return;
       }
@@ -149,6 +221,11 @@ export function useJobSearch(
         searchPaths,
         'search',
         controller.signal,
+        (_batch, loadedParts, totalParts) => {
+          if (!cancelled && isCurrentData(data)) {
+            setSearchProgress({ loaded: loadedParts, total: totalParts, cached: 0 });
+          }
+        },
       )
         .then((parts) => {
           if (cancelled || !isCurrentData(data)) return;
@@ -156,17 +233,26 @@ export function useJobSearch(
             throw Error('全文索引格式异常。');
           }
           const jobs = Object.assign({}, ...parts.map((part) => part.jobs)) as Record<string, string>;
-          if (data.jobs.some((j) => typeof jobs[j.id] !== 'string')) {
+          if (requiredIds.some((id) => typeof jobs[id] !== 'string')) {
+            if (useActiveOnly && allSearchPaths.length > searchPaths.length) {
+              setFullScopeBaseKey(snapshotBaseKey);
+              return;
+            }
             throw Error('全文索引不完整，请点击刷新重试。');
           }
           fallbackEngineRef.current = {
             key: datasetKey,
             engine: new JobSearchIndexEngine(meta, jobs),
           };
+          setSearchProgress(null);
+          if (!useActiveOnly) {
+            setFullScopeBaseKey(snapshotBaseKey);
+          }
           setReadyKey(datasetKey);
         })
         .catch((e) => {
           if (!cancelled && !controller.signal.aborted && isCurrentData(data)) {
+            setSearchProgress(null);
             setSearchError(e instanceof Error ? e.message : '全文索引读取失败');
           }
         });
@@ -178,7 +264,20 @@ export function useJobSearch(
       controller.abort();
       cleanupWorkerListeners?.();
     };
-  }, [needsSearch, data, allJobs, searchPaths, datasetKey, readyKey, searchAttempt, ensureWorker, isCurrentData]);
+  }, [
+    needsSearch,
+    data,
+    allJobs,
+    searchPaths,
+    allSearchPaths,
+    snapshotBaseKey,
+    useActiveOnly,
+    datasetKey,
+    readyKey,
+    searchAttempt,
+    ensureWorker,
+    isCurrentData,
+  ]);
 
   // Execute query inside the Worker whenever trimmedQuery changes and index is ready
   useEffect(() => {
@@ -208,6 +307,7 @@ export function useJobSearch(
             staleRecoveryRef.current.key === datasetKey ? staleRecoveryRef.current.count : 0;
           if (attempts < 1) {
             staleRecoveryRef.current = { key: datasetKey, count: attempts + 1 };
+            bypassCacheRef.current = true;
             setReadyKey(null);
             setMatchedState(null);
             setSearchAttempt((value) => value + 1);
@@ -246,7 +346,9 @@ export function useJobSearch(
   }, [trimmedQuery, searchError]);
 
   const retrySearch = useCallback(() => {
+    bypassCacheRef.current = true;
     setSearchError('');
+    setSearchProgress(null);
     setReadyKey(null);
     setMatchedState(null);
     staleRecoveryRef.current = { key: '', count: 0 };
@@ -254,8 +356,11 @@ export function useJobSearch(
   }, []);
 
   const resetSearch = useCallback(() => {
+    bypassCacheRef.current = false;
     setReadyKey(null);
     setSearchError('');
+    setSearchProgress(null);
+    setFullScopeBaseKey(null);
     setMatchedState(null);
     staleRecoveryRef.current = { key: '', count: 0 };
     fallbackEngineRef.current = null;
@@ -275,6 +380,7 @@ export function useJobSearch(
   return {
     searchPending,
     searchError,
+    searchProgress: searchPending ? searchProgress : null,
     matchedQueryIds: hasCurrentMatch ? matchedState!.ids : null,
     retrySearch,
     resetSearch,

@@ -299,3 +299,93 @@ await test('stable browse buckets keep historical shards hash-identical across d
     cleanup(root);
   }
 });
+
+await test('browse_index classifies active and expired search shards zero-copy, rescues boundary active rows and preserves supplement precedence', () => {
+  const root = mkdtempSync(join(tmpdir(), 'job-radar-browse-'));
+  try {
+    mkdirSync(join(root, 'job-assets'), { recursive: true });
+    const asset = (kind: string, payload: unknown) => {
+      const bytes = JSON.stringify(payload);
+      const path = `/job-assets/${kind}-${sha(bytes).slice(0, 20)}.json`;
+      writeFileSync(join(root, path), bytes);
+      return path;
+    };
+    const activeJob = fixtureJob({
+      id: sha('active-main').slice(0, 20),
+      title: '在招研发工程师',
+      company: '在招企业',
+      published_at: '2026-12-06',
+      deadline: '2027-06-01',
+      excerpt: '在招摘要独有词ALPHA',
+    });
+    const rescuedActive = fixtureJob({
+      id: sha('active-boundary').slice(0, 20),
+      title: '边界在招岗位',
+      company: '边界企业',
+      published_at: '2026-10-01',
+      deadline: '2027-06-01',
+      excerpt: '边界摘要独有词BETA',
+    });
+    const expiredJobs = Array.from({ length: 105 }, (_, i) =>
+      fixtureJob({
+        id: sha(`expired-${i}`).slice(0, 20),
+        title: `已截止岗位-${i}`,
+        company: `历史企业-${i}`,
+        published_at: '2026-08-01',
+        deadline: '2026-09-01',
+        excerpt: `过期摘要-${i}`,
+      }),
+    );
+    const allJobs = [activeJob, rescuedActive, ...expiredJobs];
+    const idx = asset('index', { jobs: allJobs });
+    const activeShard = asset('search', { jobs: { [activeJob.id]: '在招正文内容' } });
+    // Put 1 active job inside a large 105-job expired shard -> builder should keep the large shard
+    // in expired_search_shards and rescue the 1 active job into the tiny active supplement shard.
+    const mostlyExpiredShard = asset('search', {
+      jobs: {
+        [rescuedActive.id]: '边界正文内容',
+        ...Object.fromEntries(expiredJobs.map((j) => [j.id, `过期正文 ${j.id}`])),
+      },
+    });
+    const snap = {
+      schema_version: 3,
+      generated_at: '2026-12-08T10:00:00+08:00',
+      jobs: [],
+      sources: [],
+      index_count: allJobs.length,
+      index_shards: [idx],
+      search_url: activeShard,
+      search_shards: [mostlyExpiredShard],
+      detail_shards: {},
+    };
+    const bytes = JSON.stringify(snap);
+    writeFileSync(join(root, 'jobs.json'), bytes);
+    writeFileSync(join(root, 'snapshot-manifest.json'), JSON.stringify({ index_sha256: sha(bytes), generated_at: snap.generated_at }));
+
+    buildBrowseIndex(root);
+    const out = JSON.parse(readFileSync(join(root, 'jobs.json'), 'utf8')) as Snapshot;
+    const bi = out.browse_index!;
+    assert.ok(bi.active_search_shards?.includes(activeShard));
+    assert.ok(!bi.active_search_shards?.includes(mostlyExpiredShard), 'large mostly-expired shard must not bloat active_search_shards');
+    assert.ok(bi.expired_search_shards?.includes(mostlyExpiredShard));
+
+    const activeMap = Object.assign(
+      {},
+      ...bi.active_search_shards!.map((p) => JSON.parse(readFileSync(join(root, p), 'utf8')).jobs),
+    ) as Record<string, string>;
+    assert.ok(activeMap[activeJob.id].includes('在招摘要独有词ALPHA'));
+    assert.ok(activeMap[rescuedActive.id].includes('边界正文内容'));
+    assert.ok(activeMap[rescuedActive.id].includes('边界摘要独有词BETA'));
+    assert.equal(activeMap[expiredJobs[0].id], undefined);
+
+    // Full union search_shards must place supplements after canonical shards so rescuedActive keeps its excerpt!
+    const fullMap = Object.assign(
+      {},
+      ...bi.search_shards.map((p) => JSON.parse(readFileSync(join(root, p), 'utf8')).jobs),
+    ) as Record<string, string>;
+    assert.ok(fullMap[rescuedActive.id].includes('边界摘要独有词BETA'));
+    assert.ok(fullMap[expiredJobs[0].id].includes(`过期正文 ${expiredJobs[0].id}`));
+  } finally {
+    cleanup(root);
+  }
+});

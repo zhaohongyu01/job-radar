@@ -134,15 +134,26 @@ export class JobSearchIndexEngine {
 
 /**
  * Self-contained off-main-thread full-text search Web Worker source.
- * Fetches & parses all search shards inside the worker, stores a single flat lowercase
- * document array (halving peak RAM vs keeping both raw searchIndex + Map on main thread),
- * guards against out-of-order snapshot initializations via `latestInitReqId`,
- * and runs exact multi-term substring search with lossless incremental narrowing.
+ * - Caches immutable content-addressed search shards in IndexedDB (`job-radar-search-shards-v1`)
+ *   so returning visitors only fetch the 1-2 changed current-month shards (~1-2 MiB instead of 23+ MiB).
+ * - Self-heals corrupt/truncated cached shards by bypassing IDB once and refetching from network.
+ * - Supports incremental scope expansion (`active` -> `all` when toggling `showExpired`) in-place
+ *   without re-fetching or re-reading already hydrated active shards.
+ * - Guards against out-of-order snapshot initializations via `latestInitReqId`, emits per-batch
+ *   progress updates, and runs exact multi-term substring search with lossless incremental narrowing.
  */
 export const SEARCH_WORKER_SOURCE = `
 const PATH_RE = /^\\/job-assets\\/search-[0-9a-f]{20}\\.json$/;
+const IDB_NAME = 'job-radar-search-shards-v1';
+const IDB_VERSION = 1;
+const IDB_STORE = 'search_shards';
+
 let ids = [];
 let docs = [];
+let idToIndex = new Map();
+let pendingMeta = new Map();
+let loadedPaths = new Set();
+let loadedBaseKey = '';
 let loadedKey = '';
 let latestInitReqId = 0;
 let lastKeywords = [];
@@ -161,19 +172,172 @@ function isNarrowing(prev, next) {
   return true;
 }
 
-async function fetchParts(origin, paths) {
-  const parts = [];
-  for (let offset = 0; offset < paths.length; offset += 4) {
-    const slice = paths.slice(offset, offset + 4);
+function isValidShardMap(jobs) {
+  return Boolean(jobs && !Array.isArray(jobs) && typeof jobs === 'object');
+}
+
+function openSearchDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IDB open failed'));
+  });
+}
+
+async function readCachedShards(paths) {
+  const hits = new Map();
+  if (!paths.length || typeof indexedDB === 'undefined') return hits;
+  try {
+    const db = await openSearchDb();
+    try {
+      if (!db.objectStoreNames.contains(IDB_STORE)) return hits;
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const store = tx.objectStore(IDB_STORE);
+        for (let i = 0; i < paths.length; i++) {
+          const p = paths[i];
+          const req = store.get(p);
+          req.onsuccess = () => {
+            const payload = req.result;
+            if (payload && isValidShardMap(payload.jobs)) {
+              hits.set(p, payload.jobs);
+            }
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    return new Map();
+  }
+  return hits;
+}
+
+async function writeCachedShards(entries, keepPaths) {
+  if ((!entries.length && (!keepPaths || !keepPaths.length)) || typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openSearchDb();
+    try {
+      if (!db.objectStoreNames.contains(IDB_STORE)) return;
+      const keep = keepPaths && keepPaths.length ? new Set(keepPaths) : null;
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IDB_STORE);
+        const now = Date.now();
+        for (let i = 0; i < entries.length; i++) {
+          const pair = entries[i];
+          if (pair && pair[0] && isValidShardMap(pair[1])) {
+            store.put({ savedAt: now, jobs: pair[1] }, pair[0]);
+          }
+        }
+        if (keep) {
+          const keysReq = store.getAllKeys();
+          keysReq.onsuccess = () => {
+            const keys = keysReq.result || [];
+            for (let i = 0; i < keys.length; i++) {
+              const key = keys[i];
+              if (typeof key === 'string' && !keep.has(key)) {
+                store.delete(key);
+              }
+            }
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Quota or private-browsing IndexedDB restrictions degrade silently.
+  }
+}
+
+async function fetchPartsWithCache(origin, paths, bypassCache, reqId, key, baseLoadedCount, totalCount) {
+  for (let i = 0; i < paths.length; i++) {
+    if (!PATH_RE.test(paths[i])) throw new Error('数据分片地址异常。');
+  }
+  const byPath = new Map();
+  const newlyFetched = [];
+  let cachedCount = 0;
+
+  if (!bypassCache && paths.length > 0) {
+    const cached = await readCachedShards(paths);
+    if (reqId !== latestInitReqId) return null;
+    for (let i = 0; i < paths.length; i++) {
+      const p = paths[i];
+      const hit = cached.get(p);
+      if (hit) {
+        byPath.set(p, hit);
+        cachedCount += 1;
+      }
+    }
+    if (cachedCount > 0 && totalCount > 1) {
+      self.postMessage({
+        type: 'progress',
+        reqId,
+        key,
+        loaded: baseLoadedCount + cachedCount,
+        total: totalCount,
+        cached: cachedCount,
+      });
+    }
+  }
+
+  const missing = [];
+  for (let i = 0; i < paths.length; i++) {
+    if (!byPath.has(paths[i])) missing.push(paths[i]);
+  }
+
+  let offset = 0;
+  while (offset < missing.length) {
+    const batchSize = (offset === 0 && missing.length > 1) ? 1 : 4;
+    const slice = missing.slice(offset, offset + batchSize);
     const batch = await Promise.all(slice.map(async (path) => {
-      if (!PATH_RE.test(path)) throw new Error('数据分片地址异常。');
       const res = await fetch(origin + path, { cache: 'force-cache' });
       if (!res.ok) throw new Error('数据分片读取失败，请刷新重试。');
-      return await res.json();
+      const part = await res.json();
+      if (!part || !isValidShardMap(part.jobs)) {
+        throw new Error('全文索引格式异常。');
+      }
+      return [path, part.jobs];
     }));
-    parts.push(...batch);
+    if (reqId !== latestInitReqId) return null;
+    for (let i = 0; i < batch.length; i++) {
+      byPath.set(batch[i][0], batch[i][1]);
+      newlyFetched.push(batch[i]);
+    }
+    offset += batchSize;
+    if (totalCount > 1) {
+      self.postMessage({
+        type: 'progress',
+        reqId,
+        key,
+        loaded: baseLoadedCount + byPath.size,
+        total: totalCount,
+        cached: cachedCount,
+      });
+    }
   }
-  return parts;
+
+  const orderedJobs = [];
+  for (let i = 0; i < paths.length; i++) {
+    orderedJobs.push(byPath.get(paths[i]));
+  }
+  return { orderedJobs, newlyFetched, cachedCount };
 }
 
 function runQuery(query) {
@@ -213,40 +377,163 @@ self.onmessage = async (event) => {
   if (!msg) return;
   if (msg.type === 'init') {
     const { reqId, key, origin, paths, meta, requiredIds } = msg;
+    const baseKey = msg.baseKey || '';
+    const keepPaths = Array.isArray(msg.keepPaths) ? msg.keepPaths : paths;
+    const initialBypassCache = Boolean(msg.bypassCache);
     latestInitReqId = reqId;
     try {
-      const parts = await fetchParts(origin, paths);
-      if (reqId !== latestInitReqId) return;
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        if (!part || !part.jobs || Array.isArray(part.jobs) || typeof part.jobs !== 'object') {
-          throw new Error('全文索引格式异常。');
+      const pathSet = new Set(paths);
+      let canExtend = Boolean(
+        !initialBypassCache &&
+        baseKey &&
+        baseKey === loadedBaseKey &&
+        ids.length === meta.length &&
+        loadedPaths.size > 0,
+      );
+      if (canExtend) {
+        for (const p of loadedPaths) {
+          if (!pathSet.has(p)) {
+            canExtend = false;
+            break;
+          }
         }
       }
-      const raw = Object.assign({}, ...parts.map((p) => p.jobs));
-      for (let i = 0; i < requiredIds.length; i++) {
-        if (typeof raw[requiredIds[i]] !== 'string') {
-          throw new Error('全文索引不完整，请点击刷新重试。');
+
+      if (canExtend) {
+        const deltaPaths = paths.filter((p) => !loadedPaths.has(p));
+        let attemptBypass = false;
+        let resolvedDelta = null;
+        while (true) {
+          const fetched = await fetchPartsWithCache(
+            origin,
+            deltaPaths,
+            attemptBypass,
+            reqId,
+            key,
+            loadedPaths.size,
+            paths.length,
+          );
+          if (!fetched || reqId !== latestInitReqId) return;
+          const deltaRaw = Object.assign({}, ...fetched.orderedJobs);
+          let missingReq = false;
+          for (let i = 0; i < requiredIds.length; i++) {
+            const rid = requiredIds[i];
+            const idx = idToIndex.get(rid);
+            if (idx === undefined) {
+              if (typeof deltaRaw[rid] !== 'string') { missingReq = true; break; }
+            } else if (pendingMeta.has(idx) && typeof deltaRaw[rid] !== 'string') {
+              missingReq = true;
+              break;
+            }
+          }
+          if (!missingReq) {
+            resolvedDelta = { fetched, deltaRaw };
+            break;
+          }
+          if (fetched.cachedCount > 0 && !attemptBypass) {
+            attemptBypass = true;
+            continue;
+          }
+          // Fall through to full reload if incremental extension somehow missed a required ID
+          resolvedDelta = null;
+          break;
+        }
+
+        if (resolvedDelta) {
+          const { fetched, deltaRaw } = resolvedDelta;
+          for (const [idx, entry] of pendingMeta.entries()) {
+            const extra = deltaRaw[ids[idx]];
+            if (typeof extra === 'string') {
+              docs[idx] = entry.prefix + ' ' + extra.toLowerCase() + ' ' + entry.suffix;
+              pendingMeta.delete(idx);
+            }
+          }
+          for (let i = 0; i < deltaPaths.length; i++) loadedPaths.add(deltaPaths[i]);
+          loadedKey = key;
+          lastKeywords = [];
+          lastIndices = null;
+          void writeCachedShards(fetched.newlyFetched, keepPaths);
+          const readyMsg = { type: 'ready', reqId, key, count: ids.length };
+          if (fetched.cachedCount > 0) readyMsg.cachedCount = fetched.cachedCount;
+          self.postMessage(readyMsg);
+          return;
         }
       }
+
+      let attemptBypass = initialBypassCache;
+      let resolved = null;
+      while (true) {
+        const fetched = await fetchPartsWithCache(
+          origin,
+          paths,
+          attemptBypass,
+          reqId,
+          key,
+          0,
+          paths.length,
+        );
+        if (!fetched || reqId !== latestInitReqId) return;
+        const raw = Object.assign({}, ...fetched.orderedJobs);
+        let missingReq = false;
+        for (let i = 0; i < requiredIds.length; i++) {
+          if (typeof raw[requiredIds[i]] !== 'string') {
+            missingReq = true;
+            break;
+          }
+        }
+        if (!missingReq) {
+          resolved = { fetched, raw };
+          break;
+        }
+        if (fetched.cachedCount > 0 && !attemptBypass) {
+          attemptBypass = true;
+          continue;
+        }
+        const err = new Error('全文索引不完整，请点击刷新重试。');
+        err.code = 'incomplete';
+        throw err;
+      }
+
       if (reqId !== latestInitReqId) return;
+      const { fetched, raw } = resolved;
       const nextIds = [];
       const nextDocs = [];
+      const nextIdToIndex = new Map();
+      const nextPendingMeta = new Map();
       for (let i = 0; i < meta.length; i++) {
         const entry = meta[i];
-        const extra = (raw[entry.id] || '').toLowerCase();
+        const rawVal = raw[entry.id];
         nextIds.push(entry.id);
-        nextDocs.push(entry.prefix + ' ' + extra + ' ' + entry.suffix);
+        nextIdToIndex.set(entry.id, i);
+        if (typeof rawVal === 'string') {
+          nextDocs.push(entry.prefix + ' ' + rawVal.toLowerCase() + ' ' + entry.suffix);
+        } else {
+          nextDocs.push(entry.prefix + '  ' + entry.suffix);
+          nextPendingMeta.set(i, { prefix: entry.prefix, suffix: entry.suffix });
+        }
       }
       ids = nextIds;
       docs = nextDocs;
+      idToIndex = nextIdToIndex;
+      pendingMeta = nextPendingMeta;
+      loadedPaths = new Set(paths);
+      loadedBaseKey = baseKey;
       loadedKey = key;
       lastKeywords = [];
       lastIndices = null;
-      self.postMessage({ type: 'ready', reqId, key, count: ids.length });
+      void writeCachedShards(fetched.newlyFetched, keepPaths);
+      const readyMsg = { type: 'ready', reqId, key, count: ids.length };
+      if (fetched.cachedCount > 0) readyMsg.cachedCount = fetched.cachedCount;
+      self.postMessage(readyMsg);
     } catch (err) {
       if (reqId !== latestInitReqId) return;
-      self.postMessage({ type: 'error', reqId, key, message: (err && err.message) ? err.message : '全文索引读取失败' });
+      self.postMessage({
+        type: 'error',
+        reqId,
+        key,
+        code: (err && err.code) ? err.code : 'error',
+        message: (err && err.message) ? err.message : '全文索引读取失败',
+      });
     }
     return;
   }

@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
-import { defaultFilters, filterJobs, getLifecycleStage, hasRecentJobChange, parseSalaryRange,
+import { defaultFilters, filterJobs, getLifecycleStage, hasRecentJobChange, isExpired, parseSalaryRange,
   mergeDuplicateOpportunities, duplicateSourceNames, UNKNOWN_SECTOR } from '../lib/jobs.ts';
 import { extractSalary } from '../lib/salary-display.ts';
 import { agendaEntries, defaultAgenda } from '../lib/agenda.ts';
@@ -17,13 +17,16 @@ export function auditBrowseIndex(directory) {
   const before = mergeDuplicateOpportunities(structuredClone(canonical));
   const after = browse.shards.flatMap(path => load(path).jobs);
   assert.equal(after.length, browse.count);
-  assert.deepEqual(after.map(j => j.id), before.map(j => j.id));
+  assert.equal(after.length, before.length);
+  const afterById = new Map(after.map(j => [j.id, j]));
+  assert.equal(afterById.size, before.length);
   const search = (paths) => Object.assign({}, ...paths.map(path => load(path).jobs));
   const originalText = search([snapshot.search_url, ...(snapshot.search_shards || [])]);
   const browsingText = search(browse.search_shards);
   const now = Date.parse(snapshot.generated_at);
   for (let i = 0; i < before.length; i++) {
-    const a = before[i], b = after[i];
+    const a = before[i], b = afterById.get(a.id);
+    assert.ok(b, `${a.id}: missing from browsing index`);
     assert.deepEqual(parseSalaryRange(b), parseSalaryRange(a), `${a.id}: salary filter`);
     assert.deepEqual(extractSalary(b), extractSalary(a), `${a.id}: salary display`);
     assert.deepEqual(duplicateSourceNames(b), duplicateSourceNames(a), `${a.id}: sources`);
@@ -47,9 +50,25 @@ export function auditBrowseIndex(directory) {
     assert.deepEqual(filterJobs(after, filters, {}, null, now).map(j => j.id), filterJobs(before, filters, {}, null, now).map(j => j.id), JSON.stringify(filters));
   const searchedBefore = before.map(j => ({ ...j, search_text: originalText[j.id] }));
   const searchedAfter = after.map(j => ({ ...j, search_text: browsingText[j.id] }));
-  for (const query of ['计算机', '财务', '银行', '长期招聘', '海信', '薪资', '面试', '软件 本科'])
-    assert.deepEqual(filterJobs(searchedAfter, { ...base, query }, {}, null, now).map(j => j.id),
-      filterJobs(searchedBefore, { ...base, query }, {}, null, now).map(j => j.id), query);
+  const activeText = Array.isArray(browse.active_search_shards) ? search(browse.active_search_shards) : null;
+  if (activeText) {
+    for (const b of after) {
+      if (!isExpired(b, now)) {
+        assert.equal(typeof activeText[b.id], 'string', `${b.id}: missing from active_search_shards`);
+      }
+    }
+  }
+  const searchedActive = activeText ? after.map(j => ({ ...j, search_text: activeText[j.id] || '' })) : null;
+  for (const query of ['计算机', '财务', '银行', '长期招聘', '海信', '薪资', '面试', '软件 本科']) {
+    const expectedIds = filterJobs(searchedBefore, { ...base, query }, {}, null, now).map(j => j.id);
+    assert.deepEqual(filterJobs(searchedAfter, { ...base, query }, {}, null, now).map(j => j.id), expectedIds, query);
+    if (searchedActive) {
+      assert.deepEqual(filterJobs(searchedActive, { ...base, query, showExpired: false }, {}, null, now).map(j => j.id),
+        expectedIds, `active_search_shards: ${query}`);
+    }
+    assert.deepEqual(filterJobs(searchedAfter, { ...base, query, showExpired: true }, {}, null, now).map(j => j.id),
+      filterJobs(searchedBefore, { ...base, query, showExpired: true }, {}, null, now).map(j => j.id), `showExpired: ${query}`);
+  }
   for (const city of ['全部城市', '济南', '青岛', '北京', '天津', '上海', '深圳', '成都'])
     assert.deepEqual(agendaEntries(after, {}, defaultAgenda(city), now).map(e => e.event), agendaEntries(before, {}, defaultAgenda(city), now).map(e => e.event), city);
   const metrics = (paths) => {

@@ -44,6 +44,7 @@
     "mengniu.zhiye.com": "蒙牛(?:集团|乳业)?",
     "wuxiapptec.zhiye.com": "药明康德(?:新药开发有限公司)?",
     "mindray.zhiye.com": "迈瑞(?:医疗|生物医疗电子股份有限公司)?",
-    "united-imaging.zhiye.com": "联影(?:医疗|集团)?"
+    "united-imaging.zhiye.com": "联影(?:医疗|集团)?",
+    "chery.zhiye.com": "奇瑞(?:汽车|控股集团)(?:股份有限公司|有限公司)?"
   }
 }

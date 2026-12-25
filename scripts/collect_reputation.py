@@ -24,7 +24,7 @@ from city_registry import cities_in_text
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://www.nowcoder.com'
 CHANNELS = ('discussion', 'interview')
-NORMALIZER_VERSION = 4
+NORMALIZER_VERSION = 5
 PROMO = re.compile(r'内推码|推荐码|加群|扫码|课程推广|\breferral\b|内推链接', re.I)
 FIRSTHAND = re.compile(
     r'(?:我|本人)(?:曾|之前|目前|现在)?(?:在|入职|加入|来到).{0,30}(?:工作|上班|实习|任职|待过|待了|呆了|干过|干了|[一二三四五六七八九十两半\d]+\s*(?:年|个月))|'
@@ -114,13 +114,33 @@ def signals_for(text):
     return signals
 
 
+_GENERIC_BRAND_STEMS = {
+    '中国', '国家', '中华', '人民', '山东', '北京', '上海', '广东', '江苏', '浙江',
+    '四川', '河南', '湖北', '湖南', '安徽', '福建', '河北', '陕西', '辽宁', '青岛', '济南',
+    '科技', '信息', '电子', '能源', '建设', '交通', '金融', '银行', '证券', '保险',
+    '投资', '控股', '实业', '发展', '医药', '生物', '汽车', '重工', '机械', '化工',
+}
+
+
+def _safe_brand_stems(names):
+    aliases = []
+    for raw in names:
+        name = (raw or '').strip()
+        if len(name) >= 2 and name not in aliases:
+            aliases.append(name)
+        stem = re.sub(r'(?:科技)?集团(?:有限公司|股份有限公司)?$|控股(?:集团)?(?:有限公司|股份有限公司)?$', '', name).strip()
+        if len(stem) >= 2 and stem != name and stem not in _GENERIC_BRAND_STEMS and stem not in aliases:
+            aliases.append(stem)
+    return aliases
+
+
 def attribution_for(title, text, names):
     # Only firsthand clauses explicitly naming this employer can support scores.
     # Comparisons and transitions are retained for review, never assigned by tag.
     combined = title + '。' + text
     if re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
         return 'uncertain'
-    aliases = [name for name in names if len(name) >= 2]
+    aliases = _safe_brand_stems(names)
     if (
         not QUESTION.search(title)
         and any(name in title for name in aliases)

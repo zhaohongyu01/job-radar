@@ -69,7 +69,7 @@ class QualityTests(unittest.TestCase):
             state, report = c.collect(CONFIG, state, p, 30, 30)
             self.assertEqual(report['attempted'], 1)
             self.assertEqual(report['cached'], 5)
-            self.assertEqual(state['enterprises']['1']['normalizer_version'], 4)
+            self.assertEqual(state['enterprises']['1']['normalizer_version'], c.NORMALIZER_VERSION)
             self.assertEqual(state['enterprises']['2']['channels'], previous)
             _, report = c.collect(CONFIG, state, p, 30, 30)
             self.assertEqual(report['attempted'], 0)
@@ -152,6 +152,10 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(c.attribution_for('综合评价', '作为示例科技在职员工，整体氛围很好。', ['示例科技']), 'target')
         self.assertEqual(c.attribution_for('示例科技工作强度真实体验', '平时很少加班，双休稳定。', ['示例科技']), 'target')
         self.assertEqual(c.attribution_for('想入职示例科技', '听说入职示例科技两年了涨薪快吗？', ['示例科技']), 'uncertain')
+        # Safe brand stem stripping recovers group short names (e.g. 牧原集团 -> 牧原) while blocking generic stems
+        self.assertEqual(c.attribution_for('牧原入职体验', '最近入职了牧原，整体管理规范。', ['牧原食品股份有限公司', '牧原集团']), 'target')
+        self.assertEqual(c.attribution_for('小米工作感受', '我在小米工作了两年，团队氛围不错。', ['小米集团']), 'target')
+        self.assertEqual(c.attribution_for('中国入职体验', '我在中国工作了两年。', ['中国集团']), 'uncertain')
 
         # 3. extract_platform_score extracts numeric platform score when present in SSR state
         state = c.extract_state(document())

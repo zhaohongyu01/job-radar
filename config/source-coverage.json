@@ -1472,6 +1472,54 @@
       "cities": [],
       "scope": "national_supplement",
       "connected": true
+    },
+    {
+      "source_id": "ccccltd-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "ccccltd-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "xdf-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "xdf-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "chery-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
+    },
+    {
+      "source_id": "chery-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": [],
+      "scope": "national_supplement",
+      "connected": true
     }
   ],
   "planned": [

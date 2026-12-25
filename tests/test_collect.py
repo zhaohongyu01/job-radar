@@ -60,6 +60,8 @@ class CollectionTests(unittest.TestCase):
             'sunwoda-social', 'h3c-social', 'mengniu-campus', 'mengniu-social',
             'wuxiapptec-campus', 'wuxiapptec-social', 'mindray-campus', 'mindray-social',
             'united-imaging-campus', 'united-imaging-social',
+            'ccccltd-campus', 'ccccltd-social', 'xdf-campus', 'xdf-social',
+            'chery-campus', 'chery-social',
         ):
             self.assertIn(sid, c.source_pack_ids('large-enterprises'))
         self.assertIn('sdnu-graduate-talks', c.source_pack_ids('universities-b'))
@@ -3100,6 +3102,21 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(c.domestic_status(['工作地点：青岛市市南区香港中路'], []), 'domestic')
         self.assertEqual(c.domestic_status(['工作地点：海南省·昌江黎族自治县'], []), 'domestic')
         self.assertEqual(c.domestic_status(['工作地点：北京、越南'], ['北京']), 'mixed')
+
+    def test_sdei_deleted_position_code_500_raises_system_error_before_short_check(self):
+        qust = next(s for s in c.SOURCES if s['id'] == 'qust-positions')
+        item = {
+            'url': 'https://school.gxjy.sdei.edu.cn/qust/school/companyissueinfo/edit1/40213',
+            'title': '示例单位 · 工程师',
+            'kind': '具体岗位',
+            'structured': {},
+        }
+        with self.assertRaises(c.SdeiDetailSystemError):
+            c.parse_sdei_position_detail('{"msg":null,"code":500}', item, qust)
+        # Ordinary short HTML without code:500 still raises plain ValueError
+        with self.assertRaises(ValueError) as ctx:
+            c.parse_sdei_position_detail('<html>短页</html>', item, qust)
+        self.assertNotIsInstance(ctx.exception, c.SdeiDetailSystemError)
 
 
 if __name__=='__main__': unittest.main()

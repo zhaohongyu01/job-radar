@@ -587,6 +587,42 @@ SOURCES.extend([
      'institution': '联影医疗', 'default_type': '社招', 'pack': 'large-enterprises',
      'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
      'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'ccccltd-campus', 'name': '中国交建 · 校园招聘',
+     'url': 'https://zhaopin.ccccltd.cn/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '340476d4-bd6b-48f8-a4d3-f6d70344c92b', 'business_type': '2',
+     'institution': '中国交建', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['国企'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'ccccltd-social', 'name': '中国交建 · 社会招聘',
+     'url': 'https://zhaopin.ccccltd.cn/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': '340476d4-bd6b-48f8-a4d3-f6d70344c92b', 'business_type': '1',
+     'institution': '中国交建', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['国企'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'xdf-campus', 'name': '新东方 · 校园招聘',
+     'url': 'https://zhaopin.xdf.cn/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': '7c3dc067-fa3c-49bb-b8fc-d23e09039a6a', 'business_type': '2',
+     'institution': '新东方', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'xdf-social', 'name': '新东方 · 社会招聘',
+     'url': 'https://zhaopin.xdf.cn/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': '7c3dc067-fa3c-49bb-b8fc-d23e09039a6a', 'business_type': '1',
+     'institution': '新东方', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'chery-campus', 'name': '奇瑞汽车 · 校园招聘',
+     'url': 'https://chery.zhiye.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'b07b2c9f-28e3-41f2-b9f3-55bb9142d8bb', 'business_type': '2', 'page_size': 1000,
+     'institution': '奇瑞汽车', 'default_type': '校招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['国企', '企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'chery-social', 'name': '奇瑞汽车 · 社会招聘',
+     'url': 'https://chery.zhiye.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'b07b2c9f-28e3-41f2-b9f3-55bb9142d8bb', 'business_type': '1', 'page_size': 1000,
+     'institution': '奇瑞汽车', 'default_type': '社招', 'pack': 'large-enterprises',
+     'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['国企', '企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
 ])
 # Keep the source registry self-describing.  The UI can show these fields and
 # future city source packs can select them without changing the collector's
@@ -1405,8 +1441,9 @@ def inline_detail(values, sections=()):
     return '<div id="zoom">' + ''.join(parts) + '</div>'
 
 
-def zhiye_jobs_list(source, page, page_size=500):
+def zhiye_jobs_list(source, page, page_size=None):
     """Read public jobs from the official Beisen/Zhiye recruitment portal API."""
+    page_size = int(page_size or source.get('page_size') or 500)
     origin = urllib.parse.urlunsplit((*urllib.parse.urlsplit(source['url'])[:2], '', '', ''))
     endpoint = origin + '/api/Jobad/GetJobAdPageList'
     display_fields = [
@@ -1752,12 +1789,12 @@ def qdhrss_list(html, base):
 OVERSEAS_LOCATION_PATTERN = re.compile(
     r'海外|国外|境外|境外地区|海外地区|港澳台?地区|'
     r'香港(?![东南西北中]?[路街巷道])|澳门(?![东南西北中]?[路街巷道])|台湾(?![东南西北中]?[路街巷道])|'
-    r'美国|加拿大|墨西哥|巴西|阿根廷|智利|秘鲁|哥伦比亚|委内瑞拉|厄瓜多尔|巴拿马|'
+    r'美国|加拿大|墨西哥|巴西|阿根廷|智利|秘鲁|哥伦比亚|委内瑞拉|厄瓜多尔|巴拿马|尼加拉瓜|'
     r'英国|德国|法国|意大利|西班牙|葡萄牙|荷兰|比利时|瑞士|瑞典|挪威|丹麦|芬兰|波兰|捷克|斯洛伐克|匈牙利|奥地利|希腊|爱尔兰|罗马尼亚|保加利亚|塞尔维亚|乌克兰|俄罗斯|白俄罗斯|塞浦路斯|土耳其|'
     r'日本|韩国|新加坡|马来西亚|泰国|越南|印度尼西亚|印尼|菲律宾|缅甸|柬埔寨|老挝|文莱|印度|巴基斯坦|孟加拉(?:国)?|斯里兰卡|尼泊尔|(?<!内)蒙古(?:国)?|'
     r'哈萨克斯坦|乌兹别克斯坦|吉尔吉斯斯坦|塔吉克斯坦|'
     r'阿联酋|迪拜|沙特(?:阿拉伯)?|卡塔尔|科威特|阿曼|巴林|以色列|约旦|伊拉克|伊朗|'
-    r'埃及|摩洛哥|阿尔及利亚|突尼斯|南非|尼日利亚|肯尼亚|埃塞俄比亚|坦桑尼亚|加纳|安哥拉|赞比亚|津巴布韦|刚果|几内亚|利比里亚|马达加斯加|'
+    r'埃及|摩洛哥|阿尔及利亚|突尼斯|南非|尼日利亚|肯尼亚|埃塞俄比亚|坦桑尼亚|加纳|安哥拉|赞比亚|津巴布韦|刚果|几内亚|利比里亚|塞内加尔|马达加斯加|'
     r'澳大利亚|澳洲|新西兰|东南亚|中东|北美|南美|拉美|欧洲|非洲|亚太地区|欧美'
 )
 DOMESTIC_LOCATION_PATTERN = re.compile(
@@ -2198,11 +2235,15 @@ def _sdei_listing_deadline_line(structured):
     return '报名截止：' + str(value).replace('T', ' ') if value else ''
 
 
+class SdeiDetailSystemError(ValueError):
+    """Raised when SDEI returns an explicit JSON code:500 stub for a deleted/broken position."""
+
+
 def parse_sdei_position_detail(html, item, source):
+    if html and ('{"code":500}' in html or ('"code":500' in html and len(html.strip()) < 200) or '{"msg":null' in html):
+        raise SdeiDetailSystemError('详情页返回系统错误；无法访问')
     if not html or len(html.strip()) < 80:
         raise ValueError('详情页内容为空或过短；无法访问')
-    if '{"code":500}' in html or '{"msg":null' in html:
-        raise ValueError('详情页返回系统错误；无法访问')
     if re.search(r'<(?:h1|h2|div|p)[^>]*>(?:请登录|统一身份认证|登录后查看|用户登录)<', html):
         raise ValueError('详情页需要登录，求职者无法直接查看')
     if html.strip().startswith('<div id="zoom">列表') or '<div id="zoom">列表职责</div>' in html:
@@ -5576,9 +5617,17 @@ def run(args):
                 else:
                     status['errors'].append({'url':item['url'],'reason':reason})
                     add_list_fallback(item, missing_detail=missing or isinstance(error, EmptyAnnouncement))
-                # Missing backlog URLs are isolated. Repeated 404s from the
-                # current list can still indicate a broken adapter.
-                return not (item.get('is_probe') or (missing_known and item['url'] not in inventory_urls))
+                # Missing backlog URLs and SDEI deleted-position code:500 stubs are
+                # isolated so historical dead records cannot trip the circuit breaker
+                # and starve valid positions behind them.
+                sdei_dead_backlog = isinstance(error, SdeiDetailSystemError) and item['url'] not in inventory_urls
+                if sdei_dead_backlog and int(item.get('detail_failures') or 0) >= 3:
+                    queued_by_url.pop(item['url'], None)
+                    if item.get('url') in prior_pending_urls:
+                        expired_pruned_urls.add(item['url'])
+                    status['unavailable_details'] = status.get('unavailable_details', 0) + 1
+                    return False
+                return not (item.get('is_probe') or sdei_dead_backlog or (missing_known and item['url'] not in inventory_urls))
 
             def record_detail_success(future, item):
                 status['detail_attempted'] = status.get('detail_attempted', 0) + 1

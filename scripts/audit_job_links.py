@@ -85,10 +85,13 @@ def fetch_page(url):
         return 0, '', 'network'
 
 
+_CUSTOM_ZHIYE_HOSTS = {'jobs.hisense.com', 'zhaopin.ccccltd.cn', 'zhaopin.xdf.cn'}
+
+
 def check_dynamic_detail(url, title):
     # This is the public read-only request made by the Zhiye job detail page.
     parsed = urlsplit(url)
-    if parsed.scheme != 'https' or not (parsed.hostname.endswith('.zhiye.com') or parsed.hostname == 'jobs.hisense.com'):
+    if parsed.scheme != 'https' or not (parsed.hostname.endswith('.zhiye.com') or parsed.hostname in _CUSTOM_ZHIYE_HOSTS):
         return None
     category = {'/social/detail': 1, '/campus/detail': 2}.get(parsed.path)
     jid = parse_qs(parsed.query).get('jobAdId', [''])[0]

@@ -11,6 +11,7 @@ import { formatMonthlyK } from '@/lib/employer-catalog';
 import { buildGroupRoleItems } from '@/lib/grouping';
 import type { GroupRoleItem, JobGroup } from '@/lib/grouping';
 import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
+import { classifyJobMajorTier } from '@/lib/job-major-matcher';
 import { report } from '@/lib/rum';
 import {
   cardChangeAlert,
@@ -218,6 +219,19 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
     const { activeChannel } = applyActiveChannel(item, null);
     const { url: effectiveApplyUrl, label: effectiveApplyLabel } = announcementAction(item, activeChannel);
     const hasDirectApply = Boolean(activeChannel.applicationUrl && effectiveApplyUrl);
+    const majorQuery = (filters.major || '').trim();
+    const majorTier =
+      majorQuery && (filters.includeUnlimitedMajor || filters.includeUnstatedMajor)
+        ? classifyJobMajorTier(item, majorQuery)
+        : 'none';
+    const majorBadge =
+      majorTier === 'direct'
+        ? { label: '专业对口', tone: 'is-direct' }
+        : majorTier === 'unlimited'
+          ? { label: '专业不限', tone: 'is-unlimited' }
+          : majorTier === 'unstated'
+            ? { label: '综合简章', tone: 'is-unstated' }
+            : null;
 
     const summary = cardSummaryFor(item);
     const rawExcerpt = sanitizeDisplayExcerpt(summary.text);
@@ -251,6 +265,9 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
               <HighlightText text={roleItem.cleanRole} query={filters.query} />
             </button>
             {roleItem.isBrochure && <span className="opp-group-badge is-muted">简章</span>}
+            {majorBadge && (
+              <span className={`opp-major-tier-badge ${majorBadge.tone}`}>{majorBadge.label}</span>
+            )}
             {changeAlert && (
               <span className={`opp-alert ${changeAlert.tone === 'warning' ? 'is-warning' : ''}`}>
                 {changeAlert.text}

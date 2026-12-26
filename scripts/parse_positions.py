@@ -581,7 +581,7 @@ def enrich_job_with_positions(job: Dict[str, Any], positions: List[Dict[str, Any
         all_majors.extend(p.get('majors', []))
     distinct_majors = list(dict.fromkeys(all_majors))
     if distinct_majors:
-        job['majors'] = distinct_majors[:12]
+        job['majors'] = distinct_majors[:60]
 
     # Location enrichment from positions
     cities = list(job.get('cities') or [])

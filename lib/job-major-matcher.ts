@@ -177,7 +177,7 @@ const MAJOR_FAMILY_RULES: readonly MajorFamilyRule[] = [
     ],
     concreteExactTokens: ['财务', '财政'],
     umbrellaSubstrings: ['财经', '财会', '财务类', '财政学类'],
-    broadUmbrellaSubstrings: ['经济管理', '经管', '工商管理类', '管理学类', '管理类', '商科'],
+    broadUmbrellaSubstrings: ['经济管理', '经管', '经济学类', '经济类', '工商管理类', '管理学类', '管理类', '商科'],
     broadUmbrellaExactTokens: ['管理', '管理学', '工商管理'],
     offTrackRolePattern: FINANCE_ACCOUNTING_OFF_TRACK_ROLE_RE,
     roleKeywords: [
@@ -353,7 +353,7 @@ const MAJOR_FAMILY_RULES: readonly MajorFamilyRule[] = [
       'cfa',
       'frm',
     ],
-    summaryHint: '已关联可投范围：金融/金工/金融科技/投资/保险/经济 · 金融/财经/经济/经管类及投研风控资金银行券商岗',
+    summaryHint: '已关联可投范围：金融/金工/金融科技/投资/保险/经济/财务管理 · 金融/财经/经济/经管类及投研风控资金财务银行券商岗',
     concreteSubstrings: [
       '金融',
       '投资学',
@@ -367,12 +367,14 @@ const MAJOR_FAMILY_RULES: readonly MajorFamilyRule[] = [
       '数字经济',
       '财政学',
       '税收',
+      '财务管理',
+      '财会',
       '经济统计',
       '国际经济与贸易',
       'cfa',
       'frm',
     ],
-    concreteExactTokens: ['投资', '保险', '经济', '财政'],
+    concreteExactTokens: ['投资', '保险', '经济', '财政', '财务'],
     umbrellaSubstrings: [
       '金融类',
       '金融学类',
@@ -429,12 +431,22 @@ const MAJOR_FAMILY_RULES: readonly MajorFamilyRule[] = [
       '资金主管',
       '资金岗',
       '司库',
+      '财务',
       '财务分析',
+      '财务管理',
+      '财务专员',
+      '财务主管',
+      '财务经理',
+      '财务岗',
+      '财务会计',
       '经营分析',
       '财务管培',
       '财经管培',
       '金融管培',
       '预算管理',
+      '成本管理',
+      '审计',
+      '税务',
       '内控',
       '国际结算',
       '清算结算',
@@ -1486,21 +1498,27 @@ const UNLIMITED_INLINE_RE =
   /(?:专业不限|不限专业|不限所学专业|无专业限制|(?:专业要求|需求专业|所学专业|招聘专业|专业范围|专业类别|专业条件|专业)\s*[:：]\s*(?:不限|无限制|均可|不限专业|专业不限)(?=$|[\s，,。；;（()）\n]))/;
 
 const INLINE_MAJOR_LABEL_RE =
-  /(?:^|[\n；;。！!？?｜|•·*◆●])\s*(?:\(?[一二三四五六七八九十\d]+[、.．)）]\s*)?【?\s*(?:专业要求|需求专业|所学专业|招聘专业|专业范围|专业方向|专业类别|学科专业|专业条件|专业背景|对口专业|专业)\s*】?\s*(?:[:：]|(?:为|是|限|包括)(?![^\n。；;]{0,6}[:：]))\s*([^\n。！!？?]{2,180})/g;
+  /(?:^|[\n；;。！!？?｜|•·*◆●])\s*(?:\(?[一二三四五六七八九十\d]+[、.．)）]\s*)?【?\s*(?:专业要求|专业需求|需求专业|所学专业|招聘专业|专业范围|专业方向|专业类别|学科专业|专业条件|专业背景|对口专业|专业)\s*】?\s*(?:[:：]|(?:为|是|限|包括)(?![^\n。；;]{0,6}[:：]))\s*([^\n。！!？?]{2,180})/g;
 
 const MULTILINE_MAJOR_BLOCK_RE =
-  /(?:^|\n)\s*[*◆●•·-]?\s*(?:【\s*(?:校招岗位及)?(?:专业要求|需求专业|所学专业|招聘专业|专业范围|专业类别)\s*】|(?:专业要求|需求专业|所学专业|招聘专业)\s*[:：]?)\s*\n((?:[^\n]{2,160}\n?){1,6})/g;
+  /(?:^|\n)\s*[*◆●•·-]?\s*(?:【\s*(?:校招岗位及)?(?:专业要求|专业需求|需求专业|所学专业|招聘专业|专业范围|专业类别)\s*】|(?:专业要求|专业需求|需求专业|所学专业|招聘专业)\s*[:：]?)\s*\n((?:[^\n]{2,180}\n?){1,24})/g;
+
+const TABULAR_MAJOR_BLOCK_RE =
+  /(?:职位名称|岗位名称|招聘岗位|岗位类别|岗位方向)[^\n]{0,40}(?:专业要求|专业需求|需求专业|所学专业|招聘专业|相关专业)[^\n]*\n?((?:[^\n]{2,260}\n?){1,24})/g;
 
 const BLOCK_STOP_LINE_RE =
-  /^\s*[*◆●•·-]?\s*【?\s*(?:招聘信息|职位描述|岗位职责|工作职责|工作内容|任职要求|任职资格|招聘条件|应聘条件|报名条件|基本条件|福利待遇|公司福利|薪酬福利|薪资待遇|薪资|投递方式|报名方式|应聘方式|联系方式|公司简介|单位简介|企业简介|关于我们|注意事项)/;
+  /^\s*[*◆●•·l-]?\s*【?\s*(?:招聘信息|职位描述|岗位职责|工作职责|工作内容|任职要求|任职资格|招聘条件|应聘条件|报名条件|基本条件|福利待遇|公司福利|薪酬福利|薪资待遇|薪资|工作地点|投递方式|报名方式|应聘方式|联系方式|公司简介|单位简介|企业简介|关于我们|注意事项)/;
 
 const RELATED_MAJOR_SUFFIX_RE =
-  /([A-Za-z\u4e00-\u9fa5/／、，,\s&＆（）()与及和或]{2,100}?)(?:及相关专业|相关专业|类相关专业|等专业|类等专业|类专业|专业优先|专业毕业|专业应届|方向专业)(?!知识|技能|能力|水平|素养|术语|软件|工具|标准|法规|制度|培训|实务|人员|人士|人才|技术职务|资格|考试|认证|工作)/g;
+  /([A-Za-z\u4e00-\u9fa5/／、，,\s&＆（）()与及和或]{2,120}?)(?:及相关专业|相关专业|类相关专业|等专业|类等专业|类专业|专业优先|专业毕业|专业应届|方向专业)(?!知识|技能|能力|水平|素养|术语|软件|工具|标准|法规|制度|培训|实务|人员|人士|人才|技术职务|资格|考试|认证|工作)/g;
 
 const SAMPLE_POSITIONS_LINE_RE =
-  /(?:^|\n)\s*(?:招聘岗位|需求岗位|热招岗位|招募岗位|校招岗位)\s*[:：]\s*([^\n。]{2,140})/g;
+  /(?:^|\n)\s*(?:招聘岗位|需求岗位|热招岗位|招募岗位|校招岗位|招聘方向|岗位方向|招募方向)\s*[:：]\s*([^\n。]{2,200})/g;
 
-export const MAX_EXTRACTED_MAJORS = 20;
+const DIRECTION_BULLET_RE =
+  /([\u4e00-\u9fa5A-Za-z]{2,14}(?:方向|管培生|专员|工程师|助理|经理|岗))(?=\s|$|[、，,；;])/g;
+
+export const MAX_EXTRACTED_MAJORS = 60;
 
 export function isUnlimitedMajorText(text: string): boolean {
   const trimmed = text.trim();
@@ -1583,7 +1601,7 @@ function collectValidMajorsFromChunk(chunk: string, out: Set<string>): void {
  */
 export function extractProseMajorsFromText(rawText: string): string[] {
   if (!rawText) return [];
-  const text = rawText.slice(0, 12000);
+  const text = rawText.slice(0, 24000);
   if (!text.includes('专业') && !text.includes('学历')) return [];
 
   const extracted = new Set<string>();
@@ -1613,6 +1631,19 @@ export function extractProseMajorsFromText(rawText: string): string[] {
   }
 
   if (extracted.size < MAX_EXTRACTED_MAJORS) {
+    TABULAR_MAJOR_BLOCK_RE.lastIndex = 0;
+    while ((match = TABULAR_MAJOR_BLOCK_RE.exec(text)) !== null) {
+      const lines = match[1].split('\n');
+      for (const line of lines) {
+        if (BLOCK_STOP_LINE_RE.test(line)) break;
+        collectValidMajorsFromChunk(line, extracted);
+        if (extracted.size >= MAX_EXTRACTED_MAJORS) break;
+      }
+      if (extracted.size >= MAX_EXTRACTED_MAJORS) break;
+    }
+  }
+
+  if (extracted.size < MAX_EXTRACTED_MAJORS) {
     RELATED_MAJOR_SUFFIX_RE.lastIndex = 0;
     while ((match = RELATED_MAJOR_SUFFIX_RE.exec(text)) !== null) {
       const prefix = match[1];
@@ -1630,8 +1661,8 @@ const ROLE_TOKEN_SUFFIX_RE =
   /(?:岗|员|师|生|经理|主管|助理|顾问|代表|专家|总监|主任|方向|类|出纳|会计|法务|财务|审计|税务|编辑|记者|翻译|客服|柜员|策划|运营|人事|行政|采购)$/;
 
 export function extractProseSamplePositions(rawText: string): string[] {
-  if (!rawText || !rawText.includes('岗位')) return [];
-  const text = rawText.slice(0, 6000);
+  if (!rawText || (!rawText.includes('岗位') && !rawText.includes('方向') && !rawText.includes('职位'))) return [];
+  const text = rawText.slice(0, 16000);
   const found = new Set<string>();
   SAMPLE_POSITIONS_LINE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1649,7 +1680,22 @@ export function extractProseSamplePositions(rawText: string): string[] {
         ROLE_TOKEN_SUFFIX_RE.test(cleaned)
       ) {
         found.add(cleaned);
-        if (found.size >= 10) return Array.from(found);
+        if (found.size >= 24) return Array.from(found);
+      }
+    }
+  }
+  if (found.size < 12 && /(?:招聘方向|招募方向|岗位方向|核心方向|职位名称)/.test(text)) {
+    DIRECTION_BULLET_RE.lastIndex = 0;
+    while ((match = DIRECTION_BULLET_RE.exec(text)) !== null) {
+      const candidate = match[1].trim();
+      if (
+        candidate.length >= 4 &&
+        candidate.length <= 16 &&
+        !DISQUALIFYING_MAJOR_TOKEN_RE.test(candidate) &&
+        !/^(?:招聘方向|岗位方向|专业方向|发展方向|研究方向|业务方向)$/.test(candidate)
+      ) {
+        found.add(candidate);
+        if (found.size >= 24) break;
       }
     }
   }
@@ -1948,6 +1994,12 @@ function singleProfileMatchesPosition(
       }
     }
     if (
+      roleTitleMatchesSubProfile(roleTexts, sub) &&
+      explicitMajors.some((m) => /^(?:经济学?类?|金融学?类?|贸易|财政|税务|统计)$/.test(m.trim()))
+    ) {
+      return true;
+    }
+    if (
       unlimitedItems.length > 0 &&
       (Boolean(options?.includeUnlimited) || roleTitleMatchesSubProfile(roleTexts, sub))
     ) {
@@ -2077,6 +2129,12 @@ function singleProfileMatchesJob(
       }
     }
     if (
+      roleTitleMatchesSubProfile(roleTexts, sub, isBankBrokerageSector) &&
+      explicitMajors.some((m) => /^(?:经济学?类?|金融学?类?|贸易|财政|税务|统计)$/.test(m.trim()))
+    ) {
+      return true;
+    }
+    if (
       job.kind === '招聘公告' &&
       samplePositionsCount >= 2 &&
       roleTitleMatchesSubProfile(roleTexts, sub, isBankBrokerageSector)
@@ -2166,4 +2224,142 @@ export function jobMatchesMajor(job: Job, rawQuery: string, options?: MajorMatch
       options,
     ),
   );
+}
+
+export type MajorMatchTier = 'direct' | 'unlimited' | 'unstated' | 'none';
+
+/**
+ * Classifies how strongly a job matches the active major query so UI can sort
+ * direct matches first, show transparent tier badges, and power 3-tier scope bars.
+ */
+export function classifyJobMajorTier(job: Job, rawQuery: string): MajorMatchTier {
+  const profile = resolveJobMajorProfile(rawQuery);
+  if (!profile.active) return 'none';
+
+  const positions = job.positions?.length
+    ? job.positions
+    : job.position_matches?.length
+      ? job.position_matches
+      : null;
+
+  if (positions) {
+    if (
+      positions.some((p) =>
+        positionMatchesMajor(p, rawQuery, { includeUnlimited: false, includeUnstatedNotices: false }),
+      )
+    ) {
+      return 'direct';
+    }
+    if (
+      positions.some((p) =>
+        positionMatchesMajor(p, rawQuery, { includeUnlimited: true, includeUnstatedNotices: false }),
+      )
+    ) {
+      return 'unlimited';
+    }
+    if (
+      job.kind === '招聘公告' &&
+      positions.some((p) =>
+        positionMatchesMajor(p, rawQuery, { includeUnlimited: true, includeUnstatedNotices: true }),
+      )
+    ) {
+      return 'unstated';
+    }
+    return 'none';
+  }
+
+  if (jobMatchesMajor(job, rawQuery, { includeUnlimited: false, includeUnstatedNotices: false })) {
+    return 'direct';
+  }
+  if (jobMatchesMajor(job, rawQuery, { includeUnlimited: true, includeUnstatedNotices: false })) {
+    return 'unlimited';
+  }
+  if (jobMatchesMajor(job, rawQuery, { includeUnlimited: true, includeUnstatedNotices: true })) {
+    return 'unstated';
+  }
+  return 'none';
+}
+
+export interface QuickMajorOption {
+  label: string;
+  value: string;
+}
+
+/** Non-overlapping discipline-level quick major pills; clicking toggles multi-select union (OR). */
+export const QUICK_MAJOR_OPTIONS: readonly QuickMajorOption[] = [
+  { label: '计算机/软件', value: '计算机' },
+  { label: '电子/通信', value: '电子信息' },
+  { label: '电气/自动化', value: '电气' },
+  { label: '机械/制造', value: '机械' },
+  { label: '化工/材料', value: '化工' },
+  { label: '土木/建筑', value: '土木' },
+  { label: '财会/评估', value: '会计' },
+  { label: '金融/经济', value: '金融' },
+  { label: '管理/人力', value: '管理' },
+  { label: '法学', value: '法学' },
+  { label: '汉语言/新传', value: '汉语言' },
+] as const;
+
+export const RELATED_MAJOR_COMPANIONS: Readonly<Record<string, readonly QuickMajorOption[]>> = {
+  会计: [
+    { label: '金融/经济', value: '金融' },
+    { label: '管理/人力', value: '管理' },
+  ],
+  资产评估: [
+    { label: '金融/经济', value: '金融' },
+    { label: '管理/人力', value: '管理' },
+  ],
+  金融: [
+    { label: '财会/评估', value: '会计' },
+    { label: '经济学', value: '经济学' },
+  ],
+  经济学: [
+    { label: '金融/经济', value: '金融' },
+    { label: '财会/评估', value: '会计' },
+  ],
+  机械: [
+    { label: '计算机/软件', value: '计算机' },
+    { label: '电气/自动化', value: '电气' },
+  ],
+  电气: [
+    { label: '电子/通信', value: '电子信息' },
+    { label: '计算机/软件', value: '计算机' },
+  ],
+  电子信息: [
+    { label: '计算机/软件', value: '计算机' },
+    { label: '电气/自动化', value: '电气' },
+  ],
+  计算机: [
+    { label: '电子/通信', value: '电子信息' },
+    { label: '数学/统计', value: '数学' },
+  ],
+  土木: [{ label: '管理/工程管理', value: '管理' }],
+  化工: [{ label: '生物/医药', value: '生物' }],
+  法学: [
+    { label: '财会/审计', value: '会计' },
+    { label: '管理/人力', value: '管理' },
+  ],
+  管理: [
+    { label: '财会/评估', value: '会计' },
+    { label: '金融/经济', value: '金融' },
+  ],
+  汉语言: [{ label: '管理/行政', value: '管理' }],
+};
+
+export function parseMajorTerms(raw: string): string[] {
+  return (raw || '')
+    .split(/[\s,，、;/／]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function toggleMajorTerm(raw: string, term: string): string {
+  const target = term.trim();
+  if (!target) return raw;
+  const terms = parseMajorTerms(raw);
+  const exists = terms.some((t) => t.toLowerCase() === target.toLowerCase());
+  const next = exists
+    ? terms.filter((t) => t.toLowerCase() !== target.toLowerCase())
+    : [...terms, target];
+  return next.join('、');
 }

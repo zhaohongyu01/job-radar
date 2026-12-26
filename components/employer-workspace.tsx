@@ -15,7 +15,7 @@ import { buildEmployerCatalog } from '@/lib/employer-catalog';
 
 const EmployerDrawer = lazy(() => import('./employer-drawer'));
 type SaveResult = { ok: boolean; message?: string };
-type CatalogRegistration = { jobs: Job[]; onDetail: (job: Job) => void; onOpenEmployer?: () => void; complete: boolean };
+type CatalogRegistration = { jobs: Job[]; onDetail: (job: Job) => void; onOpenEmployer?: () => void; complete: boolean; selectedMajor?: string };
 type Workspace = { records: EmployerRecords; open: (job: Job) => void; openById: (id: string) => void;
   saveRecord: (id: string, patch: EmployerPatch, expected?: EmployerRecord, overwrite?: boolean) => Promise<SaveResult>;
   reputation: ReturnType<typeof useReputation>;
@@ -114,6 +114,7 @@ export function EmployerWorkspace({ children }: { children: ReactNode }) {
     {selection && <Suspense fallback={open ? <output className="toast">正在打开企业口碑…</output> : null}>
       <EmployerDrawer key={selection.profile.id} profile={selection.profile} open={open}
         jobs={catalog.get(selection.profile.id)?.jobs || [selection.job]} now={reputation.now} complete={registration.complete && catalog.has(selection.profile.id)}
+        selectedMajor={registration.selectedMajor}
         onDetail={job => { setRequestedId(null); registration.onDetail(job); }}
         onClose={() => {
           if (typeof window !== 'undefined' && window.history.state?.overlay === 'employer') {

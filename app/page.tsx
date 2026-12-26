@@ -27,8 +27,12 @@ import {
   selectedWorkCities,
   workCitiesLabel,
   parseSalaryRange,
+  salaryThreshold,
+  UNKNOWN_SECTOR,
 } from '@/lib/jobs';
 import { assessOpportunityValidity } from '@/lib/opportunity-validity';
+import { classifyJobMajorTier, jobMatchesMajor } from '@/lib/job-major-matcher';
+import { matchesEducationRequirement, positionMatches } from '@/lib/eligibility';
 import type { Job, Filters, Snapshot } from '@/lib/jobs';
 import { restoreBrowsing } from '@/lib/browsing';
 import { buildGroupNavigationIds, groupJobs, resolveGroupedPageForJob } from '@/lib/grouping';
@@ -339,12 +343,13 @@ function HomeContent() {
     registerEmployerCatalog({
       jobs: allJobs,
       complete: employerCatalogReady,
+      selectedMajor: filters.major || '',
       onDetail: (job) => {
         void openDetail(job);
       },
       onOpenEmployer: dismissDetailSilently,
     });
-  }, [allJobs, openDetail, dismissDetailSilently, registerEmployerCatalog, employerCatalogReady]);
+  }, [allJobs, openDetail, dismissDetailSilently, registerEmployerCatalog, employerCatalogReady, filters.major]);
   const previewGroups = useMemo(() => {
     if (data || filters.view !== 'all' || (filters.query.trim() && previewData?.search_url)) {
       return [] as JobGroup[];
@@ -405,8 +410,192 @@ function HomeContent() {
     () => applyPersonalView(contentFiltered, filters, personal, now),
     [contentFiltered, filters, personal, now],
   );
-  const filtered = useMemo(() => filterByReputation(baseFiltered, filters, reputation.index, employerRecords, today),
-    [baseFiltered, filters, reputation.index, employerRecords, today]);
+  const reputationFiltered = useMemo(
+    () => filterByReputation(baseFiltered, filters, reputation.index, employerRecords, today),
+    [baseFiltered, filters, reputation.index, employerRecords, today],
+  );
+
+  // When any widened/uncertain-inclusive filter is active under default newest sorting,
+  // stably rank explicitly verified matches ahead of broadened/unstated tiers so page 1
+  // always surfaces highest-clarity opportunities without hiding negotiable or unstated ones.
+  const filtered = useMemo(() => {
+    const majorQuery = (filters.major || '').trim();
+    const hasWidenedMajor = Boolean(
+      majorQuery && (filters.includeUnlimitedMajor || filters.includeUnstatedMajor),
+    );
+    const hasWidenedSalary = Boolean(
+      filters.salary !== '全部' && filters.includeUnstatedSalary,
+    );
+    const hasWidenedCohort = Boolean(
+      filters.type === '校招' && filters.year !== '全部' && filters.includeUncertain,
+    );
+    const hasWidenedEdu = Boolean(filters.education && filters.includeUncertain);
+    if (
+      filters.sort !== 'newest' ||
+      (!hasWidenedMajor && !hasWidenedSalary && !hasWidenedCohort && !hasWidenedEdu)
+    ) {
+      return reputationFiltered;
+    }
+    const rankOf = (job: Job): number => {
+      let score = 0;
+      if (hasWidenedMajor) {
+        const tier = classifyJobMajorTier(job, majorQuery);
+        score += tier === 'direct' ? 0 : tier === 'unlimited' ? 100 : 200;
+      }
+      if (hasWidenedSalary && !parseSalaryRange(job)) {
+        score += 10;
+      }
+      if (hasWidenedCohort && !job.graduation_years.includes(filters.year)) {
+        score += 2;
+      }
+      if (
+        hasWidenedEdu &&
+        !matchesEducationRequirement(job.education, filters.education, false)
+      ) {
+        score += 1;
+      }
+      return score;
+    };
+    return [...reputationFiltered].sort((a, b) => rankOf(a) - rankOf(b));
+  }, [
+    reputationFiltered,
+    filters.major,
+    filters.includeUnlimitedMajor,
+    filters.includeUnstatedMajor,
+    filters.salary,
+    filters.includeUnstatedSalary,
+    filters.type,
+    filters.year,
+    filters.education,
+    filters.includeUncertain,
+    filters.sort,
+  ]);
+
+  const salaryScopeCounts = useMemo(() => {
+    if (filters.view !== 'all' || filters.salary === '全部') return null;
+    const baseNoSalary: Filters = {
+      ...filters,
+      salary: '全部',
+      includeUnstatedSalary: false,
+    };
+    const contentBase = filterJobsByContentWithLocationCounts(
+      allJobs,
+      baseNoSalary,
+      personal,
+      now,
+      since,
+      undefined,
+      matchedQueryIds,
+    ).contentFiltered;
+    const viewBase = applyPersonalView(contentBase, baseNoSalary, personal, now);
+    const pool = filterByReputation(viewBase, baseNoSalary, reputation.index, employerRecords, today);
+    const threshold = salaryThreshold(filters.salary);
+    let explicit = 0;
+    let withUnstated = 0;
+    for (const job of pool) {
+      const sal = parseSalaryRange(job);
+      if (!sal) {
+        withUnstated += 1;
+      } else if (sal.max >= threshold) {
+        explicit += 1;
+        withUnstated += 1;
+      }
+    }
+    return { explicit, withUnstated };
+  }, [allJobs, filters, personal, now, since, matchedQueryIds, reputation.index, employerRecords, today]);
+
+  const unknownSectorCount = useMemo(() => {
+    if (
+      filters.view !== 'all' ||
+      filters.sector === '全部' ||
+      [UNKNOWN_SECTOR, '综合', '综合（高校 / 平台公告）', '企业 / 其他'].includes(filters.sector)
+    ) {
+      return 0;
+    }
+    const baseUnknown: Filters = { ...filters, sector: UNKNOWN_SECTOR };
+    const contentBase = filterJobsByContentWithLocationCounts(
+      allJobs,
+      baseUnknown,
+      personal,
+      now,
+      since,
+      undefined,
+      matchedQueryIds,
+    ).contentFiltered;
+    const viewBase = applyPersonalView(contentBase, baseUnknown, personal, now);
+    return filterByReputation(viewBase, baseUnknown, reputation.index, employerRecords, today).length;
+  }, [allJobs, filters, personal, now, since, matchedQueryIds, reputation.index, employerRecords, today]);
+
+  const majorScopeCounts = useMemo(() => {
+    const majorQuery = (filters.major || '').trim();
+    if (filters.view !== 'all' || !majorQuery) return null;
+    const baseNoMajor: Filters = {
+      ...filters,
+      major: '',
+      includeUnlimitedMajor: false,
+      includeUnstatedMajor: false,
+    };
+    const contentBase = filterJobsByContentWithLocationCounts(
+      allJobs,
+      baseNoMajor,
+      personal,
+      now,
+      since,
+      undefined,
+      matchedQueryIds,
+    ).contentFiltered;
+    const viewBase = applyPersonalView(contentBase, baseNoMajor, personal, now);
+    const pool = filterByReputation(viewBase, baseNoMajor, reputation.index, employerRecords, today);
+    const cities = selectedWorkCities(filters);
+    const year = filters.type === '校招' ? filters.year : '全部';
+
+    let direct = 0;
+    let unlimited = 0;
+    let unstated = 0;
+    for (const job of pool) {
+      const pos = job.positions?.length
+        ? job.positions
+        : job.position_matches?.length
+          ? job.position_matches
+          : null;
+      if (pos) {
+        const matchTier = (includeUnlimitedMajor: boolean, includeUnstatedNotices: boolean) =>
+          pos.some((p) =>
+            positionMatches(p, {
+              cities,
+              education: filters.education,
+              major: majorQuery,
+              year,
+              includeUnknown: filters.includeUncertain,
+              includeUnlimitedMajor,
+              includeUnstatedNotices,
+            }),
+          );
+        if (matchTier(false, false)) {
+          direct += 1;
+          unlimited += 1;
+          unstated += 1;
+        } else if (matchTier(true, false)) {
+          unlimited += 1;
+          unstated += 1;
+        } else if (job.kind === '招聘公告' && matchTier(true, true)) {
+          unstated += 1;
+        }
+      } else {
+        if (jobMatchesMajor(job, majorQuery, { includeUnlimited: false, includeUnstatedNotices: false })) {
+          direct += 1;
+          unlimited += 1;
+          unstated += 1;
+        } else if (jobMatchesMajor(job, majorQuery, { includeUnlimited: true, includeUnstatedNotices: false })) {
+          unlimited += 1;
+          unstated += 1;
+        } else if (jobMatchesMajor(job, majorQuery, { includeUnlimited: true, includeUnstatedNotices: true })) {
+          unstated += 1;
+        }
+      }
+    }
+    return { direct, unlimited, unstated };
+  }, [allJobs, filters, personal, now, since, matchedQueryIds, reputation.index, employerRecords, today]);
 
   const groups = useMemo(() => groupJobs(filtered, groupCompanies), [filtered, groupCompanies]);
 
@@ -748,6 +937,7 @@ function HomeContent() {
               loading={loading}
               hasData={Boolean(data)}
               workCities={workCities}
+              selectedMajor={filters.major || ''}
               employerRecords={employerRecords}
               reputationIndex={reputation.index}
               onOpenJob={(job) => void openDetail(job)}
@@ -963,6 +1153,36 @@ function HomeContent() {
               currentPage={currentPage}
               onPageChange={changePage}
               locationOptions={locationOptions}
+              majorScopeCounts={majorScopeCounts}
+              onSelectMajorScope={(tier) => {
+                setFilters((prev) => ({
+                  ...prev,
+                  includeUnlimitedMajor: tier === 'unlimited' || tier === 'unstated',
+                  includeUnstatedMajor: tier === 'unstated',
+                }));
+                setPage(1);
+              }}
+              salaryScopeCounts={salaryScopeCounts}
+              onSelectSalaryScope={(includeUnstated) => {
+                setFilters((prev) => ({
+                  ...prev,
+                  includeUnstatedSalary: includeUnstated,
+                }));
+                setPage(1);
+              }}
+              unknownSectorCount={unknownSectorCount}
+              onSelectUnknownSector={() => handleFilterChange('sector', UNKNOWN_SECTOR)}
+              onApplySearchQuery={(q) => updateQuery(q, true)}
+              onSwitchToMajorFromSearch={(major) => {
+                updateQuery('', true);
+                setFilters((prev) => ({
+                  ...prev,
+                  query: '',
+                  major,
+                  includeUnlimitedMajor: true,
+                }));
+                setPage(1);
+              }}
               splitView={splitView}
               onToggleSplitView={toggleSplitView}
               agendaCollapsed={agendaCollapsed}

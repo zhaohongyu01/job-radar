@@ -77,6 +77,28 @@ export function JobsEmptyStates({
           仅清空关键词
         </Button>
       )}
+      {filters.salary !== '全部' && !filters.includeUnstatedSalary && (
+        <Button
+          variant="outline"
+          onClick={() => onRelaxFilters({ ...filters, includeUnstatedSalary: true })}
+        >
+          同时保留面议 / 未写薪资
+        </Button>
+      )}
+      {Boolean(filters.major?.trim()) && !filters.includeUnstatedMajor && (
+        <Button
+          variant="outline"
+          onClick={() =>
+            onRelaxFilters({
+              ...filters,
+              includeUnlimitedMajor: true,
+              includeUnstatedMajor: true,
+            })
+          }
+        >
+          扩大到含不限专业与综合简章
+        </Button>
+      )}
       {selectedWorkCities(filters).length > 0 &&
         locationOptions
           .filter((option) => option.scope !== filters.locationScope && option.count > 0)

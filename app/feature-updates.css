@@ -1258,7 +1258,25 @@
 }
 
 .result-cohort-stat {
-  display: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--paper-sunken);
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.result-cohort-stat strong {
+  color: var(--brand);
+  font-weight: 650;
+}
+.result-cohort-stat .text-muted {
+  color: var(--ink-3);
 }
 
 .result-toggles {
@@ -4377,5 +4395,238 @@ html[data-base-ui-scroll-locked] .app-bar {
   }
   .emp-drawer-footer-fold {
     padding: 12px 16px;
+  }
+}
+
+/* ==========================================================================
+   2026-12-26 Multi-Select Major Companions, 3-Tier Major Scope & Match Badges
+   ========================================================================== */
+.major-companion-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+.major-companion-label {
+  color: var(--ink-4);
+  font-size: 11.5px;
+}
+.major-companion-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px dashed var(--brand-line);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--brand);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.major-companion-btn:hover {
+  border-style: solid;
+  background: var(--brand-soft);
+}
+
+.scope-bars-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.opp-major-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+}
+.opp-major-tier-badge.is-direct {
+  border: 1px solid var(--brand-line);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+.opp-major-tier-badge.is-unlimited {
+  border: 1px solid var(--line-strong);
+  background: var(--paper-sunken);
+  color: var(--ink-3);
+}
+.opp-major-tier-badge.is-unstated {
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.emp-drawer-major-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--brand-line);
+  border-radius: var(--r-pill);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.emp-drawer-role-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  min-width: 0;
+}
+.emp-drawer-role.is-major-match {
+  background: color-mix(in srgb, var(--brand-soft) 35%, transparent);
+  margin-inline: -10px;
+  padding-inline: 10px;
+  border-radius: var(--r-sm);
+}
+
+.emp-dir-major-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--brand-line);
+  border-radius: var(--r-pill);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   2026-12-26 Zero-Miss Search Synonym Bar, Sector Notice & 3-State City Scope
+   ========================================================================== */
+.search-synonym-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+  padding: 7px 11px;
+  border: 1px solid var(--brand-line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--brand-soft) 55%, var(--surface));
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.search-synonym-hint {
+  color: var(--ink-2);
+}
+.search-synonym-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.search-synonym-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.search-synonym-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+.search-synonym-btn.is-primary {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: #fff;
+}
+.search-synonym-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--brand) 88%, #000);
+  color: #fff;
+}
+
+.sector-unknown-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: -2px 0 8px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--paper-sunken);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sector-unknown-hint strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+.sector-unknown-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.emp-dir-city-seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.emp-dir-city-seg::-webkit-scrollbar {
+  display: none;
+}
+.emp-dir-city-seg > button {
+  white-space: nowrap;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .result-cohort-stat {
+    font-size: 11.5px;
+    padding: 0 7px;
+  }
+  .search-synonym-bar {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .sector-unknown-hint {
+    padding: 6px 9px;
+  }
+  .emp-dir-city-seg {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    overflow-x: visible;
+    border-radius: var(--r-md);
+  }
+  .emp-dir-city-seg > button {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 0 7px;
+    font-size: 11.5px;
   }
 }

@@ -270,6 +270,12 @@ export function useUrlSync({
         const cities = value as string[];
         return { ...f, workCities: cities, city: cities.length === 1 ? cities[0] : '全部城市' };
       }
+      if (key === 'salary' && value === '全部') {
+        return { ...f, salary: '全部', includeUnstatedSalary: false };
+      }
+      if (key === 'major' && !String(value || '').trim()) {
+        return { ...f, major: '', includeUnlimitedMajor: false, includeUnstatedMajor: false };
+      }
       return { ...f, [key]: value };
     });
     setPage(1);

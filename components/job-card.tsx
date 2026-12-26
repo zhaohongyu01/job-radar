@@ -48,6 +48,7 @@ import { HighlightText } from '@/components/highlight-text';
 import { TalkEvents } from '@/components/talk-events';
 import { assessOpportunityValidity } from '@/lib/opportunity-validity';
 import { positionMatches } from '@/lib/eligibility';
+import { classifyJobMajorTier } from '@/lib/job-major-matcher';
 import { report } from '@/lib/rum';
 import { extractSalary } from '@/lib/salary-display';
 import { EmployerEntry } from '@/components/employer-workspace';
@@ -301,6 +302,18 @@ function JobCardInner({
     applied || (personalRecord.application_stage && personalRecord.application_stage !== 'planned'),
   );
 
+  const majorTierBadge = useMemo(() => {
+    const majorQuery = (filters.major || '').trim();
+    if (!majorQuery || (!filters.includeUnlimitedMajor && !filters.includeUnstatedMajor)) {
+      return null;
+    }
+    const tier = classifyJobMajorTier(job, majorQuery);
+    if (tier === 'direct') return { label: '专业对口', tone: 'is-direct' };
+    if (tier === 'unlimited') return { label: '专业不限', tone: 'is-unlimited' };
+    if (tier === 'unstated') return { label: '综合简章', tone: 'is-unstated' };
+    return null;
+  }, [job, filters.major, filters.includeUnlimitedMajor, filters.includeUnstatedMajor]);
+
   const effectiveSectors = effectiveJobSectors(job);
   const primaryUnitBadge =
     effectiveSectors[0] && effectiveSectors[0] !== '综合'
@@ -383,6 +396,11 @@ function JobCardInner({
             </span>
             {primaryUnitBadge && (
               <span className={primaryUnitBadge.className}>{primaryUnitBadge.text}</span>
+            )}
+            {majorTierBadge && (
+              <span className={`opp-major-tier-badge ${majorTierBadge.tone}`}>
+                {majorTierBadge.label}
+              </span>
             )}
           </p>
           <h2 className="opp-title">

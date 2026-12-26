@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  classifyJobMajorTier,
   extractProseMajorsFromText,
   extractProseSamplePositions,
   extractRolePortionFromJobTitle,
   jobMatchesMajor,
   positionMatchesMajor,
   resolveJobMajorProfile,
+  toggleMajorTerm,
 } from '../lib/job-major-matcher.ts';
 import { countActiveFilters, defaultFilters, filterJobs, mergeDuplicateOpportunities, resetFilters } from '../lib/jobs.ts';
 import { formatUrlQuery, parseUrlState, restoreBrowsing } from '../lib/browsing.ts';
@@ -582,4 +584,69 @@ await test('nonprofit/charitable foundations never match finance or economics as
     assert.equal(jobMatchesMajor(eduFoundationRole, major), false, `foundation project role must not match ${major}`);
     assert.equal(jobMatchesMajor(huaxiaFund, major), true, `licensed fund manager must match ${major}`);
   }
+});
+
+await test('zero-miss major recall: tabular notices, >20-major campus notices, cross-major finance/accounting, multi-select union, and 3-tier classification', () => {
+  // 1. Plain-text tabular notice (博科集团 style without colon after 专业要求)
+  const tabularBody =
+    '二、招聘岗位\n职位名称 专业要求 学历要求 招聘人数 薪资 工作地点\n财务专员 会计、审计、财务管理、税收等 本科 20 5000-8000 济南\n三、薪酬福利\n五险一金';
+  const tabularMajors = extractProseMajorsFromText(tabularBody);
+  assert.ok(tabularMajors.includes('会计'));
+  assert.ok(tabularMajors.includes('审计'));
+  assert.ok(tabularMajors.includes('财务管理'));
+  assert.ok(tabularMajors.includes('税收'));
+
+  // 2. Multi-department campus notice with 20+ engineering majors ahead of finance/accounting (临工集团 style)
+  const engineeringPrefix = [
+    '软件工程', '电子信息工程', '电机控制', '电机与电器', '机械设计制造及其自动化',
+    '车辆工程', '材料成型', '能源与动力工程', '自动化', '测控技术与仪器',
+    '电气工程及其自动化', '人工智能', '数据科学', '计算机科学与技术', '通信工程',
+    '光学工程', '声学', '高分子材料', '无机非金属材料', '化学工程与工艺', '工业工程',
+  ];
+  const lingongNotice = fixtureJob({
+    id: 'a100a100a100a100a100',
+    kind: '招聘公告',
+    title: '临工集团2027全球校园招聘',
+    company: '临工集团',
+    majors: engineeringPrefix.slice(0, 4),
+  });
+  const lingongFullText =
+    `专业要求：${engineeringPrefix.join('、')}、财务管理、会计、审计、金融、法学等相关专业。`;
+  const { jobs: [projectedLingong] } = projectBrowsingJobs([lingongNotice], {
+    [lingongNotice.id]: lingongFullText,
+  });
+  assert.ok(projectedLingong.majors?.includes('会计'));
+  assert.ok(projectedLingong.majors?.includes('金融'));
+  assert.equal(jobMatchesMajor(projectedLingong, '会计'), true);
+  assert.equal(jobMatchesMajor(projectedLingong, '金融'), true);
+
+  // 3. Cross-major real cases: 出纳 with 经济学 matches 会计; 财务专员 & 财务管理 match 金融
+  const cashierWithEcon = fixtureJob({
+    title: '济南金盈泰化工有限公司 · 出纳',
+    company: '济南金盈泰化工有限公司',
+    kind: '具体岗位',
+    majors: ['经济学'],
+  });
+  assert.equal(jobMatchesMajor(cashierWithEcon, '会计'), true);
+  assert.equal(
+    jobMatchesMajor(fixtureJob({ title: '某集团 · 财务专员', company: '某集团', kind: '具体岗位' }), '金融'),
+    true,
+  );
+  assert.equal(
+    jobMatchesMajor(fixtureJob({ title: '某集团 · 财务岗', company: '某集团', majors: ['财务管理'] }), '金融'),
+    true,
+  );
+
+  // 4. Multi-select OR union (机械 + 计算机)
+  const combo = toggleMajorTerm(toggleMajorTerm('', '机械'), '计算机');
+  assert.equal(combo, '机械、计算机');
+  assert.equal(toggleMajorTerm(combo, '机械'), '计算机');
+  assert.equal(jobMatchesMajor(fixtureJob({ title: '某车企 · 结构工程师', majors: ['机械工程'] }), combo), true);
+  assert.equal(jobMatchesMajor(fixtureJob({ title: '某互联网 · 后端开发', majors: ['软件工程'] }), combo), true);
+
+  // 5. 3-tier classification
+  assert.equal(classifyJobMajorTier(fixtureJob({ title: '某公司 · 会计岗', majors: ['会计学'] }), '会计'), 'direct');
+  assert.equal(classifyJobMajorTier(fixtureJob({ title: '某公司 · 综合管培生', majors: ['专业不限'] }), '会计'), 'unlimited');
+  assert.equal(classifyJobMajorTier(fixtureJob({ title: '某集团2027校园招聘', kind: '招聘公告' }), '会计'), 'unstated');
+  assert.equal(classifyJobMajorTier(fixtureJob({ title: '某科技 · 算法工程师', majors: ['计算机科学与技术'] }), '会计'), 'none');
 });

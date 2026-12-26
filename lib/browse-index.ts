@@ -3,7 +3,7 @@ import { duplicateSourceNames, effectiveEventCity, effectiveEventMode, effective
   mergeDuplicateOpportunities, parseSalaryRange, positionChangeDates } from './jobs.ts';
 import { extractSalary } from './salary-display.ts';
 import { buildCardSummaries, extractCardSummary, validateCardSummary } from './card-summary.ts';
-import { extractProseMajorsFromText, extractProseSamplePositions } from './job-major-matcher.ts';
+import { extractProseMajorsFromText, extractProseSamplePositions, MAX_EXTRACTED_MAJORS } from './job-major-matcher.ts';
 
 export const BROWSE_EXCERPT_LIMIT = 90;
 
@@ -39,8 +39,9 @@ export function projectBrowsingJobs(input: Job[], fullText: Readonly<Record<stri
     if (job.classification_note?.startsWith('仅核实')) listing_facts.detail_pending = true;
     excerpts[job.id] = job.excerpt || '';
     const result = { ...job, listing_facts };
-    if (result.sectors?.length) {
-      result.sectors = effectiveJobSectors(result);
+    const resolvedSectors = effectiveJobSectors(result);
+    if (resolvedSectors.length) {
+      result.sectors = resolvedSectors;
     }
     if (result.talk_event) {
       const resolvedMode = effectiveEventMode(result.talk_event, result.title);
@@ -62,7 +63,14 @@ export function projectBrowsingJobs(input: Job[], fullText: Readonly<Record<stri
       });
       if (changed) result.talk_events = normalizedEvents;
     }
-    if (!result.majors?.length || (!result.sample_positions?.length && !result.positions?.length && !result.position_matches?.length)) {
+    const needsMajorBackfill =
+      !result.majors?.length ||
+      (result.kind === '招聘公告' && (result.majors?.length ?? 0) < MAX_EXTRACTED_MAJORS);
+    const needsSamplePosBackfill =
+      !result.positions?.length &&
+      !result.position_matches?.length &&
+      (result.kind === '招聘公告' || !result.sample_positions?.length);
+    if (needsMajorBackfill || needsSamplePosBackfill) {
       const sourceProse = [
         job.body || '',
         job.excerpt || '',
@@ -71,13 +79,22 @@ export function projectBrowsingJobs(input: Job[], fullText: Readonly<Record<stri
         .filter(Boolean)
         .join('\n');
       if (sourceProse) {
-        if (!result.majors?.length) {
+        if (needsMajorBackfill) {
           const proseMajors = extractProseMajorsFromText(sourceProse);
-          if (proseMajors.length) result.majors = proseMajors;
+          const positionMajors = (result.positions || result.position_matches || []).flatMap(
+            (p) => p.majors || [],
+          );
+          const mergedMajors = [
+            ...new Set([...(result.majors || []), ...positionMajors, ...proseMajors]),
+          ].slice(0, MAX_EXTRACTED_MAJORS);
+          if (mergedMajors.length) result.majors = mergedMajors;
         }
-        if (!result.sample_positions?.length && !result.positions?.length && !result.position_matches?.length) {
+        if (needsSamplePosBackfill) {
           const prosePositions = extractProseSamplePositions(sourceProse);
-          if (prosePositions.length) result.sample_positions = prosePositions;
+          const mergedPositions = [
+            ...new Set([...(result.sample_positions || []), ...prosePositions]),
+          ].slice(0, 24);
+          if (mergedPositions.length) result.sample_positions = mergedPositions;
         }
       }
     }

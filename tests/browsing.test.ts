@@ -148,3 +148,22 @@ void test('companies view and group=0 survive restoreBrowsing and URL round-trip
   assert.deepEqual(parsed.filters?.workCities, ['济南']);
   assert.equal(parsed.groupCompanies, false);
 });
+
+void test('includeUnstatedSalary and widened major toggles survive URL and storage round-trips', () => {
+  const filters = {
+    ...defaultFilters,
+    salary: '10K以上',
+    includeUnstatedSalary: true,
+    major: '会计、金融',
+    includeUnlimitedMajor: true,
+    includeUnstatedMajor: true,
+  };
+  assert.deepEqual(restoreBrowsing({ filters }).filters, filters);
+  const query = formatUrlQuery(filters);
+  const parsed = parseUrlState(query);
+  assert.equal(parsed.filters?.salary, '10K以上');
+  assert.equal(parsed.filters?.includeUnstatedSalary, true);
+  assert.equal(parsed.filters?.major, '会计、金融');
+  assert.equal(parsed.filters?.includeUnlimitedMajor, true);
+  assert.equal(parsed.filters?.includeUnstatedMajor, true);
+});

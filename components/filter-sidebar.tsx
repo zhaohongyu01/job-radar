@@ -27,7 +27,13 @@ import {
 } from '@/components/ui/combobox';
 import type { Filters, Snapshot } from '@/lib/jobs';
 import { countActiveFilters, selectedWorkCities } from '@/lib/jobs';
-import { resolveJobMajorProfile } from '@/lib/job-major-matcher';
+import {
+  parseMajorTerms,
+  QUICK_MAJOR_OPTIONS,
+  RELATED_MAJOR_COMPANIONS,
+  resolveJobMajorProfile,
+  toggleMajorTerm,
+} from '@/lib/job-major-matcher';
 import { loadAllCities, normalizeCity } from '@/lib/cities';
 
 function Choice({
@@ -147,20 +153,6 @@ const QUICK_EDUCATION = [
   { label: '硕士', value: '硕士' },
   { label: '博士', value: '博士' },
 ] as const;
-const QUICK_MAJORS = [
-  '计算机',
-  '软件工程',
-  '电子信息',
-  '电气',
-  '机械',
-  '会计',
-  '资产评估',
-  '经济学',
-  '金融',
-  '管理',
-  '法学',
-  '汉语言',
-] as const;
 
 export function FilterSidebar({
   filters,
@@ -219,7 +211,25 @@ export function FilterSidebar({
   };
 
   const currentMajor = filters.major || '';
+  const selectedMajorTerms = parseMajorTerms(currentMajor);
   const majorProfile = resolveJobMajorProfile(currentMajor);
+  const companionSuggestions = (() => {
+    if (!selectedMajorTerms.length) return [];
+    const selectedSet = new Set(selectedMajorTerms.map((t) => t.toLowerCase()));
+    const seen = new Set<string>();
+    const out: { label: string; value: string }[] = [];
+    for (const term of selectedMajorTerms) {
+      const candidates = RELATED_MAJOR_COMPANIONS[term] || [];
+      for (const c of candidates) {
+        const key = c.value.toLowerCase();
+        if (selectedSet.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        out.push(c);
+        if (out.length >= 3) return out;
+      }
+    }
+    return out;
+  })();
   const [majorDraft, setMajorDraft] = useState(currentMajor);
   const [majorBase, setMajorBase] = useState(currentMajor);
   if (majorBase !== currentMajor) {
@@ -227,14 +237,28 @@ export function FilterSidebar({
     setMajorDraft(currentMajor);
   }
   const majorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const commitMajor = useCallback(
+    (nextValue: string) => {
+      const wasEmpty = !currentMajor.trim();
+      const willBeActive = Boolean(nextValue.trim());
+      onChange('major', nextValue);
+      if (wasEmpty && willBeActive && !filters.includeUnlimitedMajor && !filters.includeUnstatedMajor) {
+        onChange('includeUnlimitedMajor', true);
+      } else if (!willBeActive && (filters.includeUnlimitedMajor || filters.includeUnstatedMajor)) {
+        onChange('includeUnlimitedMajor', false);
+        onChange('includeUnstatedMajor', false);
+      }
+    },
+    [currentMajor, filters.includeUnlimitedMajor, filters.includeUnstatedMajor, onChange],
+  );
   const updateMajor = useCallback(
     (value: string, immediate = false) => {
       setMajorDraft(value);
       clearTimeout(majorTimer.current);
-      if (immediate) onChange('major', value);
-      else majorTimer.current = setTimeout(() => onChange('major', value), 300);
+      if (immediate) commitMajor(value);
+      else majorTimer.current = setTimeout(() => commitMajor(value), 300);
     },
-    [onChange],
+    [commitMajor],
   );
   useEffect(() => () => clearTimeout(majorTimer.current), []);
 
@@ -416,12 +440,29 @@ export function FilterSidebar({
         label="薪资期望"
         value={filters.salary}
         options={['全部', '6K以上', '8K以上', '10K以上', '15K以上', '20K以上']}
-        onChange={(v) => onChange('salary', v)}
+        onChange={(v) => {
+          const wasAll = filters.salary === '全部';
+          onChange('salary', v);
+          if (wasAll && v !== '全部' && !filters.includeUnstatedSalary) {
+            onChange('includeUnstatedSalary', true);
+          }
+        }}
       />
-      {facts && facts.total > 0 && filters.salary !== '全部' && (
-        <small className="filter-help">
-          仅含写明薪资的公告（全站约 {Math.round((facts.salaryKnown / facts.total) * 100)}%），未写薪资的不会出现。
-        </small>
+      {filters.salary !== '全部' && (
+        <>
+          <Toggle
+            label="含面议 / 未写薪资（保留国企与银行）"
+            checked={Boolean(filters.includeUnstatedSalary)}
+            onChange={(v) => onChange('includeUnstatedSalary', v)}
+          />
+          {facts && facts.total > 0 && (
+            <small className="filter-help">
+              {filters.includeUnstatedSalary
+                ? `已排除明确低于 ${filters.salary} 的岗位，并保留面议/未写薪资公告（明薪岗优先排前）。`
+                : `仅含写明薪资的公告（全站约 ${Math.round((facts.salaryKnown / facts.total) * 100)}%），未写薪资的国企/银行不会出现。`}
+            </small>
+          )}
+        </>
       )}
       <div className="field">
         <span className="field-label">学历要求</span>
@@ -444,7 +485,7 @@ export function FilterSidebar({
       </div>
       <div className="field">
         <label className="field-label" htmlFor={majorId}>
-          专业关键词（同一岗位匹配）
+          专业关键词（可多选叠加）
         </label>
         <Input
           id={majorId}
@@ -453,20 +494,22 @@ export function FilterSidebar({
           onKeyDown={(event) => {
             if (event.key === 'Enter') updateMajor(majorDraft, true);
           }}
-          placeholder="例如会计、资产评估、经济学、软件工程"
+          placeholder="可多选，如 会计、金融 或 机械、计算机"
         />
-        <fieldset className="quick-filter-pills" aria-label="热门专业快捷选择">
-          {QUICK_MAJORS.map((major) => {
-            const active = currentMajor === major;
+        <fieldset className="quick-filter-pills" aria-label="热门专业快捷选择（可多选）">
+          {QUICK_MAJOR_OPTIONS.map((option) => {
+            const active = selectedMajorTerms.some(
+              (term) => term.toLowerCase() === option.value.toLowerCase(),
+            );
             return (
               <button
-                key={major}
+                key={option.value}
                 type="button"
                 aria-pressed={active}
                 className={`toggle-chip toggle-chip-xs${active ? ' is-active' : ''}`}
-                onClick={() => updateMajor(active ? '' : major, true)}
+                onClick={() => updateMajor(toggleMajorTerm(currentMajor, option.value), true)}
               >
-                {major}
+                {option.label}
               </button>
             );
           })}
@@ -474,6 +517,21 @@ export function FilterSidebar({
         {majorProfile.active && (
           <>
             <p className="filter-help">{majorProfile.summaryHint}</p>
+            {companionSuggestions.length > 0 && (
+              <div className="major-companion-row">
+                <span className="major-companion-label">常跨投加选：</span>
+                {companionSuggestions.map((comp) => (
+                  <button
+                    key={comp.value}
+                    type="button"
+                    className="major-companion-btn"
+                    onClick={() => updateMajor(toggleMajorTerm(currentMajor, comp.value), true)}
+                  >
+                    + {comp.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <Toggle
               label="含写明“专业不限”的岗位"
               checked={Boolean(filters.includeUnlimitedMajor)}

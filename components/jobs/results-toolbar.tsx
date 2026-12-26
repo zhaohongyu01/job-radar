@@ -19,8 +19,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import { selectedWorkCities } from '@/lib/jobs';
+import { selectedWorkCities, UNKNOWN_SECTOR } from '@/lib/jobs';
 import type { Filters, Job, Snapshot } from '@/lib/jobs';
+import { getSearchSuggestion } from '@/lib/search-suggestions';
 import type { CardDensity, ViewMode } from '@/lib/browsing';
 import {
   loadRadarPresets,
@@ -293,6 +294,17 @@ export type LocationScopeOption = {
   count: number;
 };
 
+export type MajorScopeCounts = {
+  direct: number;
+  unlimited: number;
+  unstated: number;
+};
+
+export type SalaryScopeCounts = {
+  explicit: number;
+  withUnstated: number;
+};
+
 export interface ResultsToolbarProps {
   data: Snapshot | null;
   loading: boolean;
@@ -324,6 +336,14 @@ export interface ResultsToolbarProps {
   currentPage: number;
   onPageChange: (page: number) => void;
   locationOptions: LocationScopeOption[];
+  majorScopeCounts?: MajorScopeCounts | null;
+  onSelectMajorScope?: (tier: 'direct' | 'unlimited' | 'unstated') => void;
+  salaryScopeCounts?: SalaryScopeCounts | null;
+  onSelectSalaryScope?: (includeUnstated: boolean) => void;
+  unknownSectorCount?: number;
+  onSelectUnknownSector?: () => void;
+  onApplySearchQuery?: (query: string) => void;
+  onSwitchToMajorFromSearch?: (major: string) => void;
   splitView?: boolean;
   onToggleSplitView?: () => void;
   agendaCollapsed?: boolean;
@@ -361,6 +381,14 @@ export function ResultsToolbar({
   currentPage,
   onPageChange,
   locationOptions,
+  majorScopeCounts = null,
+  onSelectMajorScope,
+  salaryScopeCounts = null,
+  onSelectSalaryScope,
+  unknownSectorCount = 0,
+  onSelectUnknownSector,
+  onApplySearchQuery,
+  onSwitchToMajorFromSearch,
   splitView = false,
   onToggleSplitView,
   agendaCollapsed = false,
@@ -402,6 +430,10 @@ export function ResultsToolbar({
     return false;
   }, [groupCompanies, filtered]);
   const hasSelectedCities = useMemo(() => selectedWorkCities(filters).length > 0, [filters]);
+  const searchSuggestion = useMemo(
+    () => (filters.view === 'all' ? getSearchSuggestion(filters.query, filters.major) : null),
+    [filters.view, filters.query, filters.major],
+  );
 
   return (
     <>
@@ -451,12 +483,10 @@ export function ResultsToolbar({
                   （{toolbarStats.roleCount} 岗位 / {toolbarStats.noticeCount} 公告{toolbarStats.talkCount > 0 && ` / ${toolbarStats.talkCount} 宣讲`}{groupCompanies ? ` · ${groupsCount} 组` : ''}）
                 </span>
                 {showCohortStat && (
-                  <span className="result-cohort-stat">
-                    明确{filters.year}届 <strong>{toolbarStats.cohortExactCount}</strong> 条
-                    {filters.includeUncertain && (
-                      <span className="text-muted">
-                        （{toolbarStats.cohortUncertainCount} 未明确）
-                      </span>
+                  <span className="result-cohort-stat" title="明确写明对应届别的机会已优先排在前面">
+                    明确{filters.year}届 <strong>{toolbarStats.cohortExactCount}</strong>
+                    {filters.includeUncertain && toolbarStats.cohortUncertainCount > 0 && (
+                      <span className="text-muted"> · 未写届别 {toolbarStats.cohortUncertainCount}</span>
                     )}
                   </span>
                 )}
@@ -472,7 +502,10 @@ export function ResultsToolbar({
                   </button>
                 )}
                 {filters.salary !== '全部' && (
-                  <span className="chip chip-brand">薪资 {filters.salary}</span>
+                  <span className="chip chip-brand">
+                    薪资 {filters.salary}
+                    {filters.includeUnstatedSalary ? ' · 含面议' : ''}
+                  </span>
                 )}
               </>
             )}
@@ -651,6 +684,7 @@ export function ResultsToolbar({
       {filters.view === 'all' &&
         data &&
         !searchPending &&
+        !searchSuggestion &&
         ((groupCompanies &&
           (filters.type === '社招' ||
             filters.sort === 'salary_desc' ||
@@ -687,27 +721,108 @@ export function ResultsToolbar({
           </div>
         )}
 
+      {searchSuggestion && (onSwitchToMajorFromSearch || onApplySearchQuery) && (
+        <section className="search-synonym-bar" aria-label="检索扩展建议">
+          <span className="search-synonym-hint">{searchSuggestion.hint}</span>
+          <div className="search-synonym-actions">
+            {searchSuggestion.majorAction && onSwitchToMajorFromSearch && (
+              <button
+                type="button"
+                className="search-synonym-btn is-primary"
+                onClick={() => onSwitchToMajorFromSearch(searchSuggestion.majorAction!.major)}
+              >
+                {searchSuggestion.majorAction.label}
+              </button>
+            )}
+            {searchSuggestion.aliasQueries &&
+              onApplySearchQuery &&
+              searchSuggestion.aliasQueries.map((item) => (
+                <button
+                  key={item.query}
+                  type="button"
+                  className="search-synonym-btn"
+                  onClick={() => onApplySearchQuery(item.query)}
+                >
+                  搜「{item.label}」
+                </button>
+              ))}
+          </div>
+        </section>
+      )}
+
       {filters.view === 'all' && (
         <div className="result-subbar">
-          {hasSelectedCities ? (
-            <div className="scope-bar">
-              <fieldset className="seg" aria-label="工作地点匹配范围">
-                {locationOptions.map((option) => (
+          <div className="scope-bars-group">
+            {hasSelectedCities && (
+              <div className="scope-bar">
+                <fieldset className="seg" aria-label="工作地点匹配范围">
+                  {locationOptions.map((option) => (
+                    <button
+                      key={option.scope}
+                      type="button"
+                      aria-pressed={filters.locationScope === option.scope}
+                      onClick={() => onChange('locationScope', option.scope)}
+                    >
+                      {option.label}
+                      <span className="seg-count">{data ? option.count : '…'}</span>
+                    </button>
+                  ))}
+                </fieldset>
+              </div>
+            )}
+
+            {Boolean(filters.major?.trim()) && majorScopeCounts && onSelectMajorScope && (
+              <div className="scope-bar major-scope-bar">
+                <fieldset className="seg" aria-label="专业匹配放宽层级">
+                  {([
+                    ['direct', '专业对口', majorScopeCounts.direct],
+                    ['unlimited', '含专业不限', majorScopeCounts.unlimited],
+                    ['unstated', '含综合简章', majorScopeCounts.unstated],
+                  ] as const).map(([tier, label, count]) => {
+                    const activeTier = filters.includeUnstatedMajor
+                      ? 'unstated'
+                      : filters.includeUnlimitedMajor
+                        ? 'unlimited'
+                        : 'direct';
+                    return (
+                      <button
+                        key={tier}
+                        type="button"
+                        aria-pressed={activeTier === tier}
+                        onClick={() => onSelectMajorScope(tier)}
+                      >
+                        {label}
+                        <span className="seg-count">{data ? count : '…'}</span>
+                      </button>
+                    );
+                  })}
+                </fieldset>
+              </div>
+            )}
+
+            {filters.salary !== '全部' && salaryScopeCounts && onSelectSalaryScope && (
+              <div className="scope-bar salary-scope-bar">
+                <fieldset className="seg" aria-label="薪资匹配范围">
                   <button
-                    key={option.scope}
                     type="button"
-                    aria-pressed={filters.locationScope === option.scope}
-                    onClick={() => onChange('locationScope', option.scope)}
+                    aria-pressed={!filters.includeUnstatedSalary}
+                    onClick={() => onSelectSalaryScope(false)}
                   >
-                    {option.label}
-                    <span className="seg-count">{data ? option.count : '…'}</span>
+                    写明 {filters.salary}
+                    <span className="seg-count">{data ? salaryScopeCounts.explicit : '…'}</span>
                   </button>
-                ))}
-              </fieldset>
-            </div>
-          ) : (
-            <div />
-          )}
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(filters.includeUnstatedSalary)}
+                    onClick={() => onSelectSalaryScope(true)}
+                  >
+                    含面议 / 未写
+                    <span className="seg-count">{data ? salaryScopeCounts.withUnstated : '…'}</span>
+                  </button>
+                </fieldset>
+              </div>
+            )}
+          </div>
 
           <div className="filter-chips" aria-label="已选筛选条件">
             <span>当前筛选</span>
@@ -739,7 +854,7 @@ export function ResultsToolbar({
               ...(filters.type === '校招' ? [['year', filters.year, '全部', `${filters.year}届`]] : []),
               ['sector', filters.sector, '全部', filters.sector],
               ['direction', filters.direction, '全部', filters.direction],
-              ['salary', filters.salary, '全部', `薪资${filters.salary}`],
+              ['salary', filters.salary, '全部', `薪资${filters.salary}${filters.includeUnstatedSalary ? '（含面议）' : ''}`],
               ['education', filters.education, '', `学历：${filters.education}`],
               [
                 'major',
@@ -839,6 +954,37 @@ export function ResultsToolbar({
           </div>
         </div>
       )}
+
+      {filters.view === 'all' &&
+        data &&
+        !searchPending &&
+        filters.sector !== '全部' &&
+        ![UNKNOWN_SECTOR, '综合', '综合（高校 / 平台公告）', '企业 / 其他'].includes(filters.sector) &&
+        unknownSectorCount > 0 && (
+          <div className="sector-unknown-hint">
+            <span>
+              当前条件下另有 <strong>{unknownSectorCount}</strong> 条单位性质待核实的公告未计入「{filters.sector}」
+            </span>
+            <div className="sector-unknown-actions">
+              {onSelectUnknownSector && (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={onSelectUnknownSector}
+                >
+                  查看待核实
+                </button>
+              )}
+              <button
+                type="button"
+                className="text-btn"
+                onClick={() => onChange('sector', '全部')}
+              >
+                看全部单位
+              </button>
+            </div>
+          </div>
+        )}
     </>
   );
 }

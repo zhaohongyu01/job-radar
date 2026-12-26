@@ -289,6 +289,7 @@ export type Filters = {
   major?: string;
   includeUnlimitedMajor?: boolean;
   includeUnstatedMajor?: boolean;
+  includeUnstatedSalary?: boolean;
   reputationMin?: 'all' | '3' | '4';
   includeUnrated?: boolean;
   applicationStage?: 'all' | NonNullable<PersonalRecord['application_stage']>;
@@ -319,6 +320,7 @@ export const defaultFilters: Filters = {
   major: '',
   includeUnlimitedMajor: false,
   includeUnstatedMajor: false,
+  includeUnstatedSalary: false,
   reputationMin: 'all',
   includeUnrated: true,
   applicationStage: 'all',
@@ -585,12 +587,23 @@ export function effectiveEventCity(
   return null;
 }
 
+const GENERIC_SECTOR_TAGS = new Set(['综合', '综合（高校 / 平台公告）', UNKNOWN_SECTOR]);
+
+const EXPLICIT_SOE_PREFIX_RE =
+  /(?:^|[\s·（(【|丨])(?:中石化|中石油|中海油|中建[一二三四五六七八]局|中建|中铁[一二三四五六七八九十]+局|中铁建|中交[一二三四五]?[航公]?|中核|中广核|中船|中航工业|中航|中粮|中化|中煤|中铝|中钢|中盐|中储粮|中邮|中免|华润|保利|招商局|航天科技|航天科工|兵器工业|兵器装备|国机集团|国药集团|国药|国投|国家能源|国电投|华能|华电|大唐|三峡集团|东风汽车|长安汽车|山钢|潍柴|齐鲁交通)/;
+
+const EXPLICIT_SOE_SUBSTRING_RE =
+  /(?:国家电网|南方电网|中国石化|中国石油|中国海油|中国移动|中国联通|中国电信|中国铁塔|中国邮政|中国烟草|中国商飞|中国电子|中国电科|中国能建|中国电建|中国安能|中国化学|中国五矿|中国有色|中国建材|中国稀土|中国物流|中国黄金|中国宝武|中国一汽|中国中车|中国中铁|中国铁建|中国交建|中国建筑|中国东方航空|中国南方航空|中国国际航空|中国对外贸易中心|中国重汽|山东能源|山东高速|山东港口|山东黄金|山东重工|山东钢铁|鲁商集团|鲁信集团|浪潮集团|烟台港|日照港|青岛港|水发集团|城投|城市建设投资|城市资产投资|城市发展集团|国有资本|国资运营|国有资产经营|交通投资集团|能源投资集团|产业投资集团|轨道交通|地铁集团|公共交通集团|公交集团|水务集团|热力集团|港务集团|港口集团|机场集团|机场管理集团|高速公路集团)/;
+
+const EXPLICIT_INSTITUTION_ENTITY_RE =
+  /(?:人民医院|中心医院|中医院|中医医院|妇幼保健院|第[一二三四五六七八九十]医院|附属医院|省立医院|市立医院|县医院|区医院|中心卫生院|乡镇卫生院|社区卫生服务中心|宣武医院|协和医院|齐鲁医院|千佛山医院|肿瘤医院|传染病医院|精神卫生中心|儿童医院|疾控中心|疾病预防控制中心|血站|急救中心|中国科学院|中国工程院|医学科学院|科学研究院|农业科学院|农科院|林科院|社科院|气象局|地震局|广播电视台|日报社|博物馆|档案馆|图书馆|教育局|人社局|人力资源和社会保障局|水务局|住建局|财政局|医保局|自然资源局|(?:研究|设计|勘测|测绘|检验检测|质检)所(?:$|\s))/;
+
+const PRIVATE_CLINIC_RE = /(?:口腔|眼科|美容|整形|宠物|动物|男科|妇产|月子|体检|私立|民营)/;
+
 export function effectiveJobSectors(
   job: Pick<Job, 'company' | 'title' | 'sectors' | 'source_id'> & { kind?: string },
 ): string[] {
   const rawSectors = job.sectors ?? [];
-  if (!rawSectors.length) return rawSectors;
-
   const comp = (job.company || '').trim();
   const sourceId = job.source_id || '';
   const brand =
@@ -625,6 +638,31 @@ export function effectiveJobSectors(
   const isCorpEntity = /有限公司|股份有限公司|有限责任公司|集团公司|合伙企业|事务所/.test(
     employerEntity,
   );
+
+  const isGenericOnly = rawSectors.every((sector) => GENERIC_SECTOR_TAGS.has(sector));
+
+  if (isGenericOnly) {
+    const inferred: string[] = [];
+    if (isExplicitInsurer) inferred.push('保险');
+    if (hasBankEntity) inferred.push('银行');
+    if (
+      !/民营|私营/.test(employerEntity) &&
+      (EXPLICIT_SOE_PREFIX_RE.test(entityText) || EXPLICIT_SOE_SUBSTRING_RE.test(entityText)) &&
+      !inferred.includes('国企')
+    ) {
+      inferred.push('国企');
+    }
+    const instTarget = comp && comp !== '单位名称待核实' && comp !== '招聘单位见原页面' ? comp : employerEntity;
+    if (
+      !isCorpEntity &&
+      !inferred.length &&
+      !PRIVATE_CLINIC_RE.test(instTarget) &&
+      EXPLICIT_INSTITUTION_ENTITY_RE.test(instTarget)
+    ) {
+      inferred.push('事业单位');
+    }
+    return inferred.length > 0 ? inferred : rawSectors;
+  }
 
   const filtered = rawSectors.filter((sector) => {
     if (sector === '银行' && !hasBankEntity) return false;
@@ -2329,7 +2367,11 @@ function matchesContentConditions(
   if (f.salary && f.salary !== '全部') {
     const threshold = salaryThreshold(f.salary);
     const sal = parseSalaryRange(j);
-    if (!sal || sal.max < threshold) return false;
+    if (!sal) {
+      if (!f.includeUnstatedSalary) return false;
+    } else if (sal.max < threshold) {
+      return false;
+    }
   }
   if (f.changeType && f.changeType !== '全部') {
     const hasChange = hasRecentJobChange(j, now);

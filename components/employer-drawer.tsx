@@ -31,6 +31,8 @@ import {
   UNKNOWN_SECTOR,
 } from '@/lib/jobs';
 import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
+import { classifyJobMajorTier } from '@/lib/job-major-matcher';
+import type { MajorMatchTier } from '@/lib/job-major-matcher';
 import { cardSummaryFor } from '@/lib/card-summary';
 import { extractSalary } from '@/lib/salary-display';
 import { formatUrlQuery } from '@/lib/browsing';
@@ -65,6 +67,7 @@ export default function EmployerDrawer({
   ready,
   error,
   onSave,
+  selectedMajor = '',
 }: {
   profile: EmployerProfile;
   open: boolean;
@@ -76,6 +79,7 @@ export default function EmployerDrawer({
   record?: EmployerRecord;
   ready: boolean;
   error: string;
+  selectedMajor?: string;
   onSave: (
     patch: EmployerPatch,
     expected?: EmployerRecord,
@@ -105,9 +109,10 @@ export default function EmployerDrawer({
     [jobs],
   );
 
-  const opportunities = useMemo(() => {
+  const majorQuery = (selectedMajor || '').trim();
+  const opportunitiesWithTier = useMemo(() => {
     const q = roleQuery.trim().toLowerCase();
-    return jobs.filter((row) => {
+    const matched = jobs.filter((row) => {
       if (!history && isExpired(row, now)) return false;
       if (
         city !== '全部城市' &&
@@ -132,7 +137,27 @@ export default function EmployerDrawer({
       }
       return true;
     });
-  }, [jobs, roleQuery, history, now, city, includeUnknown]);
+
+    const tagged = matched.map((row): { row: Job; tier: MajorMatchTier } => ({
+      row,
+      tier: majorQuery ? classifyJobMajorTier(row, majorQuery) : 'none',
+    }));
+
+    if (majorQuery) {
+      const rank: Record<MajorMatchTier, number> = { direct: 0, unlimited: 1, unstated: 2, none: 3 };
+      tagged.sort((a, b) => rank[a.tier] - rank[b.tier]);
+    }
+    return tagged;
+  }, [jobs, roleQuery, history, now, city, includeUnknown, majorQuery]);
+
+  const opportunities = useMemo(
+    () => opportunitiesWithTier.map((item) => item.row),
+    [opportunitiesWithTier],
+  );
+  const matchedMajorCount = useMemo(
+    () => opportunitiesWithTier.filter((item) => item.tier === 'direct' || item.tier === 'unlimited').length,
+    [opportunitiesWithTier],
+  );
 
   const events = useMemo(() => employerEvents(jobs), [jobs]);
   const hiringProfile = useMemo(() => summarizeEmployerHiringProfile(jobs, now), [jobs, now]);
@@ -483,6 +508,11 @@ export default function EmployerDrawer({
               <div className="emp-drawer-block-title">
                 <h3>{complete ? '在招岗位与公告' : '企业机会预览'}</h3>
                 <span className="emp-drawer-count">{opportunities.length}</span>
+                {majorQuery && matchedMajorCount > 0 && (
+                  <span className="emp-drawer-major-pill">
+                    含 {matchedMajorCount} 条匹配「{majorQuery}」
+                  </span>
+                )}
               </div>
               {showRoleFilters && (
                 <button
@@ -610,7 +640,7 @@ export default function EmployerDrawer({
               </div>
             ) : (
               <div className="emp-drawer-roles">
-                {opportunities.slice(0, limit).map((row) => {
+                {opportunitiesWithTier.slice(0, limit).map(({ row, tier }) => {
                   const { cleanTitle, salary } = extractSalary(row);
                   const roleTitle =
                     cardJobTitle(cleanTitle || row.title, row.company, displayName, row)
@@ -628,20 +658,33 @@ export default function EmployerDrawer({
                   const { activeChannel } = applyActiveChannel(row, null);
                   const { url: applyUrl, label: applyLabel } = announcementAction(row, activeChannel);
                   const hasDirectApply = Boolean(activeChannel.applicationUrl && applyUrl);
+                  const tierLabel =
+                    tier === 'direct'
+                      ? { text: '专业对口', tone: 'is-direct' }
+                      : tier === 'unlimited'
+                        ? { text: '专业不限', tone: 'is-unlimited' }
+                        : null;
 
                   return (
                     <article
                       key={row.id}
-                      className={`emp-drawer-role${expired ? ' is-expired' : ''}`}
+                      className={`emp-drawer-role${expired ? ' is-expired' : ''}${tier === 'direct' ? ' is-major-match' : ''}`}
                     >
                       <div className="emp-drawer-role-main">
-                        <button
-                          type="button"
-                          className="emp-drawer-role-title"
-                          onClick={() => onDetail(row)}
-                        >
-                          {roleTitle}
-                        </button>
+                        <div className="emp-drawer-role-title-row">
+                          <button
+                            type="button"
+                            className="emp-drawer-role-title"
+                            onClick={() => onDetail(row)}
+                          >
+                            {roleTitle}
+                          </button>
+                          {tierLabel && (
+                            <span className={`opp-major-tier-badge ${tierLabel.tone}`}>
+                              {tierLabel.text}
+                            </span>
+                          )}
+                        </div>
                         <div className="emp-drawer-role-meta">
                           <span>{[loc, eduText, types].filter(Boolean).join(' · ')}</span>
                           {countdown && countdown.daysLeft >= 0 ? (

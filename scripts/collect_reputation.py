@@ -273,6 +273,7 @@ def parse_page(document, enterprise_id, channel, collected_at, now=None):
         records.append({
             'id': 'nowcoder:' + identity, 'provider': 'nowcoder', 'url': url, 'title': title[:100],
             'attribution': attribution, 'excerpt': text[:length] + ('…' if len(text) > length else ''), 'kind': kind,
+            **({'normalizer_version': NORMALIZER_VERSION} if attribution == 'uncertain' else {}),
             'published_at': source_time(content.get('createTime'), now), 'collected_at': collected_at,
             'city': work_cities[0] if len(work_cities) == 1 else None, 'role': role_match[1] if role_match else None,
             'department': dept_match[1] if dept_match else None,
@@ -424,6 +425,17 @@ def discover_enterprises(config, state, client):
     return outcomes
 
 
+def recheck_candidates(entry):
+    """Excerpts can prioritize a fresh read, never establish attribution."""
+    page = entry.get('channels', {}).get('discussion', {})
+    return {
+        row['id'] for row in page.get('records', [])
+        if row.get('kind') == 'experience' and row.get('attribution') == 'uncertain'
+        and row.get('normalizer_version') != NORMALIZER_VERSION
+        and attribution_for(row['title'], row['excerpt'], page['names']) == 'target'
+    }
+
+
 def collect(config, state, state_path, budget, limit, force=False):
     if config.get('schema_version') != 1 or state.get('schema_version', 1) != 1 or not isinstance(state.get('enterprises', {}), dict):
         raise ValueError('unsupported_state_or_config')
@@ -450,7 +462,17 @@ def collect(config, state, state_path, budget, limit, force=False):
         report.update(elapsed_seconds=round(time.monotonic() - started, 2), requests=client.requests)
         return state, report
     report['discovery'] = discover_enterprises(config, state, client)
-    seeds = sorted(config['enterprises'], key=lambda item: (-item.get('priority', 0), state['enterprises'].get(str(item['id']), {}).get('last_attempt_at', '')))
+    candidates = {key: recheck_candidates(entry) for key, entry in state['enterprises'].items()}
+    report.update(recheck_candidates=sum(map(len, candidates.values())), rechecked=0, confirmed=0)
+
+    def order(item):
+        key = str(item['id'])
+        old = state['enterprises'].get(key, {})
+        # Give candidate discussions one early turn, then resume the normal age-based rotation.
+        priority = bool(candidates.get(key)) and old.get('recheck_attempt') != NORMALIZER_VERSION
+        return (not priority, -item.get('priority', 0), old.get('last_attempt_at', ''))
+
+    seeds = sorted(config['enterprises'], key=order)
     consecutive_blocks = 0
     for seed in seeds:
         if report['attempted'] >= limit or time.monotonic() >= client.deadline:
@@ -463,7 +485,7 @@ def collect(config, state, state_path, budget, limit, force=False):
         if not force and old.get('normalizer_version') == NORMALIZER_VERSION and old.get('status') == 'ok' and old.get('last_success_epoch', 0) + config['cache_hours'] * 3600 > now:
             report['cached'] += 1
             continue
-        entry = {**old, 'last_attempt_at': stamp(), 'normalizer_version': NORMALIZER_VERSION}
+        entry = {**old, 'last_attempt_at': stamp()}
         channels = dict(old.get('channels', {}))
         report['attempted'] += 1
         successes = 0
@@ -477,11 +499,20 @@ def collect(config, state, state_path, budget, limit, force=False):
                     raise ValueError('invalid_configured_topic')
                 path = f'/enterprise/{key}/{channel}' + (f'?evaluateSubscriptTab={topic_id}' if topic_id else '')
                 document = client.get(path)
+                # Some public landing pages serve only the JS shell. Use the
+                # second page allowance for explicit page 1, never a third request.
+                can_page = not topic_id and config.get('max_pages', 1) > 1
+                shell = (can_page and '__INITIAL_STATE__' not in document
+                         and 'page/enterprise/main.entry.js' in document)
+                if shell:
+                    document = client.get(path + '?page=1')
                 page = parse_page(document, seed['id'], channel, stamp())
                 page['pages_read'] = 1
                 page['pagination_status'] = 'first_page_only'
                 page['first_page_mode'] = 'public_experience_topic' if topic_id else 'generic'
-                if not topic_id and config.get('max_pages', 1) > 1 and page['public_rows']:
+                if shell:
+                    page['first_page_mode'] = 'explicit_page_one'
+                if can_page and not shell and page['public_rows']:
                     try:
                         topic = discussion_topic_path(document, key, page['names']) if channel == 'discussion' else None
                         following = parse_page(client.get(topic or f'/enterprise/{key}/{channel}?page=2'), seed['id'], channel, stamp())
@@ -500,6 +531,13 @@ def collect(config, state, state_path, budget, limit, force=False):
                     raise ValueError('configured_company_name_changed')
                 if any(previous.get('legal_name') and previous['legal_name'] != page['legal_name'] for previous in channels.values()):
                     raise ValueError('enterprise_legal_name_changed')
+                if channel == 'discussion':
+                    entry['normalizer_version'] = NORMALIZER_VERSION
+                    for row in page['records']:
+                        if row['id'] in candidates.get(key, ()):
+                            report['rechecked'] += 1
+                            if row['kind'] == 'experience' and row['attribution'] == 'target':
+                                report['confirmed'] += 1
                 # Retain unseen older records without refreshing their timestamps.
                 previous = channels.get(channel, {})
                 previous_records = {row['id']: row for row in previous.get('records', [])}
@@ -531,6 +569,8 @@ def collect(config, state, state_path, budget, limit, force=False):
                 # Try the independent next channel, without retrying this page.
                 if consecutive_blocks >= 3:
                     break
+        if candidates.get(key):
+            entry['recheck_attempt'] = NORMALIZER_VERSION
         entry['channels'] = channels
         if successes:
             report['successes'] += 1

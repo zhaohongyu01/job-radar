@@ -202,6 +202,8 @@ jobs:
           report = json.loads(Path('data/reputation/report.json').read_text())
           lines = ['## 企业口碑独立采集',
                    f"用时 {report['elapsed_seconds']} 秒；请求 {report['requests']} 次；尝试 {report['attempted']} 家；成功读取 {report['successes']} 家；失败页面 {report['failures']} 个；缓存跳过 {report['cached']} 家。"]
+          if report.get('recheck_candidates'):
+              lines.append(f"历史工作体验候选 {report['recheck_candidates']} 条，重新读取 {report['rechecked']} 条，确认归属 {report['confirmed']} 条。")
           index_path = Path('data/reputation/public/index.json')
           if index_path.exists():
               rows = json.loads(index_path.read_text())['entities']

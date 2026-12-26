@@ -75,6 +75,41 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(report['attempted'], 0)
             self.assertEqual(report['cached'], 6)
 
+    def test_public_shell_uses_second_request_for_page_one_and_rechecks_original(self):
+        requests = []
+
+        class Client(FakePublicClient):
+            def get(self, path):
+                requests.append(path)
+                if path.endswith('/discussion'):
+                    return '<script src="/page/enterprise/main.entry.js"></script>'
+                if path.endswith('page=1'):
+                    return document(2, dict(id=1234, title='示例科技实习体验', authorId=12,
+                                            content='我在示例科技工作两年，工作氛围很好。', createTime=1700000000000))
+                return super().get(path)
+
+        old = c.parse_page(document(2), 2, 'discussion', AT)
+        row = old['records'][0]
+        row.update(normalizer_version=4, kind='experience', attribution='uncertain',
+                   title='示例科技实习体验', excerpt='我在示例科技工作两年…')
+        state = dict(normalizer_version=4, enterprises={'2': dict(normalizer_version=4, channels={'discussion': old})})
+        with TemporaryDirectory() as tmp, patch.object(c, 'PublicClient', Client):
+            state, report = c.collect(dict(CONFIG, max_pages=2), state, Path(tmp)/'state.json', 30, 1)
+        self.assertEqual([url for url in requests if '/discussion' in url],
+                         ['/enterprise/2/discussion', '/enterprise/2/discussion?page=1'])
+        self.assertEqual((report['recheck_candidates'], report['rechecked'], report['confirmed']), (1, 1, 1))
+
+    def test_interview_only_success_does_not_upgrade_discussion_version(self):
+        class Client(FakePublicClient):
+            def get(self, path):
+                return '<html>Unavailable</html>' if path.endswith('/discussion') else super().get(path)
+
+        state = dict(normalizer_version=4, enterprises={'1': dict(normalizer_version=4)})
+        with TemporaryDirectory() as tmp, patch.object(c, 'PublicClient', Client):
+            state, _ = c.collect(CONFIG, state, Path(tmp)/'state.json', 30, 1)
+        self.assertEqual(state['enterprises']['1']['status'], 'partial')
+        self.assertEqual(state['enterprises']['1']['normalizer_version'], 4)
+
     def test_topic_discovery_uses_only_same_enterprise_public_experience_tabs(self):
         html = '<a href="/enterprise/1/discussion?evaluateSubscriptTab=12">公司福利(5)</a><a href="/enterprise/1/discussion?evaluateSubscriptTab=13">工作强度(8)</a>'
         self.assertEqual(c.discussion_topic_path(html, '1'), '/enterprise/1/discussion?evaluateSubscriptTab=13')

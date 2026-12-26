@@ -6,6 +6,12 @@
     {"url": "https://career.cmbchina.com/", "prefer_over": ["career.cmbchina.com/positionlist/", "cmb-recruitment-mobile.paas.cmbchina.com/positionlist/"]}
   ],
   "portals": {
+    "nesc.zhiye.com": "东北证券(?:股份有限公司)?",
+    "longshine1.zhiye.com": "朗新科技(?:集团(?:股份有限公司)?)?",
+    "coli688.zhiye.com": "中海企业发展集团(?:有限公司)?",
+    "jumpcan1.zhiye.com": "济川药业(?:集团(?:有限公司|股份有限公司)?)?",
+    "xinhecheng1.zhiye.com": "(?:浙江)?新和成(?:股份有限公司)?",
+    "sdqcpc1.zhiye.com": "(?:山东)?惟普新材(?:科技有限公司)?",
     "zhaopin.meituan.com": "美团(?:集团)?",
     "campus.boe.com": "京东方(?:科技集团(?:股份有限公司)?|智慧医工业务|-本科生可投岗位)?",
     "job.fandow.com": "凡岛(?:秋招新品牌事业部专场)?",

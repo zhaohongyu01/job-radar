@@ -624,6 +624,31 @@ SOURCES.extend([
      'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['国企', '企业 / 其他'],
      'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
 ])
+# Official channels with verified work locations in Shandong. Register only
+# the recruitment categories for which the portal actually lists local jobs.
+for _slug, _brand, _host, _portal, _routes in (
+    ('nesc', '东北证券', 'nesc', '48ed3252-4081-46e0-839d-03008abcc684', 'campus social'),
+    ('longshine', '朗新科技', 'longshine1', 'b6390a50-3642-4a08-8e1c-3bd273065e68', 'campus'),
+    ('coli', '中海企业发展集团', 'coli688', 'fd023bcc-6bf0-46c2-adec-51490d09d644', 'campus'),
+    ('jumpcan', '济川药业', 'jumpcan1', '4bd0fb9f-8956-442d-97e6-07ed9c3f3390', 'social'),
+    ('nhu', '新和成', 'xinhecheng1', '7288c652-0224-43a2-aea3-3e1b8facdd89', 'campus social'),
+    ('weipu', '惟普新材', 'sdqcpc1', 'e0abd5eb-16ee-44be-b662-cfd66fecffcb', 'campus'),
+):
+    for _route in _routes.split():
+        _campus = _route == 'campus'
+        _finance = _slug == 'nesc'
+        _type = '校招' if _campus else '社招'
+        SOURCES.append({
+            'id': f'{_slug}-{_route}', 'name': f'{_brand} · {_type}',
+            'url': f'https://{_host}.zhiye.com/{_route}/', 'adapter': 'zhiye_jobs',
+            'portal_id': _portal, 'business_type': '2' if _campus else '1',
+            'institution': _brand, 'default_type': _type,
+            'pack': 'finance' if _finance else 'large-enterprises',
+            'scope': '山东及全国', 'recruitment_types': [_type],
+            'sectors': ['银行 / 金融'] if _finance else ['企业 / 其他'],
+            'trust': '官方招聘平台', 'source_family': '证券官方招聘' if _finance else '大型企业官方招聘',
+        })
+
 # Keep the source registry self-describing.  The UI can show these fields and
 # future city source packs can select them without changing the collector's
 # parsing loop.
@@ -645,7 +670,7 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
     if s.get('adapter') in {'zhiye_jobs', 'haier_jobs', 'haier_campus', 'official_bank'}
 }
 SOURCE_PACKS = {
-    'regional-official': ['jinan', 'jinan-employment', 'gzw', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
+    'regional-official': ['jinan', 'jinan-employment', 'gzw'],
     'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
     # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF,
@@ -654,7 +679,10 @@ SOURCE_PACKS = {
     # hrss.qingdao.gov.cn / career.upc.edu.cn time out or geo-block overseas cloud
     # runners while succeeding in <1s from China NAS IP. Ownership is exclusive.
     # Jinan HRSS also links to local hospital sites that the hosted runner cannot reach.
-    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'hrss'],
+    # The three provincial feeds share the domestic SDEI network path. The
+    # NAS scans them after school headlines and before historical backfill.
+    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'hrss',
+                                        'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     'public-leads': ['wondercv', 'offerjack'],

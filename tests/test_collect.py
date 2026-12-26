@@ -38,8 +38,9 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(packed, {source['id'] for source in c.SOURCES})
         self.assertIn('boc-recruitment', c.source_pack_ids('finance'))
         self.assertIn('jinan-employment', c.source_pack_ids('regional-official'))
-        self.assertIn('sdei-civil-exams', c.source_pack_ids('regional-official'))
-        self.assertIn('sdei-jobfairs', c.source_pack_ids('regional-official'))
+        for sid in ('sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'):
+            self.assertIn(sid, c.source_pack_ids('universities-b'))
+            self.assertNotIn(sid, c.source_pack_ids('regional-official'))
         self.assertIn('taiping-campus', c.source_pack_ids('finance'))
         self.assertIn('picc-campus', c.source_pack_ids('finance'))
         self.assertIn('chinalife-campus', c.source_pack_ids('finance'))
@@ -51,6 +52,8 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('weichai-campus', c.source_pack_ids('large-enterprises'))
         self.assertIn('tsingtao-campus', c.source_pack_ids('large-enterprises'))
         self.assertIn('qilu-pharma-campus', c.source_pack_ids('large-enterprises'))
+        for sid in ('nesc-campus', 'nesc-social'):
+            self.assertIn(sid, c.source_pack_ids('finance'))
         self.assertIn('linglong-campus', c.source_pack_ids('large-enterprises'))
         for sid in (
             'cnnc-campus', 'cnnc-social', 'cmhk-campus', 'cmhk-social',
@@ -62,6 +65,8 @@ class CollectionTests(unittest.TestCase):
             'united-imaging-campus', 'united-imaging-social',
             'ccccltd-campus', 'ccccltd-social', 'xdf-campus', 'xdf-social',
             'chery-campus', 'chery-social',
+            'longshine-campus', 'coli-campus', 'jumpcan-social',
+            'nhu-campus', 'nhu-social', 'weipu-campus',
         ):
             self.assertIn(sid, c.source_pack_ids('large-enterprises'))
         self.assertIn('sdnu-graduate-talks', c.source_pack_ids('universities-b'))
@@ -2809,7 +2814,7 @@ class CollectionTests(unittest.TestCase):
         self.assertNotIn('qdhrss', c.SOURCE_PACKS['regional-official'])
         self.assertIn('upc', c.SOURCE_PACKS['universities-b'])
         self.assertNotIn('upc', c.SOURCE_PACKS['universities-a'])
-        self.assertIn('sdei-jobfairs', c.SOURCE_PACKS['regional-official'])
+        self.assertIn('sdei-jobfairs', c.SOURCE_PACKS['universities-b'])
         jobfairs = next(s for s in c.SOURCES if s['id'] == 'sdei-jobfairs')
         self.assertEqual(jobfairs['page_size'], 15)
         self.assertEqual(jobfairs['list_timeout'], 18)

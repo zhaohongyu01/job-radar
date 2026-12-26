@@ -138,7 +138,7 @@ try {
     searchGate.release();
     const retry = page.getByRole('button', { name: '重试全文搜索' });
     await retry.waitFor();
-    assert.equal(await page.getByText('没有符合当前条件的公告', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('暂时没有匹配的机会', { exact: true }).count(), 0);
     options.failSearch = false;
     await retry.click();
     await page.waitForFunction(() => document.querySelectorAll('.opp-card').length === 1);

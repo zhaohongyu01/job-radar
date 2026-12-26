@@ -284,7 +284,7 @@ try {
     await page.locator('.opp-card').filter({ hasText: jobA.title }).waitFor();
     assert.equal(listCalls(), 2); assert.equal(searchCalls(), 2);
     releaseOld();
-    await input.fill('旧全文专属'); await page.getByText('没有符合当前条件的公告', { exact: true }).waitFor();
+    await input.fill('旧全文专属'); await page.getByText('暂时没有匹配的机会', { exact: true }).waitFor();
     assert.equal(await page.locator('.opp-card').count(), 0); assert.equal(searchCalls(), 2);
     await input.fill('新全文专属'); await page.locator('.opp-card').filter({ hasText: jobA.title }).waitFor();
   });

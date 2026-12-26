@@ -141,6 +141,21 @@ class ExamParserTests(unittest.TestCase):
             is_in_shandong_or_national_scope("上海电机学院2026年公开招聘公告", source_id="campus-exam-hub")
         )
 
+    def test_cross_year_registration_and_followup(self):
+        schedule = extract_exam_schedule(
+            "报名时间：2026年12月25日9:00—1月1日16:00。资格初审至1月2日。"
+            "网上缴费至1月3日。笔试时间：1月15日。面试时间：2027年2月8日。",
+            "2026-12-24",
+        )
+        self.assertEqual(schedule["reg_start"], "2026-12-25")
+        self.assertEqual(schedule["reg_end"], "2027-01-01")
+        self.assertEqual(schedule["audit_end"], "2027-01-02")
+        self.assertEqual(schedule["payment_end"], "2027-01-03")
+        self.assertEqual(schedule["written_exam_date"], "2027-01-15")
+        self.assertEqual(schedule["interview_date"], "2027-02-08")
+        january = extract_exam_schedule("报名时间：1月2日至5日", "2026-12-27")
+        self.assertEqual(january["reg_end"], "2027-01-05")
+
     def test_extract_schedule_and_stage_with_collapsed_lines(self):
         # Even when newlines are collapsed into spaces by HTML cleaner, sentence splitting extracts all dates
         text = (

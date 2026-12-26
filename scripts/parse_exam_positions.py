@@ -383,6 +383,15 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
     }
     explicit_reg_range = False
 
+    def milestone(year, month, day):
+        # A January milestone in a year-end notice often omits the new year.
+        anchor = schedule['reg_start'] or schedule['reg_end'] or published_at or ''
+        if not year and re.match(r'^202\d-\d\d-', anchor):
+            year = anchor[:4]
+            if int(anchor[5:7]) >= 10 and int(month) <= 3:
+                year = str(int(year) + 1)
+        return _normalize_cn_date(year or default_year, month, day)
+
     # Split on both line breaks and Chinese sentence punctuation so space-collapsed bodies still parse cleanly
     segments = [
         re.sub(r'\s+', ' ', seg).strip()
@@ -401,13 +410,13 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
                 line,
             )
             if range_m:
-                y1 = range_m.group(1) or default_year
                 m1 = range_m.group(2)
                 d1 = range_m.group(3)
-                y2 = range_m.group(4) or y1
                 m2 = range_m.group(5) or m1
                 d2 = range_m.group(6)
-                schedule['reg_start'] = _normalize_cn_date(y1, m1, d1)
+                schedule['reg_start'] = milestone(range_m.group(1), m1, d1)
+                y1 = (schedule['reg_start'] or default_year)[:4]
+                y2 = range_m.group(4) or str(int(y1) + (int(m2) < int(m1)))
                 schedule['reg_end'] = _normalize_cn_date(y2, m2, d2)
                 explicit_reg_range = True
             else:
@@ -421,39 +430,35 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
                 else:
                     single_cn = re.search(r'(?:截止|截至)[^0-9]{0,8}?(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
                     if single_cn:
-                        schedule['reg_end'] = _normalize_cn_date(
-                            single_cn.group(1) or default_year,
-                            single_cn.group(2),
-                            single_cn.group(3),
-                        )
+                        schedule['reg_end'] = milestone(*single_cn.groups())
 
         # 2. Audit window
         if not schedule['audit_end'] and re.search(r'查询时间|资格初审|初审时间', line):
             dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 last = dates[-1]
-                schedule['audit_end'] = _normalize_cn_date(last[0] or default_year, last[1], last[2])
+                schedule['audit_end'] = milestone(*last)
 
         # 3. Payment window
         if not schedule['payment_end'] and re.search(r'缴费时间|网上缴费|报名确认|缴费确认|缴纳.*费|缴费截止', line):
             dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 last = dates[-1]
-                schedule['payment_end'] = _normalize_cn_date(last[0] or default_year, last[1], last[2])
+                schedule['payment_end'] = milestone(*last)
 
         # 4. Admit card printing
         if not schedule['admit_card_start'] and re.search(r'准考证.*打印|打印准考证|领取准考证', line):
             dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 first = dates[0]
-                schedule['admit_card_start'] = _normalize_cn_date(first[0] or default_year, first[1], first[2])
+                schedule['admit_card_start'] = milestone(*first)
 
         # 5. Written exam date
         if not schedule['written_exam_date'] and re.search(r'笔试时间|笔试定于|统一笔试', line):
             dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 first = dates[0]
-                schedule['written_exam_date'] = _normalize_cn_date(first[0] or default_year, first[1], first[2])
+                schedule['written_exam_date'] = milestone(*first)
 
         if not schedule['interview_date']:
             day = r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日'
@@ -462,17 +467,13 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
             match = planned or labelled
             if match:
                 year, month, date = match.groups()
-                schedule['interview_date'] = _normalize_cn_date(year or default_year, month, date)
+                schedule['interview_date'] = milestone(year, month, date)
 
     if ROLLING_RE.search(text or ''):
         schedule['reg_mode'] = 'rolling'
         until_m = UNTIL_RE.search(text or '')
         if until_m:
-            schedule['rolling_until'] = _normalize_cn_date(
-                until_m.group(1) or default_year,
-                until_m.group(2),
-                until_m.group(3),
-            )
+            schedule['rolling_until'] = milestone(*until_m.groups()[:3])
         if not explicit_reg_range:
             schedule['reg_end'] = None
     else:

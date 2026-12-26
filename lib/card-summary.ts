@@ -86,6 +86,55 @@ export function cardSummaryFor(job: Job): CardSummary {
   return job.card_summary?.version === 1 ? { ...job.card_summary, text: job.excerpt } : extractCardSummary(job);
 }
 
+const GENERIC_MAJOR_LABELS = new Set(['不限', '不限专业', '专业不限', '不限学科']);
+
+/**
+ * Structured single-line fallback summary for opportunities whose source page
+ * provides metadata tables (positions list or majors) without prose intro/duties.
+ */
+export function fallbackCardSummary(job: Job): { label: string; text: string } | null {
+  const posNames: string[] = [];
+  const seenPos = new Set<string>();
+  for (const raw of [
+    ...(job.positions || []).map((p) => p.name || p.position_name || ''),
+    ...(job.sample_positions || []),
+  ]) {
+    const cleaned = raw.trim();
+    if (!cleaned || /^\d+$/.test(cleaned) || seenPos.has(cleaned)) continue;
+    seenPos.add(cleaned);
+    posNames.push(cleaned);
+  }
+  if (posNames.length > 0 && (job.kind === '招聘公告' || posNames.length >= 2)) {
+    const shown = posNames.slice(0, 4);
+    const preview = shown.join('、');
+    const totalPositions = Math.max(posNames.length, job.position_count || 0);
+    return {
+      label: '涵盖岗位',
+      text: totalPositions > shown.length ? `${preview} 等 ${totalPositions} 个岗位` : preview,
+    };
+  }
+
+  const majors: string[] = [];
+  const seenMajors = new Set<string>();
+  for (const raw of [
+    ...(job.majors || []),
+    ...(job.positions || job.position_matches || []).flatMap((p) => p.majors || []),
+  ]) {
+    const cleaned = raw.trim();
+    if (!cleaned || GENERIC_MAJOR_LABELS.has(cleaned) || seenMajors.has(cleaned)) continue;
+    seenMajors.add(cleaned);
+    majors.push(cleaned);
+  }
+  if (majors.length > 0) {
+    const preview = majors.slice(0, 5).join('、');
+    return {
+      label: '专业要求',
+      text: majors.length > 5 ? `${preview} 等 ${majors.length} 类` : preview,
+    };
+  }
+  return null;
+}
+
 /** Reuse an introduction only for exactly the same unambiguous full name.
  * Brands, departments, subsidiaries and branches never borrow each other's. */
 export function buildCardSummaries(jobs: Job[], fullText: Readonly<Record<string, string>> = {}): Map<string, CardSummary> {

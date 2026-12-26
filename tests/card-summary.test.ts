@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixtureJob } from './fixtures/job.ts';
 import { filterJobs, defaultFilters } from '../lib/jobs.ts';
-import { buildCardSummaries, CARD_SUMMARY_LIMIT, cardSummaryFor, extractCardSummary, validateCardSummary } from '../lib/card-summary.ts';
+import { buildCardSummaries, CARD_SUMMARY_LIMIT, cardSummaryFor, extractCardSummary, fallbackCardSummary, validateCardSummary } from '../lib/card-summary.ts';
 import { projectBrowsingJobs, validateBrowsingJob } from '../lib/browse-index.ts';
 
 const company = '甲科技有限公司';
@@ -100,4 +100,34 @@ await test('summary bounds count unicode characters and malformed source metadat
   validateCardSummary(summary);
   for (const changes of [{ text: 'a'.repeat(CARD_SUMMARY_LIMIT + 1) }, { source_url: 'javascript:alert(1)' }, { source_url: 'https://user:password@example.org' }, { source_published_at: 'invalid' }])
     assert.throws(() => validateCardSummary({ ...summary, ...changes }));
+});
+
+await test('fallbackCardSummary derives structured positions or majors when prose body is absent', () => {
+  const noticeWithPositions = fixtureJob({
+    kind: '招聘公告',
+    positions: [
+      { name: '财务分析岗', majors: ['会计学'], education: '本科', city: '济南' },
+      { name: '算法工程师', majors: ['计算机'], education: '硕士', city: '济南' },
+    ],
+    position_count: 5,
+  });
+  assert.deepEqual(fallbackCardSummary(noticeWithPositions), {
+    label: '涵盖岗位',
+    text: '财务分析岗、算法工程师 等 5 个岗位',
+  });
+
+  const metadataOnlyRole = fixtureJob({
+    kind: '具体岗位',
+    majors: ['土木工程', '工程管理', '不限专业'],
+  });
+  assert.deepEqual(fallbackCardSummary(metadataOnlyRole), {
+    label: '专业要求',
+    text: '土木工程、工程管理',
+  });
+
+  const genericOnly = fixtureJob({
+    kind: '具体岗位',
+    majors: ['不限专业', '专业不限'],
+  });
+  assert.equal(fallbackCardSummary(genericOnly), null);
 });

@@ -319,22 +319,26 @@ export function useUrlSync({
 
   const openView = useCallback(
     (view: Filters['view']) => {
-      if (view === filters.view && view === 'all') return;
+      if (view === filters.view && (view === 'all' || view === 'companies')) return;
       if (filters.view === 'all') discoveryFilters.current = filters;
       const nextFilters =
-        view === 'all' ? { ...discoveryFilters.current, view: 'all' } : personalViewFilters(view);
+        view === 'all'
+          ? { ...discoveryFilters.current, view: 'all' }
+          : view === 'companies'
+            ? { ...discoveryFilters.current, view: 'companies' }
+            : personalViewFilters(view);
       clearTimeout(queryTimer.current);
       setQueryDraft(nextFilters.query);
       setFilters(nextFilters);
       setPage(1);
       window.scrollTo(0, 0);
       if (typeof window !== 'undefined') {
-        const newQuery = formatUrlQuery(nextFilters, linkedJobId, requestedEmployerId, 1);
+        const newQuery = formatUrlQuery(nextFilters, linkedJobId, requestedEmployerId, 1, groupCompanies);
         const newUrl = `${window.location.pathname}${newQuery}${window.location.hash}`;
         window.history.pushState({ view, jobId: linkedJobId }, '', newUrl);
       }
     },
-    [filters, linkedJobId, requestedEmployerId],
+    [filters, linkedJobId, requestedEmployerId, groupCompanies],
   );
 
   const handleApplyBrowsing = useCallback(

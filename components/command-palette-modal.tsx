@@ -168,6 +168,17 @@ export function CommandPaletteModal({
             },
           },
           {
+            id: 'view-companies',
+            group: '工作台与视图',
+            label: '打开「名企广场」企业目录',
+            keywords: '名企 广场 企业 目录 公司 画像 口碑',
+            icon: 'job',
+            onSelect: () => {
+              onSwitchView('companies');
+              onOpenChange(false);
+            },
+          },
+          {
             id: 'view-saved',
             group: '工作台与视图',
             label: '打开「我的收藏 / 待投递」',

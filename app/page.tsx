@@ -77,6 +77,9 @@ const LazyBackupImportSheet = lazy(() =>
 const LazySourceStatusSheet = lazy(() =>
   import('@/components/source-status-sheet').then((m) => ({ default: m.SourceStatusSheet })),
 );
+const LazyEmployerDirectory = lazy(() =>
+  import('@/components/jobs/employer-directory').then((m) => ({ default: m.EmployerDirectory })),
+);
 
 export default function Home() {
   return (
@@ -730,6 +733,40 @@ function HomeContent() {
           </div>
         )}
 
+        {filters.view === 'companies' ? (
+          <Suspense
+            fallback={
+              <div className="emp-dir-grid" aria-busy="true">
+                <div className="opp-skeleton" />
+                <div className="opp-skeleton" />
+              </div>
+            }
+          >
+            <LazyEmployerDirectory
+              jobs={allJobs}
+              now={today || now}
+              loading={loading}
+              hasData={Boolean(data)}
+              workCities={workCities}
+              employerRecords={employerRecords}
+              reputationIndex={reputation.index}
+              onOpenJob={(job) => void openDetail(job)}
+              onFilterInDiscover={(companyName, keepCities) => {
+                const base = resetJobFilters(filters, keepCities ? ['city', 'workCities'] : []);
+                setFilters({
+                  ...base,
+                  ...(keepCities ? {} : { city: '全部城市', workCities: [] }),
+                  view: 'all',
+                  type: '全部',
+                  year: '全部',
+                  query: companyName,
+                });
+                setPage(1);
+                window.scrollTo(0, 0);
+              }}
+            />
+          </Suspense>
+        ) : (
         <div
           className={
             'page-grid' +
@@ -1123,6 +1160,7 @@ function HomeContent() {
             ) : null}
           </div>
         </div>
+        )}
       </main>
 
 
@@ -1229,10 +1267,10 @@ function HomeContent() {
         </SheetContent>
       </Sheet>
 
-      {(splitView && isDesktopSplit && !splitFullOpen ? null : selected) ? (
+      {(splitView && isDesktopSplit && filters.view !== 'companies' && !splitFullOpen ? null : selected) ? (
         <Suspense fallback={null}>
           <LazyDetailDrawer
-            selected={splitView && isDesktopSplit && !splitFullOpen ? null : selected}
+            selected={splitView && isDesktopSplit && filters.view !== 'companies' && !splitFullOpen ? null : selected}
             filters={filters}
             city={workCities}
             now={now}
@@ -1311,7 +1349,14 @@ function HomeContent() {
         onApplyCity={(city) => {
           handleFilterChange('workCities', [city]);
         }}
-        onApplySearch={(q) => updateQuery(q, true)}
+        onApplySearch={(q) => {
+          if (filters.view === 'companies') {
+            setFilters((prev) => ({ ...prev, view: 'all', query: q }));
+            setPage(1);
+          } else {
+            updateQuery(q, true);
+          }
+        }}
         onSwitchView={(v) => openView(v as Filters['view'])}
         onExportBackup={exportPersonal}
         onImportBackup={triggerFilePicker}

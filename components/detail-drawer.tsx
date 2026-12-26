@@ -17,6 +17,8 @@ import {
   Eye,
   ExternalLink,
   MapPin,
+  ArrowUpRight,
+  Building2,
 } from 'lucide-react';
 import {
   Sheet,
@@ -54,7 +56,8 @@ import { positionMatches } from '@/lib/eligibility';
 import { ApplicationTracker } from '@/components/application-tracker';
 import { formatDate, OutLink } from '@/components/job-card';
 import { TalkEvents } from '@/components/talk-events';
-import { EmployerEntry } from '@/components/employer-workspace';
+import { EmployerEntry, useEmployerOpen } from '@/components/employer-workspace';
+import { resolveEmployer } from '@/lib/employers';
 import { StructuredJobProse } from '@/components/jobs/structured-job-prose';
 import {
   buildLocationPresentation,
@@ -114,6 +117,8 @@ export function DetailDrawer({
   initialChannelKey?: string | null;
   focusChannelsNonce?: number;
 }) {
+  const employerActions = useEmployerOpen();
+  const resolvedEmployer = useMemo(() => (selected ? resolveEmployer(selected) : null), [selected]);
   const [positionSearch, setPositionSearch] = useState({ jobId: '', value: '' });
   const [expandedCityJobId, setExpandedCityJobId] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -1019,15 +1024,27 @@ export function DetailDrawer({
                     )}
                   </section>
 
-                  {siblingRoleItems.length > 1 && onSelectJob && (
+                  {siblingRoleItems.length > 1 && onSelectJob ? (
                     <section className="detail-siblings-panel" id="drawer-sec-siblings" aria-label="同企业其余在招岗位">
                       <div className="detail-siblings-head">
-                        <span className="opp-group-directory-label">同企本批次岗位</span>
-                        <span className="detail-siblings-count">
-                          {siblingIndex >= 0
-                            ? `${siblingIndex + 1} / ${siblingRoleItems.length}`
-                            : `共 ${siblingRoleItems.length} 个`}
-                        </span>
+                        <div className="detail-siblings-head-left">
+                          <span className="opp-group-directory-label">同企本批次岗位</span>
+                          <span className="detail-siblings-count">
+                            {siblingIndex >= 0
+                              ? `${siblingIndex + 1} / ${siblingRoleItems.length}`
+                              : `共 ${siblingRoleItems.length} 个`}
+                          </span>
+                        </div>
+                        {employerActions && resolvedEmployer && (
+                          <button
+                            type="button"
+                            className="detail-siblings-employer-btn"
+                            onClick={() => employerActions.open(selected)}
+                          >
+                            <span>企业主页与口碑</span>
+                            <ArrowUpRight size={13} />
+                          </button>
+                        )}
                       </div>
                       <div className="opp-group-role-list">
                         {siblingRoleItems.slice(0, 8).map((roleItem, idx) => renderSiblingChip(roleItem, idx))}
@@ -1045,7 +1062,22 @@ export function DetailDrawer({
                         </details>
                       )}
                     </section>
-                  )}
+                  ) : employerActions && resolvedEmployer ? (
+                    <div className="detail-employer-jump-bar">
+                      <div className="detail-employer-jump-info">
+                        <Building2 size={14} />
+                        <span>查看该企业客观招聘画像、公开口碑与全部在招</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="detail-siblings-employer-btn"
+                        onClick={() => employerActions.open(selected)}
+                      >
+                        <span>企业主页与口碑</span>
+                        <ArrowUpRight size={13} />
+                      </button>
+                    </div>
+                  ) : null}
 
                   <div id="drawer-sec-tracker" className="detail-tracker-wrap">
                     <ApplicationTracker

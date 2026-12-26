@@ -7,7 +7,7 @@ const ENUMS = {
   type: ['全部', '校招', '社招'],
   sector: ['全部', '企业 / 其他', '国企', '事业单位', '公务员', '银行', '保险', UNKNOWN_SECTOR],
   direction: ['全部', '财务 / 经济', '管理 / 职能', '技术 / 研发', '市场 / 销售'],
-  locationScope: ['exact', 'possible', 'unknown'], view: ['all', 'saved', 'applied', 'hidden', 'planned', 'pipeline'],
+  locationScope: ['exact', 'possible', 'unknown'], view: ['all', 'companies', 'saved', 'applied', 'hidden', 'planned', 'pipeline'],
   applicationStage: ['all', 'planned', 'applied', 'test', 'interview', 'offer', 'rejected', 'withdrawn'],
   provenance: ['全部', '高校 / 政府', '第三方线索'], kind: ['全部', '具体岗位', '招聘公告', '宣讲会'],
   salary: ['全部', '6K以上', '8K以上', '10K以上', '15K以上', '20K以上'],

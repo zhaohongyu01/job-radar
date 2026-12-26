@@ -3,6 +3,7 @@
 import {
   Bookmark,
   Briefcase,
+  Building2,
   Compass,
   FileSpreadsheet,
   Kanban,
@@ -46,6 +47,15 @@ export function BottomTabBar(props: BottomTabBarProps) {
         >
           <Compass size={18} />
           <span>发现</span>
+        </button>
+        <button
+          type="button"
+          className={`bottom-tab${activeView === 'companies' ? ' is-active' : ''}`}
+          aria-current={activeView === 'companies' ? 'page' : undefined}
+          onClick={() => onOpenView('companies')}
+        >
+          <Building2 size={18} />
+          <span>名企</span>
         </button>
         <button
           type="button"

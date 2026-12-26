@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Bell, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Columns2, Plus, X } from 'lucide-react';
+import { Bell, Building2, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Columns2, List, Plus, X } from 'lucide-react';
 import {
   Pagination,
   PaginationContent,
@@ -390,6 +390,17 @@ export function ResultsToolbar({
       cohortUncertainCount,
     };
   }, [filtered, showCohortStat, filters.year]);
+  const hasMultiRoleCompany = useMemo(() => {
+    if (groupCompanies || filtered.length < 2) return false;
+    const seen = new Set<string>();
+    for (const j of filtered) {
+      const key = (j.company || '').trim();
+      if (!key) continue;
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  }, [groupCompanies, filtered]);
   const hasSelectedCities = useMemo(() => selectedWorkCities(filters).length > 0, [filters]);
 
   return (
@@ -468,6 +479,30 @@ export function ResultsToolbar({
           </div>
 
           <div className="result-toggles">
+            {filters.view === 'all' && (
+              <fieldset className="seg seg-view-grain" aria-label="列表展示粒度">
+                <button
+                  type="button"
+                  aria-pressed={groupCompanies}
+                  onClick={() => {
+                    if (!groupCompanies) onToggleGroupCompanies();
+                  }}
+                >
+                  <Building2 size={13} />
+                  <span>按企业看</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!groupCompanies}
+                  onClick={() => {
+                    if (groupCompanies) onToggleGroupCompanies();
+                  }}
+                >
+                  <List size={13} />
+                  <span>按岗位看</span>
+                </button>
+              </fieldset>
+            )}
             <button
               type="button"
               className="toggle-chip toggle-chip-sm"
@@ -491,14 +526,6 @@ export function ResultsToolbar({
                 上次访问后更新
               </button>
             )}
-            <button
-              type="button"
-              className="toggle-chip toggle-chip-sm toggle-merge"
-              aria-pressed={groupCompanies}
-              onClick={onToggleGroupCompanies}
-            >
-              合并同企业
-            </button>
           </div>
         </div>
 
@@ -620,6 +647,45 @@ export function ResultsToolbar({
           )}
         </div>
       </div>
+
+      {filters.view === 'all' &&
+        data &&
+        !searchPending &&
+        ((groupCompanies &&
+          (filters.type === '社招' ||
+            filters.sort === 'salary_desc' ||
+            Boolean(filters.query.trim()))) ||
+          (!groupCompanies &&
+            filters.type === '校招' &&
+            !filters.query.trim() &&
+            filters.sort === 'newest' &&
+            hasMultiRoleCompany)) && (
+          <div className="view-grain-hint">
+            <span>
+              {groupCompanies ? (
+                <>
+                  {filters.query.trim()
+                    ? `正在检索「${filters.query.trim()}」`
+                    : filters.sort === 'salary_desc'
+                      ? '正在按薪资从高到低比对'
+                      : '当前为社招视角'}
+                  ，切到 <strong>按岗位看</strong> 可直接横向比对薪资与岗位职责。
+                </>
+              ) : (
+                <>
+                  当前有同企业多个岗位平铺，切到 <strong>按企业看</strong> 可合并为单层企业卡，避免单家刷屏。
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              className="view-grain-hint-btn"
+              onClick={onToggleGroupCompanies}
+            >
+              {groupCompanies ? '切到按岗位看' : '切回按企业看'}
+            </button>
+          </div>
+        )}
 
       {filters.view === 'all' && (
         <div className="result-subbar">

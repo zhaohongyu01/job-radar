@@ -48,9 +48,12 @@ export function buildGroupRoleItems(jobs: Job[], groupCompany?: string): GroupRo
       item.company,
       displayCompany,
       item,
-    );
+    ).replace(/^[\s\-—–_·•|:：/]+/, '').trim() || salaryInfo.cleanTitle;
     const strippedRole =
-      stripTrailingAtsCode(rawRole).replace(/\s*[（(][A-Za-z]\d{4,}[)）]\s*$/, '').trim() || rawRole;
+      stripTrailingAtsCode(rawRole)
+        .replace(/\s*[（(][A-Za-z]\d{4,}[)）]\s*$/, '')
+        .replace(/^[\s\-—–_·•|:：/]+/, '')
+        .trim() || rawRole;
     const rawPosList = [
       ...(item.positions || []).map((p) => p.name || p.position_name || ''),
       ...(item.sample_positions || []),

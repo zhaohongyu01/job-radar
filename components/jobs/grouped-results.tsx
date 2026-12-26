@@ -1,21 +1,38 @@
 'use client';
 
 import { memo, useMemo, useState } from 'react';
-import { ChevronDown, Search, X } from 'lucide-react';
+import { ArrowUpRight, Bookmark, Check, ChevronDown, Search, X } from 'lucide-react';
 import { JobTable } from '@/components/job-table';
 import { JobCard } from '@/components/job-card';
-import { EmployerEntry } from '@/components/employer-workspace';
+import { HighlightText } from '@/components/highlight-text';
+import { EmployerEntry, useEmployerOpen } from '@/components/employer-workspace';
+import { cardSummaryFor, fallbackCardSummary } from '@/lib/card-summary';
+import { formatMonthlyK } from '@/lib/employer-catalog';
 import { buildGroupRoleItems } from '@/lib/grouping';
 import type { GroupRoleItem, JobGroup } from '@/lib/grouping';
-import { effectiveNewestDate, isUnread, personalFor, selectedWorkCities } from '@/lib/jobs';
+import {
+  cardChangeAlert,
+  effectiveJobSectors,
+  effectiveJobTypes,
+  effectiveNewestDate,
+  employerBrand,
+  formatCompanyDisplay,
+  getDeadlineCountdown,
+  isExpired,
+  isUnread,
+  parseSalaryRange,
+  personalFor,
+  sanitizeDisplayExcerpt,
+  selectedWorkCities,
+  UNKNOWN_SECTOR,
+} from '@/lib/jobs';
 import type { Filters, Job, Personal } from '@/lib/jobs';
 import type { CardDensity, ViewMode } from '@/lib/browsing';
 
 export type DisplayBlock = JobGroup & { grouped: boolean };
 
-const DEFAULT_VISIBLE_ROLES = 4;
+const DEFAULT_VISIBLE_ROLES = 3;
 const ROLE_BATCH_SIZE = 16;
-const CARD_BATCH_SIZE = 20;
 
 export interface GroupedResultsProps {
   displayBlocks: DisplayBlock[];
@@ -41,6 +58,58 @@ interface GroupedBlockProps extends Omit<GroupedResultsProps, 'displayBlocks'> {
   group: DisplayBlock;
 }
 
+function summarizeGroupHeader(jobs: Job[], now: number) {
+  let salaryMin = Number.POSITIVE_INFINITY;
+  let salaryMax = 0;
+  let urgentDays: number | null = null;
+  let isDirect = false;
+  const cityCounts = new Map<string, number>();
+  let sector = '';
+
+  for (const job of jobs) {
+    if (!isDirect && employerBrand(job.source_id, job.employer_brand)) {
+      isDirect = true;
+    }
+    if (!sector) {
+      const candidate = effectiveJobSectors(job).find(
+        (s) => s && s !== UNKNOWN_SECTOR && s !== '综合',
+      );
+      if (candidate) sector = candidate;
+    }
+    const sal = parseSalaryRange(job);
+    if (sal && Number.isFinite(sal.min) && sal.min > 0) {
+      if (sal.min < salaryMin) salaryMin = sal.min;
+      const upper = Number.isFinite(sal.max) && sal.max >= sal.min ? sal.max : sal.min;
+      if (upper > salaryMax) salaryMax = upper;
+    }
+    if (job.deadline && !isExpired(job, now)) {
+      const cd = getDeadlineCountdown(job.deadline, now);
+      if (cd && cd.daysLeft >= 0 && cd.daysLeft <= 3) {
+        urgentDays = urgentDays === null ? cd.daysLeft : Math.min(urgentDays, cd.daysLeft);
+      }
+    }
+    for (const c of job.cities || []) {
+      if (c && c !== '其他' && c !== '地区待确认') {
+        cityCounts.set(c, (cityCounts.get(c) || 0) + 1);
+      }
+    }
+  }
+
+  const salaryRange =
+    Number.isFinite(salaryMin) && salaryMax > 0
+      ? salaryMin === salaryMax
+        ? `${formatMonthlyK(salaryMin)}/月`
+        : `${formatMonthlyK(salaryMin)}–${formatMonthlyK(salaryMax)}/月`
+      : null;
+
+  const topCities = [...cityCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+    .slice(0, 4)
+    .map(([c]) => c);
+
+  return { salaryRange, urgentDays, isDirect, sector, topCities };
+}
+
 const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
   group,
   viewMode,
@@ -60,11 +129,11 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
   onStageChange,
   onCopy,
 }: GroupedBlockProps) {
+  const employerActions = useEmployerOpen();
   const [roleQueryRaw, setRoleQueryRaw] = useState('');
   const [roleVisibleLimit, setRoleVisibleLimit] = useState<number | null>(null);
-  const [extraCardsLimit, setExtraCardsLimit] = useState(0);
 
-  const renderJobs = (jobs: Job[]) =>
+  const renderSingleJobs = (jobs: Job[]) =>
     viewMode === 'table' ? (
       <JobTable
         jobs={jobs}
@@ -105,10 +174,22 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
     [group.grouped, group.jobs, group.company],
   );
 
+  const headerStats = useMemo(
+    () => (group.grouped ? summarizeGroupHeader(group.jobs, now) : null),
+    [group.grouped, group.jobs, now],
+  );
+
   if (!group.grouped) {
-    return <div>{renderJobs(group.jobs)}</div>;
+    return <div>{renderSingleJobs(group.jobs)}</div>;
   }
 
+  const primaryJob = group.jobs[0];
+  const { monogram } = formatCompanyDisplay(
+    primaryJob.company,
+    primaryJob.title,
+    primaryJob.source_id,
+    primaryJob.employer_brand,
+  );
   const roleQuery = roleQueryRaw.trim().toLowerCase();
   const filteredRoleItems = roleQuery
     ? roleItems.filter((r) => r.searchText.includes(roleQuery))
@@ -119,203 +200,232 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
   const visibleRoles = filteredRoleItems.slice(0, currentRoleLimit);
   const remainingRoleCount = Math.max(0, filteredRoleItems.length - visibleRoles.length);
   const rolesExpanded = currentRoleLimit > baseRoleLimit;
+  const isCompact = cardDensity === 'compact';
 
-  const remainingJobsCount = Math.max(0, group.jobs.length - 1);
-  const shownExtraCards = Math.min(remainingJobsCount, extraCardsLimit);
-  const cardsExpanded = shownExtraCards > 0;
-  const hiddenExtraCards = Math.max(0, remainingJobsCount - shownExtraCards);
-
-  const renderRoleChip = (roleItem: GroupRoleItem, idx: number) => {
+  const renderRoleRow = (roleItem: GroupRoleItem, idx: number) => {
     const item = roleItem.job;
     const isActive = Boolean(selectedId && selectedId === item.id);
     const rec = personalFor(item, personal);
     const itemApplied = Boolean(rec.applied);
     const itemSaved = Boolean(rec.saved);
     const itemUnread = isUnread(item, personal);
-    const stateClass = itemApplied
-      ? ' is-applied'
-      : itemSaved
-        ? ' is-saved'
-        : !itemUnread
-          ? ' is-read'
-          : '';
+    const expired = isExpired(item, now);
+    const countdown = !expired ? getDeadlineCountdown(item.deadline, now) : null;
+    const changeAlert = cardChangeAlert(item, now);
+    const displayTypes = effectiveJobTypes(item);
+
+    const summary = cardSummaryFor(item);
+    const rawExcerpt = sanitizeDisplayExcerpt(summary.text);
+    const fallback = rawExcerpt ? null : fallbackCardSummary(item);
+    const summaryText = rawExcerpt || fallback?.text || '';
+    const summaryLabel = rawExcerpt
+      ? { company: '单位介绍', responsibilities: '岗位职责', notice: '招聘说明' }[summary.kind]
+      : fallback?.label || '';
 
     const metaParts: string[] = [];
-    if (roleItem.suffix) metaParts.push(roleItem.suffix);
-    if (roleItem.city && !roleItem.suffix.includes(roleItem.city)) {
-      metaParts.push(roleItem.city);
-    }
-    if (roleItem.eduShort && !roleItem.suffix.includes(roleItem.eduShort)) {
-      metaParts.push(roleItem.eduShort);
-    }
-    const compactMeta = metaParts.join('·');
+    if (roleItem.city) metaParts.push(roleItem.city);
+    if (roleItem.eduShort) metaParts.push(roleItem.eduShort);
+    if (displayTypes.length) metaParts.push(displayTypes.join('/'));
+    if (roleItem.subUnit) metaParts.push(roleItem.subUnit);
 
     return (
-      <button
+      <div
         key={item.id || `${group.id}-role-${idx}`}
-        type="button"
-        className={`opp-group-role-chip${isActive ? ' is-active' : ''}${stateClass}`}
-        onClick={() => onDetail(item)}
-        title={`${roleItem.rawRole}${roleItem.tooltipMeta ? ` · ${roleItem.tooltipMeta}` : ''}${itemApplied ? '（已投递）' : itemSaved ? '（已收藏）' : ''}（点击查看岗位详情与投递链接）`}
+        className={`opp-group-role-row${isActive ? ' is-active' : ''}${!itemUnread ? ' is-read' : ''}${expired ? ' is-expired' : ''}`}
       >
-        {itemApplied && (
-          <>
-            <span className="opp-group-role-status" aria-hidden="true">
-              ✓
+        <div className="opp-group-role-main">
+          <div className="opp-group-role-top">
+            <button
+              type="button"
+              className="opp-group-role-title-btn"
+              onClick={() => onDetail(item)}
+              onMouseEnter={() => {
+                if (onLoadDetail) void onLoadDetail(item);
+              }}
+            >
+              <HighlightText text={roleItem.cleanRole} query={filters.query} />
+            </button>
+            {roleItem.isBrochure && <span className="opp-group-badge is-muted">简章</span>}
+            {changeAlert && (
+              <span className={`opp-alert ${changeAlert.tone === 'warning' ? 'is-warning' : ''}`}>
+                {changeAlert.text}
+              </span>
+            )}
+            <span className="opp-group-role-facts">
+              {metaParts.join(' · ')}
+              {countdown && countdown.daysLeft >= 0 && (
+                <span className={`opp-group-countdown${countdown.daysLeft <= 3 ? ' is-urgent' : ''}`}>
+                  {metaParts.length ? ' · ' : ''}
+                  {countdown.daysLeft === 0 ? '今日截止' : `剩 ${countdown.daysLeft} 天`}
+                </span>
+              )}
+              {expired && <span className="opp-group-countdown is-expired"> · 已截止</span>}
             </span>
-            <span className="sr-only">已投递</span>
-          </>
-        )}
-        {!itemApplied && itemSaved && (
-          <>
-            <span className="opp-group-role-status" aria-hidden="true">
-              ★
+          </div>
+          {!isCompact && summaryText && (
+            <p className="opp-group-role-summary">
+              <strong>{summaryLabel}：</strong>
+              <HighlightText text={summaryText} query={filters.query} />
+            </p>
+          )}
+        </div>
+
+        <div className="opp-group-role-right">
+          <span className={`opp-group-role-sal${roleItem.salaryShort ? '' : ' is-muted'}`}>
+            {roleItem.salaryShort || '薪资待核实'}
+          </span>
+          {itemApplied ? (
+            <span className="opp-group-applied-pill" title="已标记投递">
+              <Check size={12} /> 已投
             </span>
-            <span className="sr-only">已收藏</span>
-          </>
-        )}
-        <span className="opp-group-role-name">{roleItem.cleanRole}</span>
-        {compactMeta && <span className="opp-group-role-meta">{compactMeta}</span>}
-        {roleItem.salaryShort && (
-          <span className="opp-group-role-salary">{roleItem.salaryShort}</span>
-        )}
-        {roleItem.isBrochure && <span className="opp-group-role-tag">简章</span>}
-      </button>
+          ) : null}
+          <button
+            type="button"
+            className={`opp-group-bm-btn${itemSaved ? ' is-saved' : ''}`}
+            disabled={!ready}
+            aria-pressed={itemSaved}
+            aria-label={`${itemSaved ? '取消收藏' : '收藏'}：${roleItem.rawRole}`}
+            title={itemSaved ? '取消收藏' : '收藏岗位'}
+            onClick={() => onToggle(item, 'saved')}
+          >
+            <Bookmark size={14} fill={itemSaved ? 'currentColor' : 'none'} />
+          </button>
+        </div>
+      </div>
     );
   };
 
   return (
-    <div className="opp-group">
+    <article className="opp-group" aria-label={`${group.company} 在招岗位聚合`}>
       <div className="opp-group-head">
-        <div className="opp-group-title">
-          <EmployerEntry job={group.jobs[0]} name={group.company} />
-          <span className="opp-group-meta">
-            {group.label} · 最新 {effectiveNewestDate(group.jobs[0], now) || '日期未明确'}
+        <div className="opp-group-identity">
+          <span className="opp-group-monogram" aria-hidden="true">
+            {monogram}
           </span>
-        </div>
-        <div className="opp-group-count">
-          <span>共 {group.jobs.length} 个在招岗位</span>
-        </div>
-      </div>
-      <div className="opp-group-directory" aria-label={`${group.company}在招岗位速览`}>
-        {roleItems.length > DEFAULT_VISIBLE_ROLES && (
-          <div className="opp-group-directory-bar">
-            <span className="opp-group-directory-label">
-              {roleQuery ? `匹配 ${filteredRoleItems.length} 个岗位` : '岗位速览'}
-            </span>
-            <div className="opp-group-filter">
-              <Search size={12} />
-              <input
-                type="text"
-                value={roleQueryRaw}
-                onChange={(e) => {
-                  setRoleQueryRaw(e.target.value);
-                  setRoleVisibleLimit(null);
-                }}
-                placeholder="搜岗位、城市或部门"
-                aria-label={`筛选${group.company}在招岗位`}
-              />
-              {roleQueryRaw && (
-                <button
-                  type="button"
-                  className="opp-group-filter-clear"
-                  aria-label="清空本组岗位筛选"
-                  onClick={() => {
-                    setRoleQueryRaw('');
-                    setRoleVisibleLimit(null);
-                  }}
-                >
-                  <X size={12} />
-                </button>
+          <div className="opp-group-head-main">
+            <div className="opp-group-title">
+              <EmployerEntry job={primaryJob} name={group.company} />
+              {headerStats?.isDirect && <span className="opp-group-badge is-brand">官网直招</span>}
+              {headerStats?.sector && <span className="opp-group-badge is-muted">{headerStats.sector}</span>}
+              {headerStats?.urgentDays !== null && headerStats?.urgentDays !== undefined && (
+                <span className="opp-group-badge is-urgent">
+                  {headerStats.urgentDays === 0 ? '今日截止' : `剩 ${headerStats.urgentDays} 天截止`}
+                </span>
               )}
             </div>
-            {!roleQuery && (
-              <button
-                type="button"
-                className="opp-group-roles-btn"
-                aria-expanded={rolesExpanded}
-                onClick={() => setRoleVisibleLimit(rolesExpanded ? null : ROLE_BATCH_SIZE)}
-              >
-                {rolesExpanded ? '收起岗位' : '更多岗位'}
-                <ChevronDown size={13} />
-              </button>
-            )}
+            <div className="opp-group-sub">
+              <span>
+                匹配 <strong>{group.jobs.length}</strong> 岗
+              </span>
+              {headerStats && headerStats.topCities.length > 0 && (
+                <span>工作地：{headerStats.topCities.join(' / ')}</span>
+              )}
+              <span>
+                {group.label} · 最新 {effectiveNewestDate(primaryJob, now) || '日期未明确'}
+              </span>
+            </div>
           </div>
-        )}
-        <div className="opp-group-role-list">
-          {visibleRoles.map((roleItem, idx) => renderRoleChip(roleItem, idx))}
-          {roleQuery && filteredRoleItems.length === 0 && (
-            <span className="opp-group-role-empty">未找到匹配的本组岗位</span>
+        </div>
+
+        <div className="opp-group-head-right">
+          {headerStats?.salaryRange && (
+            <div className="opp-group-salary-range">
+              <strong>{headerStats.salaryRange}</strong>
+              <small>参考薪资区间</small>
+            </div>
+          )}
+          {employerActions && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm opp-group-home-btn"
+              onClick={() => employerActions.open(primaryJob)}
+            >
+              <span>企业主页</span>
+              <ArrowUpRight size={13} />
+            </button>
           )}
         </div>
-        {(rolesExpanded || (roleQuery && remainingRoleCount > 0)) && (
-          <div className="opp-group-roles-actions">
+      </div>
+
+      <div className="opp-group-role-rows" aria-label={`${group.company}在招岗位列表`}>
+        {visibleRoles.map((roleItem, idx) => renderRoleRow(roleItem, idx))}
+        {roleQuery && filteredRoleItems.length === 0 && (
+          <div className="opp-group-role-empty-row">未找到匹配「{roleQueryRaw}」的本企业岗位</div>
+        )}
+      </div>
+
+      {(group.jobs.length > DEFAULT_VISIBLE_ROLES || employerActions) && (
+        <div className="opp-group-foot">
+          <div className="opp-group-foot-left">
+            {group.jobs.length > DEFAULT_VISIBLE_ROLES && (
+              <div className="opp-group-filter">
+                <Search size={12} />
+                <input
+                  type="text"
+                  value={roleQueryRaw}
+                  onChange={(e) => {
+                    setRoleQueryRaw(e.target.value);
+                    setRoleVisibleLimit(null);
+                  }}
+                  placeholder={`在 ${group.jobs.length} 个岗位中筛选…`}
+                  aria-label={`筛选${group.company}在招岗位`}
+                />
+                {roleQueryRaw && (
+                  <button
+                    type="button"
+                    className="opp-group-filter-clear"
+                    aria-label="清空本组岗位筛选"
+                    onClick={() => {
+                      setRoleQueryRaw('');
+                      setRoleVisibleLimit(null);
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="opp-group-foot-actions">
             {remainingRoleCount > 0 && (
               <button
                 type="button"
-                className="opp-group-roles-btn"
-                onClick={() => setRoleVisibleLimit(currentRoleLimit + ROLE_BATCH_SIZE)}
+                className="opp-group-foot-btn"
+                aria-expanded={rolesExpanded}
+                onClick={() =>
+                  setRoleVisibleLimit(
+                    (prev) => (prev ?? DEFAULT_VISIBLE_ROLES) + ROLE_BATCH_SIZE,
+                  )
+                }
               >
-                <span>继续查看 · 还有 {remainingRoleCount} 个</span>
-                <ChevronDown size={12} />
+                <span>展开其余 {remainingRoleCount} 个岗位</span>
+                <ChevronDown size={13} />
               </button>
             )}
-            {rolesExpanded && (
+            {rolesExpanded && !roleQuery && (
               <button
                 type="button"
-                className="opp-group-roles-btn is-collapse"
+                className="opp-group-foot-btn is-collapse"
                 onClick={() => setRoleVisibleLimit(null)}
               >
                 <span>收起其余岗位</span>
               </button>
             )}
+            {employerActions && (
+              <button
+                type="button"
+                className="opp-group-foot-btn is-primary"
+                onClick={() => employerActions.open(primaryJob)}
+              >
+                <span>查看企业画像与全部岗位</span>
+                <ArrowUpRight size={13} />
+              </button>
+            )}
           </div>
-        )}
-      </div>
-      <div className="opp-group-members">{renderJobs(group.jobs.slice(0, 1))}</div>
-      {remainingJobsCount > 0 && (
-        <div className="opp-group-more">
-          <button
-            type="button"
-            className="opp-group-more-btn"
-            aria-expanded={cardsExpanded}
-            onClick={() =>
-              setExtraCardsLimit((prev) =>
-                prev > 0 ? 0 : Math.min(remainingJobsCount, CARD_BATCH_SIZE),
-              )
-            }
-          >
-            <span>
-              {cardsExpanded
-                ? `收起其余 ${remainingJobsCount} 条完整卡片`
-                : `展开其余 ${remainingJobsCount} 条完整卡片`}
-            </span>
-            <ChevronDown size={14} />
-          </button>
-          {cardsExpanded && (
-            <div className="opp-group-members">
-              {renderJobs(group.jobs.slice(1, 1 + shownExtraCards))}
-              {hiddenExtraCards > 0 && (
-                <button
-                  type="button"
-                  className="opp-group-more-btn is-batch"
-                  onClick={() =>
-                    setExtraCardsLimit((prev) =>
-                      Math.min(
-                        remainingJobsCount,
-                        (prev || CARD_BATCH_SIZE) + CARD_BATCH_SIZE,
-                      ),
-                    )
-                  }
-                >
-                  继续展示下 {Math.min(CARD_BATCH_SIZE, hiddenExtraCards)} 条（剩余 {hiddenExtraCards} 条）
-                </button>
-              )}
-            </div>
-          )}
         </div>
       )}
-    </div>
+    </article>
   );
 });
 

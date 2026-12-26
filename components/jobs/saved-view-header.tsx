@@ -39,6 +39,10 @@ export function SavedViewHeader({
     return <h1 className="sr-only">发现机会</h1>;
   }
 
+  if (view === 'companies') {
+    return null;
+  }
+
   return (
     <div className="saved-view-header">
       <h1 className="page-title">

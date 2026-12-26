@@ -84,19 +84,51 @@ try {
     job(3, { company: '合并样本有限公司', title: '合并样本有限公司 · 行政' }),
     job(4, { title: '独立样本岗位', recent_change: { type: 'deadline_extended', label: '截止调整', detail: `报名截止时间调整为 ${dlShortened}（原截止时间：${dlOriginal}）`, date: today }, deadline: `${dlShortened}T23:59:59+08:00` }),
   ];
-  await run('company groups show the newest record and expand the rest; clarified deadlines are not extensions', { rows: groupRows, prefs: { groupCompanies: true } }, async ({ page }) => {
+  const groupExpandRows = [
+    ...groupRows.slice(0, 3),
+    job(5, { company: '合并样本有限公司', title: '合并样本有限公司 · 审计' }),
+    groupRows[3],
+  ];
+  await run('company groups render single-layer role rows and expand the rest; clarified deadlines are not extensions', { rows: groupExpandRows, prefs: { groupCompanies: true } }, async ({ page }) => {
     const group = page.locator('.opp-group').first();
     await group.waitFor();
-    assert.equal(await group.locator('.opp-card:visible').count(), 1);
-    await group.getByText('展开其余 2 条').click();
-    assert.equal(await group.locator('.opp-card:visible').count(), 3);
-    assert.ok(await group.getByText('收起其余 2 条').isVisible());
-    const clarified = page.locator('.opp-card').filter({ hasText: '会计' });
+    assert.equal(await group.locator('.opp-card').count(), 0, 'enterprise aggregate card must not nest .opp-card');
+    assert.equal(await group.locator('.opp-group-role-row:visible').count(), 3);
+    await group.getByRole('button', { name: '展开其余 1 个岗位' }).click();
+    assert.equal(await group.locator('.opp-group-role-row:visible').count(), 4);
+    assert.ok(await group.getByRole('button', { name: '收起其余岗位' }).isVisible());
+    await group.getByRole('button', { name: '收起其余岗位' }).click();
+    assert.equal(await group.locator('.opp-group-role-row:visible').count(), 3);
+    const clarified = group.locator('.opp-group-role-row').filter({ hasText: '会计' });
     assert.equal(await clarified.getByText('截止延期').count(), 0);
     assert.equal(await clarified.locator('.opp-alert').count(), 0);
     assert.equal(await page.locator('.opp-card').filter({ hasText: '独立样本岗位' }).locator('.opp-alert.is-warning').count(), 1);
     assert.equal(await page.getByText('单位性质未明确').count(), 0);
     if (output) await page.screenshot({ path: resolve(output, 'groups-1440.png'), fullPage: true });
+  });
+
+  await run('dual view switcher toggles 按企业看/按岗位看 and 名企广场 opens employer directory without overflow', { rows: groupExpandRows, prefs: { groupCompanies: true } }, async ({ page }) => {
+    await page.locator('.opp-group').first().waitFor();
+    await page.getByRole('button', { name: '按岗位看' }).click();
+    await page.waitForFunction(() => new URLSearchParams(location.search).get('group') === '0');
+    assert.equal(await page.locator('.opp-group').count(), 0);
+    assert.equal(await page.locator('.opp-card').count(), 5);
+    await page.getByRole('button', { name: '按企业看' }).click();
+    await page.locator('.opp-group').first().waitFor();
+
+    await page.getByRole('button', { name: '名企广场' }).click();
+    await page.waitForFunction(() => new URLSearchParams(location.search).get('view') === 'companies');
+    const dirCard = page.locator('.emp-dir-card').filter({ hasText: '合并样本有限公司' }).first();
+    await dirCard.waitFor();
+    assert.ok(await dirCard.getByText('4 条').isVisible());
+    const noOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+    assert.equal(noOverflow, true, '名企广场 should have zero horizontal overflow');
+    await dirCard.getByRole('button', { name: '在发现机会看全部' }).click();
+    await page.waitForFunction(() => !new URLSearchParams(location.search).has('view'));
+    await page.waitForFunction(() => new URLSearchParams(location.search).get('q') === '合并样本有限公司');
+    await page.waitForFunction(() => new URLSearchParams(location.search).get('cities') === '');
+    assert.equal(await page.locator('.result-count-num').textContent(), '4');
+    if (output) await page.screenshot({ path: resolve(output, 'companies-1440.png'), fullPage: true });
   });
 
   const many = Array.from({ length: 45 }, (_, i) => job(100 + i));

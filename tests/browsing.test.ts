@@ -138,3 +138,13 @@ void test('kind filter supports 宣讲会 across restoreBrowsing and URL round-t
   const query = formatUrlQuery(filters);
   assert.equal(parseUrlState(query).filters?.kind, '宣讲会');
 });
+
+void test('companies view and group=0 survive restoreBrowsing and URL round-trips', () => {
+  const filters = { ...defaultFilters, view: 'companies', workCities: ['济南'], city: '济南' };
+  assert.equal(restoreBrowsing({ filters }).filters.view, 'companies');
+  const query = formatUrlQuery(filters, null, null, 1, false);
+  const parsed = parseUrlState(query);
+  assert.equal(parsed.filters?.view, 'companies');
+  assert.deepEqual(parsed.filters?.workCities, ['济南']);
+  assert.equal(parsed.groupCompanies, false);
+});

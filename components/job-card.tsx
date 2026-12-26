@@ -52,7 +52,7 @@ import { report } from '@/lib/rum';
 import { extractSalary } from '@/lib/salary-display';
 import { EmployerEntry } from '@/components/employer-workspace';
 import { APPLICATION_STAGES } from '@/lib/personal-records';
-import { cardSummaryFor } from '@/lib/card-summary';
+import { cardSummaryFor, fallbackCardSummary } from '@/lib/card-summary';
 import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
 
 export { extractSalary } from '@/lib/salary-display';
@@ -197,9 +197,13 @@ function JobCardInner({
   const countdown = getDeadlineCountdown(job.deadline, now);
   const { cleanTitle, salary } = extractSalary(job);
   const summary = cardSummaryFor(job);
-  const excerptText = sanitizeDisplayExcerpt(summary.text);
+  const rawExcerptText = sanitizeDisplayExcerpt(summary.text);
+  const fallbackSummary = rawExcerptText ? null : fallbackCardSummary(job);
+  const excerptText = rawExcerptText || fallbackSummary?.text || '';
   const summaryId = useId();
-  const summaryLabel = { company: '单位介绍', responsibilities: '岗位职责', notice: '招聘说明' }[summary.kind];
+  const summaryLabel = rawExcerptText
+    ? { company: '单位介绍', responsibilities: '岗位职责', notice: '招聘说明' }[summary.kind]
+    : fallbackSummary?.label || '招聘说明';
   const stageInfo = getLifecycleStage(job, now);
   const changeAlert = cardChangeAlert(job, now);
   const { displayCompany, monogram } = formatCompanyDisplay(job.company, cleanTitle, job.source_id);

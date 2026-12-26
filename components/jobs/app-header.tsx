@@ -139,6 +139,14 @@ export function AppHeader({
           <button
             type="button"
             className="app-nav-item"
+            aria-current={activeView === 'companies' ? 'page' : undefined}
+            onClick={() => onOpenView('companies')}
+          >
+            名企广场
+          </button>
+          <button
+            type="button"
+            className="app-nav-item"
             aria-current={isSavedSection ? 'page' : undefined}
             onClick={() => onOpenView('planned')}
           >

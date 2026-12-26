@@ -16,10 +16,16 @@ import { buildEmployerCatalog } from '@/lib/employer-catalog';
 const EmployerDrawer = lazy(() => import('./employer-drawer'));
 type SaveResult = { ok: boolean; message?: string };
 type CatalogRegistration = { jobs: Job[]; onDetail: (job: Job) => void; onOpenEmployer?: () => void; complete: boolean };
-type Workspace = { records: EmployerRecords; open: (job: Job) => void; reputation: ReturnType<typeof useReputation>;
+type Workspace = { records: EmployerRecords; open: (job: Job) => void; openById: (id: string) => void;
+  saveRecord: (id: string, patch: EmployerPatch, expected?: EmployerRecord, overwrite?: boolean) => Promise<SaveResult>;
+  reputation: ReturnType<typeof useReputation>;
   register: (registration: CatalogRegistration) => void; selectId: (id: string | null) => void; requestedId: string | null; missing: boolean };
 const EmployerContext = createContext<Workspace | null>(null);
 export function useEmployerRecords() { return useContext(EmployerContext)?.records || {}; }
+export function useEmployerOpen() {
+  const workspace = useContext(EmployerContext);
+  return workspace ? { open: workspace.open, openById: workspace.openById, saveRecord: workspace.saveRecord } : null;
+}
 export function useEmployerReputation() {
   const workspace = useContext(EmployerContext);
   if (!workspace) throw Error('Employer workspace missing');
@@ -84,6 +90,14 @@ export function EmployerWorkspace({ children }: { children: ReactNode }) {
       }
     }
   }, [enableReputation, registration]);
+  const openById = useCallback((id: string) => {
+    const entry = catalog.get(id);
+    if (entry?.jobs[0]) {
+      show(entry.jobs[0]);
+      return;
+    }
+    selectId(id);
+  }, [catalog, show, selectId]);
   const save = async (id: string, patch: EmployerPatch, expected?: EmployerRecord, overwrite = false): Promise<SaveResult> => {
     try {
       await withPersonalLock(() => commitEmployerPatch(localStorage, id, patch, new Date().toISOString(), expected, overwrite));
@@ -94,7 +108,7 @@ export function EmployerWorkspace({ children }: { children: ReactNode }) {
     }
   };
   const open = !!requestedId && selection?.profile.id === requestedId;
-  return <EmployerContext.Provider value={{ records, open: show, reputation, register, selectId, requestedId,
+  return <EmployerContext.Provider value={{ records, open: show, openById, saveRecord: save, reputation, register, selectId, requestedId,
     missing: !!requestedId && registration.complete && !catalog.has(requestedId) }}>
     {children}
     {selection && <Suspense fallback={open ? <output className="toast">正在打开企业口碑…</output> : null}>

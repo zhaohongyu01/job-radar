@@ -87,6 +87,7 @@ export default function EmployerDrawer({
 
   const [keyword, setKeyword] = useState(profile.name);
   const [editKeywordOpen, setEditKeywordOpen] = useState(false);
+  const [roleQuery, setRoleQuery] = useState('');
   const [city, setCity] = useState('全部城市');
   const [includeUnknown, setIncludeUnknown] = useState(true);
   const [history, setHistory] = useState(false);
@@ -105,14 +106,33 @@ export default function EmployerDrawer({
   );
 
   const opportunities = useMemo(() => {
-    return jobs.filter(
-      (row) =>
-        (history || !isExpired(row, now)) &&
-        (city === '全部城市' ||
-          (row.cities || []).includes(city) ||
-          (includeUnknown && !(row.cities || []).length)),
-    );
-  }, [jobs, history, now, city, includeUnknown]);
+    const q = roleQuery.trim().toLowerCase();
+    return jobs.filter((row) => {
+      if (!history && isExpired(row, now)) return false;
+      if (
+        city !== '全部城市' &&
+        !(row.cities || []).includes(city) &&
+        !(includeUnknown && !(row.cities || []).length)
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = [
+          row.title,
+          ...(row.cities || []),
+          ...(row.majors || []),
+          ...(row.sample_positions || []),
+          ...(row.positions || []).flatMap((p) => [p.name || p.position_name || '', ...(p.majors || [])]),
+          row.education || '',
+          row.source_name || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [jobs, roleQuery, history, now, city, includeUnknown]);
 
   const events = useMemo(() => employerEvents(jobs), [jobs]);
   const hiringProfile = useMemo(() => summarizeEmployerHiringProfile(jobs, now), [jobs, now]);
@@ -166,9 +186,14 @@ export default function EmployerDrawer({
   const hasInSiteReputation = Boolean(repMatch) || curatedRefs.length > 0;
 
   const hasExpiredJobs = hiringProfile.totalCount > hiringProfile.activeCount;
-  const showRoleFilters = jobs.length > 3 || cities.length > 1 || hasExpiredJobs;
+  const showRoleSearch = jobs.length > 3;
+  const showCitySelect = cities.length > 1;
+  const showRoleFilters = showRoleSearch || showCitySelect || hasExpiredJobs;
   const activeRoleFilterCount =
-    (city !== '全部城市' ? 1 : 0) + (history ? 1 : 0) + (!includeUnknown ? 1 : 0);
+    (roleQuery.trim() ? 1 : 0) +
+    (city !== '全部城市' ? 1 : 0) +
+    (history ? 1 : 0) +
+    (!includeUnknown ? 1 : 0);
 
   const copyCompany = async () => {
     const url = new URL(window.location.href);
@@ -480,7 +505,35 @@ export default function EmployerDrawer({
 
             {showRoleFilters && filterOpen && (
               <div className="emp-drawer-role-filters">
-                {cities.length > 1 && (
+                {showRoleSearch && (
+                  <div className="emp-drawer-role-search">
+                    <Search size={13} />
+                    <input
+                      type="text"
+                      aria-label="在企业岗位中搜索"
+                      value={roleQuery}
+                      onChange={(event) => {
+                        setRoleQuery(event.target.value);
+                        setLimit(8);
+                      }}
+                      placeholder={`在 ${jobs.length} 条岗位中搜名称、专业或城市…`}
+                    />
+                    {roleQuery && (
+                      <button
+                        type="button"
+                        className="emp-drawer-role-search-clear"
+                        aria-label="清空企业岗位搜索"
+                        onClick={() => {
+                          setRoleQuery('');
+                          setLimit(8);
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {showCitySelect && (
                   <label className="emp-drawer-filter-field">
                     <span>工作城市</span>
                     <select
@@ -511,7 +564,7 @@ export default function EmployerDrawer({
                     <span>含已截止 ({hiringProfile.totalCount - hiringProfile.activeCount})</span>
                   </label>
                 )}
-                {cities.length > 1 && (
+                {showCitySelect && (
                   <label className="check-row">
                     <input
                       type="checkbox"
@@ -530,6 +583,21 @@ export default function EmployerDrawer({
             {opportunities.length === 0 ? (
               <div className="emp-drawer-empty">
                 <p>当前筛选下暂无在招岗位。</p>
+                {activeRoleFilterCount > 0 && (
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => {
+                      setRoleQuery('');
+                      setCity('全部城市');
+                      setIncludeUnknown(true);
+                      setHistory(false);
+                      setLimit(8);
+                    }}
+                  >
+                    重置筛选
+                  </button>
+                )}
                 {hasExpiredJobs && !history && (
                   <button
                     type="button"

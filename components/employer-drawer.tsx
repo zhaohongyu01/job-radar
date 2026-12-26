@@ -68,6 +68,7 @@ export default function EmployerDrawer({
   error,
   onSave,
   selectedMajor = '',
+  focusReputationNonce = 0,
 }: {
   profile: EmployerProfile;
   open: boolean;
@@ -80,6 +81,7 @@ export default function EmployerDrawer({
   ready: boolean;
   error: string;
   selectedMajor?: string;
+  focusReputationNonce?: number;
   onSave: (
     patch: EmployerPatch,
     expected?: EmployerRecord,
@@ -100,6 +102,22 @@ export default function EmployerDrawer({
   const [shareCopied, setShareCopied] = useState(false);
   const [shareMessage, setShareMessage] = useState('');
   const [eventLimit, setEventLimit] = useState(10);
+  const reputationSectionRef = useRef<HTMLElement | null>(null);
+  const lastFocusNonceRef = useRef(0);
+
+  useEffect(() => {
+    if (!open || !focusReputationNonce || focusReputationNonce === lastFocusNonceRef.current) {
+      return;
+    }
+    lastFocusNonceRef.current = focusReputationNonce;
+    const timer = window.setTimeout(() => {
+      reputationSectionRef.current?.scrollIntoView({
+        behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [open, focusReputationNonce]);
 
   const cities = useMemo(
     () =>
@@ -502,6 +520,45 @@ export default function EmployerDrawer({
             )}
           </section>
 
+          {/* Clickable jump strip when in-site interviews/experiences exist so users spot them immediately */}
+          {hasInSiteReputation && (
+            <button
+              type="button"
+              className="emp-drawer-rep-banner"
+              onClick={() =>
+                reputationSectionRef.current?.scrollIntoView({
+                  behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                    ? 'auto'
+                    : 'smooth',
+                  block: 'start',
+                })
+              }
+            >
+              <span>
+                站内已收录{' '}
+                <strong>
+                  {[
+                    repMatch && repMatch.item.interview_count > 0
+                      ? `${repMatch.item.interview_count} 条面经`
+                      : '',
+                    repMatch && repMatch.item.experience_count > 0
+                      ? `${repMatch.item.experience_count} 条工作体验`
+                      : '',
+                    repMatch && repMatch.item.question_count > 0
+                      ? `${repMatch.item.question_count} 条讨论`
+                      : '',
+                    curatedRefs.length > 0 ? `${curatedRefs.length} 条公开面经参考` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </strong>
+              </span>
+              <span className="emp-drawer-rep-banner-cta">
+                直达查看 <ChevronDown size={13} />
+              </span>
+            </button>
+          )}
+
           {/* Primary C-Position: Actionable Open Opportunities with direct apply links */}
           <section className="emp-drawer-block" aria-label="企业全部机会">
             <div className="emp-drawer-block-head">
@@ -789,13 +846,18 @@ export default function EmployerDrawer({
           )}
 
           {/* External Reputation: Full panel if in-site evidence exists, ultra-compact 1-row toolbar if none */}
-          <section className="emp-drawer-block" aria-label="外部口碑">
+          <section
+            id="emp-drawer-reputation"
+            ref={reputationSectionRef}
+            className="emp-drawer-block"
+            aria-label="面经与外部反馈"
+          >
             {hasInSiteReputation ? (
               <>
                 <ReputationPanel profile={profile} />
                 <PublicEmployerReferences profile={profile} />
                 <div className="emp-drawer-ext-bar">
-                  <span className="emp-drawer-ext-label">站外原文检索</span>
+                  <span className="emp-drawer-ext-label">站外补充检索</span>
                   <div className="employer-source-links emp-drawer-ext-links">
                     {employerResearchLinks(keyword).map((source) => (
                       <a
@@ -815,9 +877,9 @@ export default function EmployerDrawer({
               <div className="emp-drawer-rep-compact">
                 <div className="emp-drawer-block-head">
                   <div className="emp-drawer-block-title">
-                    <h3>外部口碑检索</h3>
+                    <h3>站外口碑检索</h3>
                     <span className="employer-neutral">
-                      {reputation.loading ? '口碑索引读取中…' : '暂无站内评价'}
+                      {reputation.loading ? '索引读取中…' : '评价不足 · 暂无综合分'}
                     </span>
                   </div>
                   <button

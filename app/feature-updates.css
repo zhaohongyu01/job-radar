@@ -4630,3 +4630,69 @@ html[data-base-ui-scroll-locked] .app-bar {
     font-size: 11.5px;
   }
 }
+
+/* ==========================================================================
+   2026-12-26 Reputation Visibility: Rich Interview Badges & Drawer Jump Bar
+   ========================================================================== */
+.employer-entry-hint.is-rich {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid var(--brand-line);
+  border-radius: var(--r-pill);
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.emp-drawer-rep-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 22px;
+  border: 0;
+  border-bottom: 1px solid var(--brand-line);
+  background: color-mix(in srgb, var(--brand-soft) 62%, var(--surface));
+  color: var(--ink-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.emp-drawer-rep-banner:hover {
+  background: var(--brand-soft);
+}
+.emp-drawer-rep-banner strong {
+  color: var(--brand);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.emp-drawer-rep-banner-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  color: var(--brand);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.emp-drawer-rep-compact .emp-drawer-block-title {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.emp-drawer-rep-compact .emp-drawer-block-title > h3,
+.emp-drawer-rep-compact .employer-neutral {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .emp-drawer-rep-banner {
+    padding: 9px 16px;
+  }
+}

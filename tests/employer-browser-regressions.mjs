@@ -78,7 +78,7 @@ try {
     await open(page);
     assert.ok(requests.some(isDrawer));
     assert.match(await panel(page).innerText(), /评价不足 · 暂无综合分/);
-    assert.equal(await panel(page).locator('.employer-source-links a').count(), 3);
+    assert.equal(await panel(page).locator('.employer-source-links a').count(), 5);
     for (const link of await panel(page).locator('.employer-source-links a').all()) {
       const url = new URL(await link.getAttribute('href'));
       assert.equal(url.origin, 'https://www.bing.com'); assert.match(url.searchParams.get('q'), /示例科技有限公司/);

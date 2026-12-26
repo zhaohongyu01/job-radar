@@ -97,8 +97,8 @@ jobs:
           FORCE_REFRESH: ${{ inputs.force_refresh && '1' || '' }}
         run: |
           export no_proxy="$NO_PROXY"
-          timeout 200s "$NAS_PYTHON" scripts/collect_reputation.py \
-            --budget 180 --limit 30 \
+          timeout 330s "$NAS_PYTHON" scripts/collect_reputation.py \
+            --budget 300 --limit 60 \
             --queue data/reputation/queue.json \
             --state data/reputation/state.json \
             --report data/reputation/report.json \

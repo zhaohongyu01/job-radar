@@ -72,7 +72,7 @@ export function ReputationPanel({ profile }: { profile: EmployerProfile }) {
     {reputation.error && <output>{reputation.error}<button className="text-btn" onClick={reputation.retry}>重试口碑</button></output>}
   </div>;
   return <div className="reputation-panel">
-    <div className="employer-section-head"><h3>公开评价与面经</h3><span className="employer-neutral">{REPUTATION_PROVIDERS[item.provider].label} · 公开页部分收录</span></div>
+    <div className="employer-section-head"><h3>站内面经与工作反馈</h3><span className="employer-neutral">{REPUTATION_PROVIDERS[item.provider].label} · 公开页部分收录</span></div>
     {match.items.length > 1 && <label className="employer-field">评价来源<select aria-label="选择评价来源" value={item.id} onChange={event => setSourceId(event.target.value)}>
       {match.items.map(row => <option value={row.id} key={row.id}>{REPUTATION_PROVIDERS[row.provider].label} · {row.name}</option>)}
     </select></label>}

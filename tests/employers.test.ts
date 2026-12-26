@@ -93,7 +93,11 @@ await test('registered official brand and departments keep independent scores an
 
 await test('research URLs are escaped searches on fixed sites and do not pretend to be company matches', () => {
   const links = employerResearchLinks('示例公司 "A&B" <script>');
-  assert.equal(links.length, 3);
+  assert.equal(links.length, 5);
+  assert.deepEqual(
+    links.map((s) => s.domain),
+    ['nowcoder.com', 'maimai.cn', 'zhihu.com', 'xiaohongshu.com', 'kanzhun.com'],
+  );
   for (const source of links) {
     const url = new URL(source.url);
     assert.equal(url.origin, 'https://www.bing.com');

@@ -69,8 +69,10 @@ export function employerResearchLinks(keyword: string) {
   const name = canonical(keyword).slice(0, 160);
   if (!name) return [];
   return [
-    { label: '历史看准评价检索', domain: 'kanzhun.com', topic: '公司评价' },
     { label: '牛客面经', domain: 'nowcoder.com', topic: '面经' },
     { label: '脉脉工作体验', domain: 'maimai.cn', topic: '工作体验' },
+    { label: '知乎评价', domain: 'zhihu.com', topic: '工作体验 怎么样' },
+    { label: '小红书避雷', domain: 'xiaohongshu.com', topic: '工作体验 避雷' },
+    { label: '历史看准评价检索', domain: 'kanzhun.com', topic: '公司评价' },
   ].map(source => ({ ...source, url: `https://www.bing.com/search?q=${encodeURIComponent(`site:${source.domain} "${name.replaceAll('"', '')}" ${source.topic}`)}` }));
 }

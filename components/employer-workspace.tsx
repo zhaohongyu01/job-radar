@@ -16,7 +16,8 @@ import { buildEmployerCatalog } from '@/lib/employer-catalog';
 const EmployerDrawer = lazy(() => import('./employer-drawer'));
 type SaveResult = { ok: boolean; message?: string };
 type CatalogRegistration = { jobs: Job[]; onDetail: (job: Job) => void; onOpenEmployer?: () => void; complete: boolean; selectedMajor?: string };
-type Workspace = { records: EmployerRecords; open: (job: Job) => void; openById: (id: string) => void;
+type OpenEmployerOptions = { section?: 'reputation' };
+type Workspace = { records: EmployerRecords; open: (job: Job, options?: OpenEmployerOptions) => void; openById: (id: string) => void;
   saveRecord: (id: string, patch: EmployerPatch, expected?: EmployerRecord, overwrite?: boolean) => Promise<SaveResult>;
   reputation: ReturnType<typeof useReputation>;
   register: (registration: CatalogRegistration) => void; selectId: (id: string | null) => void; requestedId: string | null; missing: boolean };
@@ -43,6 +44,7 @@ export function EmployerWorkspace({ children }: { children: ReactNode }) {
   const [records, setRecords] = useState<EmployerRecords>({});
   const [ready, setReady] = useState(false), [error, setError] = useState('');
   const [selection, setSelection] = useState<{ profile: EmployerProfile; job: Job } | null>(null);
+  const [focusReputationNonce, setFocusReputationNonce] = useState(0);
   const [requestedId, setRequestedId] = useState<string | null>(null);
   const [registration, register] = useState<CatalogRegistration>({ jobs: [], onDetail: () => {}, complete: false });
   const catalog = useMemo(() => buildEmployerCatalog(registration.jobs), [registration.jobs]);
@@ -70,13 +72,16 @@ export function EmployerWorkspace({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', reload); window.removeEventListener('job-radar-local-workspace-change', reload);
     };
   }, [reload]);
-  const show = useCallback((job: Job) => {
+  const show = useCallback((job: Job, options?: OpenEmployerOptions) => {
     const profile = resolveEmployer(job);
     if (profile) {
       registration.onOpenEmployer?.();
       enableReputation();
       setSelection({ profile, job });
       setRequestedId(profile.id);
+      if (options?.section === 'reputation') {
+        setFocusReputationNonce((n) => n + 1);
+      }
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href);
         url.searchParams.delete('job');
@@ -115,6 +120,7 @@ export function EmployerWorkspace({ children }: { children: ReactNode }) {
       <EmployerDrawer key={selection.profile.id} profile={selection.profile} open={open}
         jobs={catalog.get(selection.profile.id)?.jobs || [selection.job]} now={reputation.now} complete={registration.complete && catalog.has(selection.profile.id)}
         selectedMajor={registration.selectedMajor}
+        focusReputationNonce={focusReputationNonce}
         onDetail={job => { setRequestedId(null); registration.onDetail(job); }}
         onClose={() => {
           if (typeof window !== 'undefined' && window.history.state?.overlay === 'employer') {
@@ -151,21 +157,29 @@ export function EmployerEntry({
     curatedRefs.length;
   const hasEvidence = totalEvidence > 0;
   const hasBadge = hasEvidence || rating != null;
+  const interviewCount = match?.item.interview_count ?? 0;
+  const experienceCount = match?.item.experience_count ?? 0;
+  const questionCount = match?.item.question_count ?? 0;
   const hintLabel =
     score != null
       ? null
-      : match && match.item.experience_count > 0
-        ? null
-        : match && match.item.interview_count > 0
-          ? `面经 ${match.item.interview_count}`
-          : match && match.item.question_count > 0
-            ? `口碑讨论 ${match.item.question_count}`
-            : curatedRefs.length > 0
-              ? '公开面经'
-              : null;
+      : interviewCount > 0 && experienceCount > 0
+        ? `面经 ${interviewCount} · 体验 ${experienceCount}`
+        : interviewCount > 0
+          ? `面经 ${interviewCount}`
+          : experienceCount > 0
+            ? null
+            : questionCount > 0
+              ? `讨论 ${questionCount}`
+              : curatedRefs.length > 0
+                ? '公开面经'
+                : null;
+  const isRichHint = Boolean(
+    score == null && (interviewCount > 0 || curatedRefs.length > 0),
+  );
   const tooltip = hasEvidence
-    ? `查看企业口碑（已收录 ${totalEvidence} 条公开参考）与我的意向评分`
-    : '暂无站内公开口碑 · 点击可去牛客/看准/脉脉外链检索、记录个人意向或查看该企业其他岗位';
+    ? `查看面经与工作反馈（已收录 ${totalEvidence} 条公开参考）与我的意向评分`
+    : '点击可去牛客/脉脉/知乎/小红书一键检索评价、记录个人意向或查看该企业其他岗位';
   return (
     <button
       type="button"
@@ -175,7 +189,9 @@ export function EmployerEntry({
       onClick={() => workspace.open(job)}
     >
       <span>{name}</span>
-      {hintLabel && <span className="employer-entry-hint">{hintLabel}</span>}
+      {hintLabel && (
+        <span className={`employer-entry-hint${isRichHint ? ' is-rich' : ''}`}>{hintLabel}</span>
+      )}
       {rating != null && <span className="employer-rating-pill">我的 {rating}/5</span>}
       {score != null ? (
         <span className="employer-public-pill">
@@ -183,14 +199,15 @@ export function EmployerEntry({
         </span>
       ) : (
         match &&
-        match.item.experience_count > 0 && (
+        experienceCount > 0 &&
+        interviewCount === 0 && (
           <span className="employer-public-pill">
-            {match.reference ? '范围参考 · ' : ''}口碑 {match.item.experience_count}条
+            {match.reference ? '范围参考 · ' : ''}体验 {experienceCount}条
           </span>
         )
       )}
       {showEntryStatus && !hasEvidence && rating == null && (
-        <span className="employer-entry-empty">企业档案 · 暂无口碑</span>
+        <span className="employer-entry-empty">企业主页 · 站外检索</span>
       )}
     </button>
   );

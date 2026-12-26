@@ -5,7 +5,10 @@ import { ArrowUpRight, Bookmark, Check, ChevronDown, Search, X } from 'lucide-re
 import { JobTable } from '@/components/job-table';
 import { JobCard, OutLink } from '@/components/job-card';
 import { HighlightText } from '@/components/highlight-text';
-import { EmployerEntry, useEmployerOpen } from '@/components/employer-workspace';
+import { EmployerEntry, useEmployerOpen, useEmployerReputation } from '@/components/employer-workspace';
+import { resolveEmployer } from '@/lib/employers';
+import { matchReputation } from '@/lib/reputation';
+import { employerPublicReferences } from '@/lib/reputation-references';
 import { cardSummaryFor, fallbackCardSummary } from '@/lib/card-summary';
 import { formatMonthlyK } from '@/lib/employer-catalog';
 import { buildGroupRoleItems } from '@/lib/grouping';
@@ -133,8 +136,22 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
   onCopy,
 }: GroupedBlockProps) {
   const employerActions = useEmployerOpen();
+  const reputation = useEmployerReputation();
   const [roleQueryRaw, setRoleQueryRaw] = useState('');
   const [roleVisibleLimit, setRoleVisibleLimit] = useState<number | null>(null);
+
+  const inSiteFeedbackCount = useMemo(() => {
+    if (!group.grouped || !group.jobs[0]) return 0;
+    const profile = resolveEmployer(group.jobs[0]);
+    if (!profile) return 0;
+    const match = matchReputation(profile, reputation.index);
+    const curated = employerPublicReferences(profile).length;
+    return (
+      (match
+        ? match.item.interview_count + match.item.experience_count + match.item.question_count
+        : 0) + curated
+    );
+  }, [group.grouped, group.jobs, reputation.index]);
 
   const renderSingleJobs = (jobs: Job[]) =>
     viewMode === 'table' ? (
@@ -454,6 +471,15 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
                 onClick={() => setRoleVisibleLimit(null)}
               >
                 <span>收起其余岗位</span>
+              </button>
+            )}
+            {employerActions && inSiteFeedbackCount > 0 && (
+              <button
+                type="button"
+                className="opp-group-foot-btn"
+                onClick={() => employerActions.open(primaryJob, { section: 'reputation' })}
+              >
+                <span>面经与反馈 ({inSiteFeedbackCount})</span>
               </button>
             )}
             {employerActions && (

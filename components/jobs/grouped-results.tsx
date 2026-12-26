@@ -3,13 +3,15 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowUpRight, Bookmark, Check, ChevronDown, Search, X } from 'lucide-react';
 import { JobTable } from '@/components/job-table';
-import { JobCard } from '@/components/job-card';
+import { JobCard, OutLink } from '@/components/job-card';
 import { HighlightText } from '@/components/highlight-text';
 import { EmployerEntry, useEmployerOpen } from '@/components/employer-workspace';
 import { cardSummaryFor, fallbackCardSummary } from '@/lib/card-summary';
 import { formatMonthlyK } from '@/lib/employer-catalog';
 import { buildGroupRoleItems } from '@/lib/grouping';
 import type { GroupRoleItem, JobGroup } from '@/lib/grouping';
+import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
+import { report } from '@/lib/rum';
 import {
   cardChangeAlert,
   effectiveJobSectors,
@@ -213,6 +215,9 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
     const countdown = !expired ? getDeadlineCountdown(item.deadline, now) : null;
     const changeAlert = cardChangeAlert(item, now);
     const displayTypes = effectiveJobTypes(item);
+    const { activeChannel } = applyActiveChannel(item, null);
+    const { url: effectiveApplyUrl, label: effectiveApplyLabel } = announcementAction(item, activeChannel);
+    const hasDirectApply = Boolean(activeChannel.applicationUrl && effectiveApplyUrl);
 
     const summary = cardSummaryFor(item);
     const rawExcerpt = sanitizeDisplayExcerpt(summary.text);
@@ -274,22 +279,44 @@ const GroupedCompanyBlock = memo(function GroupedCompanyBlock({
           <span className={`opp-group-role-sal${roleItem.salaryShort ? '' : ' is-muted'}`}>
             {roleItem.salaryShort || '薪资待核实'}
           </span>
-          {itemApplied ? (
-            <span className="opp-group-applied-pill" title="已标记投递">
-              <Check size={12} /> 已投
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className={`opp-group-bm-btn${itemSaved ? ' is-saved' : ''}`}
-            disabled={!ready}
-            aria-pressed={itemSaved}
-            aria-label={`${itemSaved ? '取消收藏' : '收藏'}：${roleItem.rawRole}`}
-            title={itemSaved ? '取消收藏' : '收藏岗位'}
-            onClick={() => onToggle(item, 'saved')}
-          >
-            <Bookmark size={14} fill={itemSaved ? 'currentColor' : 'none'} />
-          </button>
+          <div className="opp-group-role-actions">
+            {itemApplied ? (
+              <span className="opp-group-applied-pill" title="已标记投递">
+                <Check size={12} /> 已投
+              </span>
+            ) : null}
+            {effectiveApplyUrl ? (
+              <OutLink
+                className={`opp-group-apply-link${hasDirectApply ? ' is-primary' : ''}`}
+                url={effectiveApplyUrl}
+                onOpen={() => {
+                  report('event', 'click_apply');
+                  onRead(item);
+                }}
+              >
+                {effectiveApplyLabel}
+              </OutLink>
+            ) : (
+              <button
+                type="button"
+                className="opp-group-apply-link"
+                onClick={() => onDetail(item)}
+              >
+                {effectiveApplyLabel || '详情'}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`opp-group-bm-btn${itemSaved ? ' is-saved' : ''}`}
+              disabled={!ready}
+              aria-pressed={itemSaved}
+              aria-label={`${itemSaved ? '取消收藏' : '收藏'}：${roleItem.rawRole}`}
+              title={itemSaved ? '取消收藏' : '收藏岗位'}
+              onClick={() => onToggle(item, 'saved')}
+            >
+              <Bookmark size={14} fill={itemSaved ? 'currentColor' : 'none'} />
+            </button>
+          </div>
         </div>
       </div>
     );

@@ -94,6 +94,7 @@ try {
     await group.waitFor();
     assert.equal(await group.locator('.opp-card').count(), 0, 'enterprise aggregate card must not nest .opp-card');
     assert.equal(await group.locator('.opp-group-role-row:visible').count(), 3);
+    assert.equal(await group.locator('.opp-group-role-row:visible a.opp-group-apply-link[target="_blank"]').count(), 3);
     await group.getByRole('button', { name: '展开其余 1 个岗位' }).click();
     assert.equal(await group.locator('.opp-group-role-row:visible').count(), 4);
     assert.ok(await group.getByRole('button', { name: '收起其余岗位' }).isVisible());

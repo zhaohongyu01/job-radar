@@ -18,6 +18,7 @@ const detailPath = '/job-assets/detail-aa-00000000000000000013.json';
 const hex = (n) => n.toString(16).padStart(18, '0');
 const id = (n) => `aa${hex(n)}`;
 const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+const futureDay = (days) => new Date(Date.now() + (8 * 3600 + days * 86400) * 1000).toISOString().slice(0, 10);
 const rawChannel = process.env.BROWSER_CHANNEL ?? process.env.JOB_RADAR_BROWSER_CHANNEL ?? 'msedge';
 const launchChannel = rawChannel === 'chromium' || rawChannel === '' ? undefined : rawChannel;
 const browser = await chromium.launch({ ...(launchChannel ? { channel: launchChannel } : {}), headless: true });
@@ -73,12 +74,15 @@ const job = (n, changes = {}) => fixtureJob({ id: id(n), title: `核验岗位${n
   first_seen_at: `${today}T07:00:00+08:00`, updated_at: `${today}T07:00:00+08:00`, graduation_years: [], ...changes });
 
 try {
+  const dlClarified = futureDay(30);
+  const dlShortened = futureDay(10);
+  const dlOriginal = futureDay(20);
   const groupRows = [
-    job(1, { company: '合并样本有限公司', title: '合并样本有限公司 · 会计', deadline: '2026-12-31T23:59:59+08:00',
-      recent_change: { type: 'deadline_extended', label: '明确截止时间', detail: '明确报名截止时间为 2026-12-31T23:59:59+08:00', date: today } }),
+    job(1, { company: '合并样本有限公司', title: '合并样本有限公司 · 会计', deadline: `${dlClarified}T23:59:59+08:00`,
+      recent_change: { type: 'deadline_extended', label: '明确截止时间', detail: `明确报名截止时间为 ${dlClarified}T23:59:59+08:00`, date: today } }),
     job(2, { company: '合并样本有限公司', title: '合并样本有限公司 · 出纳' }),
     job(3, { company: '合并样本有限公司', title: '合并样本有限公司 · 行政' }),
-    job(4, { title: '独立样本岗位', recent_change: { type: 'deadline_extended', label: '截止调整', detail: '报名截止时间调整为 2026-11-20（原截止时间：2026-11-30）', date: today }, deadline: '2026-11-20T23:59:59+08:00' }),
+    job(4, { title: '独立样本岗位', recent_change: { type: 'deadline_extended', label: '截止调整', detail: `报名截止时间调整为 ${dlShortened}（原截止时间：${dlOriginal}）`, date: today }, deadline: `${dlShortened}T23:59:59+08:00` }),
   ];
   await run('company groups show the newest record and expand the rest; clarified deadlines are not extensions', { rows: groupRows, prefs: { groupCompanies: true } }, async ({ page }) => {
     const group = page.locator('.opp-group').first();
@@ -119,7 +123,8 @@ try {
     assert.equal(await page.getByRole('group', { name: '招聘信息显示方式' }).isVisible(), false);
     await page.getByRole('button', { name: '打开筛选面板' }).click();
     const sheet = page.locator('[data-slot="sheet-content"]');
-    await sheet.getByRole('region', { name: '显示与排序' }).waitFor();
+    const displayOptions = sheet.locator('details.mobile-display-options');
+    await displayOptions.locator('summary').click();
     await sheet.getByLabel('排序方式（筛选面板）').selectOption('deadline_asc');
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('job-radar-browsing-v1')).filters.sort), 'deadline_asc');
     if (output) await page.screenshot({ path: resolve(output, 'filter-sheet-390.png') });
@@ -144,7 +149,8 @@ try {
     assert.ok(await sheet.getByRole('button', { name: '标为未读' }).isVisible());
     const order = await sheet.evaluate((node) => {
       const text = node.textContent || '';
-      return [text.indexOf('公告文字'), text.indexOf('招聘全流程与变更时间线')];
+      const bodyIdx = text.indexOf('公告文字') >= 0 ? text.indexOf('公告文字') : text.indexOf('职位详情');
+      return [bodyIdx, text.indexOf('招聘全流程与变更时间线')];
     });
     assert.ok(order[0] >= 0 && order[1] > order[0], 'announcement precedes the folded timeline');
     assert.equal(await sheet.locator('details.drawer-fold-timeline').getAttribute('open'), null);

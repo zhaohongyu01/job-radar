@@ -1,10 +1,45 @@
 """Public campus calendars: event facts do not assert recruitment eligibility."""
 import re
 import datetime as dt
-from urllib.parse import urlencode, urljoin
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from bs4 import BeautifulSoup
 
-SDU_CALENDAR = 'https://jobcareer.sdu.edu.cn/eweb/jygl/index.so?type=ssoSearchXnzp&xjhType=all'
+SDU_BASE = 'https://jobcareer.sdu.edu.cn'
+SDU_CALENDAR = SDU_BASE + '/frontpage/sdu/html/recruitmentFairList.html'
+SDU_RECRUITMENT = SDU_BASE + '/frontpage/sdu/html/recruitmentinfoList.html?type=1'
+
+
+def sdu_record_id(url):
+    # The school retained its record IDs when it replaced the eweb frontend.
+    params = parse_qs(urlsplit(url).query)
+    return next((params[k][0] for k in ('recruitmentId', 'recruitmentFairId', 'id') if k in params), url)
+
+
+def sdu_page(payload, talks):
+    if payload.get('state') != 1:
+        raise ValueError(payload.get('msg') or 'SDU recruitment list unavailable')
+    page = payload['object']
+    items = []
+    for row in page['list']:
+        item = {'url': urljoin(SDU_BASE, row['url']), 'title': row['title'],
+                'published_at': None, 'kind': '招聘公告'}
+        if talks:
+            campus = row.get('campusLabel') or ''
+            venue = row.get('place') or row.get('fieldExport') or ''
+            if campus and campus != '全部校区' and campus not in venue:
+                venue = f'{campus} {venue}'.strip()
+            mode = row.get('fairTypeName', '')
+            item['structured'] = {
+                'schoolName': '山东大学', 'fairAddress': venue,
+                'fairType': '线上' if mode == '空宣' else mode,
+                'fairDate': row['startTime'][:10], 'fairStartTime': row['startTime'][11:16],
+                'fairEndTime': (row.get('endTime') or '')[11:16],
+            }
+        else:
+            item['published_at'] = row['startTime'][:10]
+            item['structured'] = {'workCity': row.get('cityName'), 'degreereq': row.get('education')}
+        items.append(item)
+    return items, page['totalPage']
 
 
 def bysjy_calendar(payload, source):

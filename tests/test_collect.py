@@ -579,15 +579,16 @@ class CollectionTests(unittest.TestCase):
 
     def test_sdu_empty_template_recheck_and_recovery(self):
         source = next(s for s in c.SOURCES if s['id'] == 'sdu')
-        item = dict(url='https://jobcareer.sdu.edu.cn/a', title='甲公司招聘')
-        blank = '<p class="ggName"></p><div class="bd_one"><table id="zpxxtab"><tr><td id="tdnr"></td></tr></table></div>'
+        item = dict(url='https://jobcareer.sdu.edu.cn/eweb/jygl/index.so?id=a', title='甲公司招聘')
+        blank = ''
         html = (ROOT/'tests/fixtures/sdu-detail.html').read_text(encoding='utf-8')
         stamp = (dt.datetime.now(c.TZ)-dt.timedelta(days=5)).isoformat()
         record = c.parse_detail(html, item, source)
         jobs, _ = c.merge({}, [record], stamp)
         key = record['id']
         jobs[key]['deadline'] = None
-        current = dict(item, url='https://jobcareer.sdu.edu.cn/b', published_at=stamp[:10])
+        current = dict(item, url='/f/recruitmentinfo/show?recruitmentId=b', startTime=stamp)
+        listing = {'state': 1, 'object': {'list': [current], 'totalPage': 1, 'count': 1}}
         with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             path = Path(tmp)/'state.json'
             args = SimpleNamespace(data_dir=tmp,public_dir=tmp,sources='sdu',pages=1,days=30,
@@ -595,12 +596,13 @@ class CollectionTests(unittest.TestCase):
             def turn(response):
                 c.atomic_json(path, dict(jobs=jobs, sources={}, pending={}, last_run_at=stamp))
                 def fetch(url, **kwargs):
-                    if url != item['url']:
-                        return html
-                    if isinstance(response, Exception):
-                        raise response
-                    return response
-                with patch.object(c,'sdu_list', return_value=([current], None)), patch.object(c,'fetch',side_effect=fetch):
+                    if url.endswith('ajax_frontRecruitinfo'):
+                        return json.dumps(listing)
+                    content = response if kwargs['form']['recruitmentId'] == 'a' else html
+                    if isinstance(content, Exception):
+                        raise content
+                    return json.dumps({'state': 1, 'object': {'recruitmentinfo': {'content': content}}})
+                with patch.object(c, 'fetch', side_effect=fetch):
                     c.run(args)
                 return json.loads(path.read_text(encoding='utf8'))['jobs']
             self.assertFalse(turn(TimeoutError()).get(key).get('source_unavailable'))

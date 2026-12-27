@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { classifySectorBucket, directoryJobs, directoryJobText, prepareDirectoryJobs } from '../lib/directory-jobs.ts';
 import { fixtureJob } from './fixtures/job.ts';
 import { employerFromId, employerLabel, employerResearchLinks, resolveEmployer } from '../lib/employers.ts';
 import { formatMonthlyK, summarizeEmployerHiringProfile } from '../lib/employer-catalog.ts';
@@ -258,4 +259,41 @@ await test('summarizeEmployerHiringProfile computes objective active metrics wit
   assert.equal(historical.sampleBasis, 'all');
   assert.equal(historical.sampleCount, 1);
   assert.equal(historical.asOfDate, '2026-10-15');
+});
+
+await test('directory applies city, major and official recruitment to a single opportunity', () => {
+  const filters = {
+    now: Date.parse('2026-12-27'), workCities: ['济南'], scope: 'exact' as const,
+    includeOverseas: false, majorQuery: '会计学', onlyMajorMatched: true, onlyDirect: false,
+  };
+  const local = fixtureJob({ title: '软件工程师', cities: ['济南'], location_evidence: ['工作地点：济南'], majors: ['软件工程'] });
+  const outside = fixtureJob({ title: '会计', cities: ['广州'], location_evidence: ['工作地点：广州'], majors: ['会计学'], source_id: 'taiping-social' });
+  const jobs = [local, outside];
+  const prepare = () => prepareDirectoryJobs(jobs, filters.now, filters.workCities, filters.majorQuery);
+  assert.equal(directoryJobs(prepare(), filters).selected.length, 0);
+  const eligible = { ...local, title: '财务会计', majors: ['会计学'] };
+  jobs.push(eligible);
+  const prepared = prepare();
+  const result = directoryJobs(prepared, filters);
+  assert.deepEqual(result.selected, [eligible]);
+  assert.deepEqual(result.previewJobs, [eligible]);
+  assert.equal(directoryJobs(prepared, { ...filters, onlyDirect: true }).selected.length, 0);
+  assert.deepEqual(directoryJobs(prepared, { ...filters, scope: 'all', onlyDirect: true }).selected, [outside]);
+});
+
+await test('directory indexes all roles and defaults to domestic opportunities', () => {
+  const filters = {
+    now: Date.parse('2026-12-27'), workCities: [], scope: 'all' as const,
+    includeOverseas: false, majorQuery: '', onlyMajorMatched: false, onlyDirect: false,
+  };
+  const jobs = Array.from({ length: 5 }, () => fixtureJob({ title: '销售' }));
+  const sixth = fixtureJob({ title: 'Java工程师', position_matches: [{ name: '财务顾问', majors: ['会计学'] }] });
+  const overseas = fixtureJob({ title: '海外运营', domestic_status: 'overseas' });
+  jobs.push(sixth, overseas);
+  const prepared = prepareDirectoryJobs(jobs, filters.now, filters.workCities, filters.majorQuery);
+  const text = directoryJobs(prepared, filters).selected.map(directoryJobText).join(' ');
+  for (const q of ['java', '财务顾问', '会计学']) assert.ok(text.includes(q));
+  assert.ok(!text.includes('海外运营'));
+  assert.ok(directoryJobs(prepared, { ...filters, includeOverseas: true }).selected.includes(overseas));
+  assert.equal(classifySectorBucket('银行 / 金融'), 'finance');
 });

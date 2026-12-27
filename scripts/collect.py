@@ -25,7 +25,8 @@ import urllib.request
 import collector_runtime
 import job_links
 from collections import Counter
-from campus_talks import (SDU_CALENDAR, sdu_calendar, sdu_recruitment_body, bysjy_calendar,
+from campus_talks import (SDU_BASE, SDU_CALENDAR, SDU_RECRUITMENT, sdu_page, sdu_record_id,
+                          sdu_recruitment_body, bysjy_calendar,
                          sdnu_graduate_list, sdnu_graduate_event)
 from bs4 import BeautifulSoup
 from collector_runtime import bounded_read, bounded_request, pace, remaining, retry_request
@@ -118,7 +119,7 @@ def filter_institution_locations(evidence):
 SOURCES = [
     {'id': 'nankai', 'name': '南开大学就业网', 'url': 'https://career.nankai.edu.cn/correcruit/index.html'},
     {'id': 'jinan', 'name': '济南市政府 · 求职招聘', 'url': 'https://www.jinan.gov.cn/zt/2025nzt/yhyshj/rcbf/qzzp/index.html'},
-    {'id': 'sdu', 'name': '山东大学就业信息网', 'url': 'https://jobcareer.sdu.edu.cn/eweb/jygl/index.so?modcode=null&subsyscode=zpfw&type=ssoSearchZxzp&xxlb=5100'},
+    {'id': 'sdu', 'name': '山东大学就业信息网', 'url': SDU_RECRUITMENT, 'adapter': 'sdu_jobs'},
     {'id': 'hrss', 'name': '济南市人社局 · 事业单位招聘',
      'url': 'https://jnhrss.jinan.gov.cn/col/col18625/index.html', 'adapter': 'jinan_cms',
      'cms_web_id': '16', 'cms_page_id': '18625', 'cms_tag_id': '当前栏目标题',
@@ -1033,6 +1034,47 @@ def jinan_cms_list(source, page, page_size=15):
     if exclude_pattern:
         items = [item for item in items if not re.search(exclude_pattern, item['title'])]
     return items, pages
+
+
+def sdu_detail(item, source, timeout, retries):
+    talks = source['adapter'] == 'sdu_talks'
+    controller = 'recruitmentFair' if talks else 'recruitmentinfo'
+    key = 'recruitmentFairId' if talks else 'recruitmentId'
+    payload = json.loads(fetch(f'{SDU_BASE}/f/{controller}/ajax_show',
+                               form={key: sdu_record_id(item['url'])}, referer=source['url'],
+                               timeout=timeout, retries=retries))
+    if payload.get('state') != 1:
+        reason = payload.get('msg') or 'SDU detail unavailable'
+        if '不存在' in reason or '审核不通过' in reason:
+            raise EmptyAnnouncement(reason)
+        raise ValueError(reason)
+    detail = payload['object'][controller]
+    html = detail.get('content') or ''
+    positions = detail.get('recruitmentFairPositionList' if talks else 'recruitmentPositionList') or []
+    # Some SDU talks contain only structured positions. Reuse the table parser.
+    fields = ('positionName', 'demandNumber', 'studentType', 'majorName', 'cityName')
+    rows = []
+    for position in positions:
+        if not position.get('positionName') or position['positionName'] == item['title']:
+            continue
+        cells = ''.join(f'<td>{html_lib.escape(str(position.get(k) or ""))}</td>' for k in fields)
+        rows.append(f'<tr>{cells}</tr>')
+    if rows:
+        html += ('<table><tr><th>岗位名称</th><th>招聘人数</th><th>学历要求</th>'
+                 '<th>专业要求</th><th>工作地点</th></tr>' + ''.join(rows) + '</table>')
+    if not html.strip():
+        if talks:
+            raise TalkWithoutRecruitment('SDU calendar only')
+        raise EmptyAnnouncement('山大招聘正文为空')
+    # Use the announcement body alone, excluding unrelated recommended jobs.
+    if detail.get('resumeReceiveEmail'):
+        html += '<p>简历投递邮箱：' + html_lib.escape(detail['resumeReceiveEmail']) + '</p>'
+    row = dict(item, sdu_detail=True, title=detail.get('title') or item['title'],
+               company=detail.get('corporationName') or (detail.get('corporationinfo') or {}).get('name') or '',
+               application_url=detail.get('onlineApplicationUrl'))
+    if not company_matches_announcement(row['company'], row['title'], html):
+        row['company'] = ''  # Publishing agencies also post on behalf of schools and hospitals.
+    return parse_detail(html, row, source, fetched=True)
 
 
 def sdu_list(html, base):
@@ -2761,7 +2803,15 @@ def parse_detail(html, item, source, *, fetched=False):
     metas={n.attrs.get('name','').lower():n.attrs.get('content','') for n in root.find('meta')}
     structured=item.get('structured') or {}
     fields={}
-    if source.get('adapter') == 'sdu_talks':
+    if item.get('sdu_detail'):
+        body = root
+        title = item['title']
+        company = item.get('company', '')
+        published = item.get('published_at')
+        page_text = ''
+        fields['工作地点'] = structured.get('workCity')
+        fields['职位投递网址链接'] = item.get('application_url')
+    elif source.get('adapter') == 'sdu_talks':
         article, company = sdu_recruitment_body(html)
         body = Tree(article).root
         title = item['title']
@@ -3591,10 +3641,10 @@ def merge(previous, incoming, now):
     by_url = {}
     for old in previous.values():
         if old.get('source_id') == 'sdu':
-            by_url.setdefault(old.get('source_url'), []).append(old)
+            by_url.setdefault(sdu_record_id(old['source_url']), []).append(old)
     for job in list(incoming.values()):
         if job.get('source_id') == 'sdu':
-            for alias in by_url.get(job.get('source_url'), []):
+            for alias in by_url.get(sdu_record_id(job['source_url']), []):
                 if alias['id'] not in incoming:
                     incoming[alias['id']] = dict(job, id=alias['id'], identity=alias.get('identity', alias['source_url']))
     result = dict(previous)
@@ -5023,7 +5073,7 @@ def run(args):
                         print(source['id'], 'deferred 0 0', flush=True)
                         continue
         try:
-            api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
+            api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_jobs','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
             if not drain_queue_only:
                 if source.get('adapter') == 'jysd_talks':
                     calendar_robots = check_jysd_robots(fetch, source, DEFAULT_USER_AGENT)
@@ -5033,6 +5083,10 @@ def run(args):
                     calendar_robots = check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
             first='' if drain_queue_only else (fetch(source['url'], **({'timeout': 6, 'retries': 0} if source['id'] in {'nankai', 'sdnu-graduate-talks'} else {})) if source.get('adapter') not in api_adapters else '')
             if not drain_queue_only and not source.get('adapter') and source['id'] not in {'nankai','sdu'}: query,endpoint=gov_query(first)
+            # Bind new links to old IDs before calendar, cache and queue lookup.
+            if source['id'] in {'sdu', 'sdu-talks'}:
+                sdu_records = {sdu_record_id(j['source_url']): j for j in previous['jobs'].values()
+                               if j.get('source_id') == source['id']}
             known=set()
             items=[]
             list_complete = False
@@ -5045,10 +5099,8 @@ def run(args):
                 page_budget = min(page_budget, 2)  # newest page + one resumed page; reserve detail time
             if head_only:
                 page_budget = 2 if source.get('channel') in {'announcements', 'talks'} else 1
-                if source.get('adapter') == 'sdu_talks':
-                    page_budget = 5  # this week plus four; empty weeks do not end the calendar
             if source.get('channel') == 'talks':
-                page_budget = min(page_budget, 5 if source.get('adapter') == 'sdu_talks' else 2)
+                page_budget = min(page_budget, 2)
             # When a positions source already carries a heavy due detail backlog
             # (>=40), cap backfill list pagination to page 1 so we keep newest
             # postings fresh while spending the bounded source budget draining
@@ -5075,9 +5127,9 @@ def run(args):
             offerjack_limited=False
             # Independent numbered announcement/calendar lists can resume.
             # Live inventories need a complete single-run view for withdrawal
-            # detection; SDU follows opaque next-page links; OfferJack has cities.
+            # detection; OfferJack has cities.
             resumable = (source.get('adapter') in {'sdei', 'sdei_news', 'upc', 'jinan_cms', 'official_bank', 'qdhrss', 'wondercv',
-                                                 'nankai_talks', 'pku_talks', 'bysjy_talks', 'bysjy_jobs', 'js91_talks', 'tongji_talks', 'jysd_talks', 'scu_talks'}
+                                                 'sdu_jobs', 'nankai_talks', 'pku_talks', 'bysjy_talks', 'bysjy_jobs', 'js91_talks', 'tongji_talks', 'jysd_talks', 'scu_talks'}
                          or source['id'] in {'nankai', 'jinan'})
             # BYSJY exposes only a look-ahead row, not an exact last-page number.
             # Its first-page "total=2" must never reset a deeper saved cursor.
@@ -5148,9 +5200,19 @@ def run(args):
                             offerjack_page=1
                             continue
                         page_number=offerjack_page
-                    elif source.get('adapter')=='sdu_talks':
-                        found = sdu_calendar(fetch(source['url'] + '&weekI=' + str(page-1)))
-                        total = 6  # bounded current week + four upcoming weeks, not an exhaustive history
+                    elif source.get('adapter') in {'sdu_jobs', 'sdu_talks'}:
+                        talks = source['adapter'] == 'sdu_talks'
+                        sdu_path = 'recruitmentFair/ajax_frontRecruitfair' if talks else 'recruitmentinfo/ajax_frontRecruitinfo'
+                        form = {'pageNo': page, 'pageSize': 15}
+                        if not talks:
+                            form['positionType'] = '1'
+                        payload = json.loads(fetch(f'{SDU_BASE}/f/{sdu_path}', form=form, referer=source['url']))
+                        found, total = sdu_page(payload, talks)
+                        source['_total_items'] = payload['object']['count']
+                        for item in found:
+                            old = sdu_records.get(sdu_record_id(item['url']))
+                            if old:
+                                item.update(target_id=old['id'], identity=old.get('identity') or old['source_url'])
                     elif source.get('adapter')=='sdnu_graduate':
                         found, total = sdnu_graduate_list(first, source['url']), 2
                     elif source.get('adapter')=='nankai_talks':
@@ -5284,10 +5346,6 @@ def run(args):
                         area=f'/sel_area/{args.nankai_area}' if args.nankai_area else ''
                         html=first if page==1 else fetch(f'https://career.nankai.edu.cn/correcruit/index{area}/p/{page}.html', timeout=6, retries=0)
                         found,total=nankai_list(html,source['url'])
-                    elif source['id']=='sdu':
-                        html=first if page==1 else fetch(next_page)
-                        found,next_page=sdu_list(html,source['url'])
-                        total=args.pages+1 if next_page else page
                     else:
                         q=dict(query,paramJson=json.dumps({'pageNo':page,'pageSize':15}))
                         html=json.loads(fetch(urllib.parse.urljoin(source['url'],endpoint)+'?'+urllib.parse.urlencode(q)))['data']['html']
@@ -5504,13 +5562,6 @@ def run(args):
                 if seed not in {i['url'] for i in items}:
                     items.append({'url':seed,'title':'浪潮集团2027届校园招聘简章','published_at':'2026-09-01'})
             status['discovered']=len(items)
-            # Bind corrected SDU URLs to existing IDs before cache/queue lookup.
-            sdu_by_url = {j['source_url']: j for j in sorted(previous['jobs'].values(), key=lambda j:j.get('last_verified_at','')) if j.get('source_id')=='sdu'}
-            if source['id'] == 'sdu':
-                for item in items:
-                    old = sdu_by_url.get(item['url'])
-                    if old:
-                        item.update(target_id=old['id'], identity=old.get('identity') or old['source_url'])
             inventory_ids = {item_id(item) for item in items}
             # Resume details left by a previous source budget, including items
             # that have since moved beyond the first discovery pages.
@@ -5705,10 +5756,13 @@ def run(args):
                     if item.get('target_id'):
                         res['id'] = item['target_id']
                     return res
-                html = item['inline_html'] if 'inline_html' in item else fetch(
-                    item['url'], timeout=detail_timeout, retries=detail_retries
-                )
-                res = parse_detail(html, item, source, fetched='inline_html' not in item)
+                if source.get('adapter') in {'sdu_jobs', 'sdu_talks'}:
+                    res = sdu_detail(item, source, detail_timeout, detail_retries)
+                else:
+                    html = item['inline_html'] if 'inline_html' in item else fetch(
+                        item['url'], timeout=detail_timeout, retries=detail_retries
+                    )
+                    res = parse_detail(html, item, source, fetched='inline_html' not in item)
                 old = previous['jobs'].get(item.get('target_id') or item_id(item))
                 if old and old.get('source_unavailable'):
                     res.update(listing_status='active', listing_checked_at=now, listing_missing_count=0,
@@ -5767,7 +5821,7 @@ def run(args):
                 incoming.append(fallback)
 
             def record_detail_failure(item, error):
-                if (isinstance(error, TalkWithoutRecruitment) and source.get('adapter') == 'sdei'
+                if (isinstance(error, TalkWithoutRecruitment) and source.get('adapter') in {'sdei', 'sdu_talks'}
                         and item['url'] in inventory_urls
                         and extract_talk_event(dict(item, id=item_id(item), source_id=source['id'], source_url=item.get('url', '')))):
                     # calendar_record already saved the official listing. A

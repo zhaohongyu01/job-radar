@@ -27,8 +27,6 @@ import {
   effectiveJobSectors,
   effectiveJobTypes,
   formatCompanyDisplay,
-  isExpired,
-  locationMatch,
   UNKNOWN_SECTOR,
 } from '@/lib/jobs';
 import type { Job } from '@/lib/jobs';
@@ -36,13 +34,13 @@ import { currentReputationScore, matchReputation } from '@/lib/reputation';
 import type { ReputationIndex } from '@/lib/reputation';
 import { employerPublicReferences } from '@/lib/reputation-references';
 import { extractSalary } from '@/lib/salary-display';
-import { classifyJobMajorTier } from '@/lib/job-major-matcher';
+import { classifySectorBucket, directoryJobs, directoryJobText, prepareDirectoryJobs } from '@/lib/directory-jobs';
+import type { DirectoryCityScope } from '@/lib/directory-jobs';
 import { useEmployerOpen } from '@/components/employer-workspace';
 import { useToast } from '@/components/toast-provider';
 
 type SectorTab = 'all' | 'soe' | 'finance' | 'institution' | 'private';
 type DirectorySort = 'active_desc' | 'salary_desc' | 'reputation_desc' | 'newest' | 'intent_desc';
-type DirectoryCityScope = 'exact' | 'with_national' | 'all';
 
 const PAGE_SIZE = 24;
 
@@ -57,18 +55,14 @@ interface DirectoryRow {
   sector: string;
   sectorBucket: Exclude<SectorTab, 'all'>;
   isDirect: boolean;
-  citiesSet: Set<string>;
+  matchesExactCity: boolean;
+  directMajorCount: number;
+  broadMajorCount: number;
+  previewJobs: Job[];
   upcomingTalkCount: number;
   latestTs: number;
   searchBlob: string;
   curatedRefCount: number;
-}
-
-function classifySectorBucket(sector: string): Exclude<SectorTab, 'all'> {
-  if (sector === '国企') return 'soe';
-  if (sector === '银行' || sector === '保险') return 'finance';
-  if (sector === '事业单位' || sector === '公务员') return 'institution';
-  return 'private';
 }
 
 function jobTimestamp(job: Job): number {
@@ -112,6 +106,7 @@ export function EmployerDirectory({
 
   const [query, setQuery] = useState('');
   const [sectorTab, setSectorTab] = useState<SectorTab>('all');
+  const [includeOverseas, setIncludeOverseas] = useState(false);
   const [onlyDirect, setOnlyDirect] = useState(false);
   const [onlyReputation, setOnlyReputation] = useState(false);
   const [onlyStarred, setOnlyStarred] = useState(false);
@@ -128,17 +123,37 @@ export function EmployerDirectory({
     return `${workCities.slice(0, 2).join('/')}${workCities.length > 2 ? `等${workCities.length}城` : ''}`;
   }, [workCities]);
 
-  const catalogRows = useMemo<DirectoryRow[]>(() => {
-    const catalog = buildEmployerCatalog(jobs);
+  const catalog = useMemo(() => {
+    const entries = buildEmployerCatalog(jobs);
+    for (const entry of entries.values()) {
+      entry.jobs.sort((a, b) => jobTimestamp(b) - jobTimestamp(a));
+    }
+    return Array.from(entries, ([id, entry]) => ({
+      id, entry, facts: prepareDirectoryJobs(entry.jobs, now, workCities, majorQuery),
+    }));
+  }, [jobs, now, workCities, majorQuery]);
+
+  const { catalogRows, cityScopeCounts, directTotal, majorMatchedTotal } = useMemo(() => {
     const rows: DirectoryRow[] = [];
+    const counts = { exact: 0, withNational: 0, all: 0 };
+    let directTotal = 0;
+    let majorMatchedTotal = 0;
+    const filters = {
+      scope: effectiveCityScope, onlyMajorMatched, onlyDirect,
+      includeOverseas: effectiveCityScope === 'all' && includeOverseas,
+    };
 
-    for (const [id, entry] of catalog.entries()) {
-      const activeJobs = entry.jobs.filter((job) => !isExpired(job, now));
-      if (activeJobs.length === 0) continue;
-
-      const sortedActive = [...activeJobs].sort((a, b) => jobTimestamp(b) - jobTimestamp(a));
+    for (const { id, entry, facts } of catalog) {
+      const match = directoryJobs(facts, filters);
+      if (match.exact) counts.exact++;
+      if (match.withNational) counts.withNational++;
+      if (match.all) counts.all++;
+      if (match.hasDirect) directTotal++;
+      if (match.hasMajor) majorMatchedTotal++;
+      const sortedActive = match.selected;
+      if (!sortedActive.length) continue;
       const primaryJob = sortedActive[0];
-      const hiringProfile = summarizeEmployerHiringProfile(entry.jobs, now);
+      const hiringProfile = summarizeEmployerHiringProfile(sortedActive, now);
       const label = employerLabel(entry.profile);
       const { monogram } = formatCompanyDisplay(
         primaryJob.company,
@@ -147,22 +162,13 @@ export function EmployerDirectory({
         primaryJob.employer_brand,
       );
 
+      const latestTs = jobTimestamp(primaryJob);
       let sector = '';
-      const citiesSet = new Set<string>();
-      let latestTs = 0;
-
       for (const job of sortedActive) {
-        const ts = jobTimestamp(job);
-        if (ts > latestTs) latestTs = ts;
-        if (!sector) {
-          const found = effectiveJobSectors(job).find(
-            (s) => s && s !== UNKNOWN_SECTOR && s !== '综合',
-          );
-          if (found) sector = found;
-        }
-        for (const c of job.cities || []) {
-          if (c && c !== '其他' && c !== '地区待确认') citiesSet.add(c);
-        }
+        sector = effectiveJobSectors(job).find(
+          (s) => s && s !== UNKNOWN_SECTOR && s !== '综合',
+        ) || '';
+        if (sector) break;
       }
 
       const events = employerEvents(entry.jobs);
@@ -178,9 +184,7 @@ export function EmployerDirectory({
         label,
         entry.profile.brand || '',
         sector,
-        ...hiringProfile.topCities.map((c) => c.city),
-        ...hiringProfile.topMajors.map((m) => m.major),
-        ...sortedActive.slice(0, 5).map((j) => j.title || ''),
+        ...sortedActive.map(directoryJobText),
       ];
 
       rows.push({
@@ -194,7 +198,10 @@ export function EmployerDirectory({
         sector: sector || '企业 / 其他',
         sectorBucket: classifySectorBucket(sector),
         isDirect: hiringProfile.officialDirectCount > 0,
-        citiesSet,
+        matchesExactCity: match.exact,
+        directMajorCount: match.directMajorCount,
+        broadMajorCount: match.broadMajorCount,
+        previewJobs: match.previewJobs,
         upcomingTalkCount,
         latestTs,
         searchBlob: searchParts.join(' ').toLowerCase(),
@@ -202,10 +209,10 @@ export function EmployerDirectory({
       });
     }
 
-    return rows;
-  }, [jobs, now]);
+    return { catalogRows: rows, cityScopeCounts: counts, directTotal, majorMatchedTotal };
+  }, [catalog, now, effectiveCityScope, includeOverseas, onlyMajorMatched, onlyDirect]);
 
-  const enrichedRows = useMemo(() => {
+  const scopedRows = useMemo(() => {
     return catalogRows.map((row) => {
       const match = matchReputation(row.profile, reputationIndex);
       const repScore = currentReputationScore(match, now);
@@ -216,45 +223,6 @@ export function EmployerDirectory({
       const experienceCount = match ? match.item.experience_count : 0;
       const record: EmployerRecord | undefined = employerRecords[row.id];
       const userRating = record?.rating ?? null;
-      let directMajorCount = 0;
-      let broadMajorCount = 0;
-      let previewJobs = row.activeJobs.slice(0, 2);
-      if (majorQuery) {
-        const directList: Job[] = [];
-        const broadList: Job[] = [];
-        const otherList: Job[] = [];
-        for (const job of row.activeJobs) {
-          const tier = classifyJobMajorTier(job, majorQuery);
-          if (tier === 'direct') {
-            directMajorCount += 1;
-            broadMajorCount += 1;
-            directList.push(job);
-          } else if (tier === 'unlimited') {
-            broadMajorCount += 1;
-            broadList.push(job);
-          } else {
-            otherList.push(job);
-          }
-        }
-        previewJobs = [...directList, ...broadList, ...otherList].slice(0, 2);
-      }
-      let matchesExactCity = false;
-      let matchesBroadCity = false;
-      if (workCities.length > 0) {
-        matchesExactCity =
-          workCities.some((c) => row.citiesSet.has(c)) ||
-          row.activeJobs.some((j) => workCities.some((c) => locationMatch(j, c) === 'exact'));
-        if (!matchesExactCity) {
-          matchesBroadCity =
-            row.citiesSet.size === 0 ||
-            row.activeJobs.some((j) =>
-              workCities.some((c) => {
-                const m = locationMatch(j, c);
-                return m === 'possible' || m === 'unknown';
-              }),
-            );
-        }
-      }
       return {
         row,
         repScore,
@@ -264,39 +232,13 @@ export function EmployerDirectory({
         hasReputation: evidenceCount > 0 || row.curatedRefCount > 0,
         userRating,
         record,
-        directMajorCount,
-        broadMajorCount,
-        previewJobs,
-        matchesExactCity,
-        matchesBroadCity,
+        directMajorCount: row.directMajorCount,
+        broadMajorCount: row.broadMajorCount,
+        previewJobs: row.previewJobs,
+        matchesExactCity: row.matchesExactCity,
       };
     });
-  }, [catalogRows, reputationIndex, employerRecords, now, majorQuery, workCities]);
-
-  const cityScopeCounts = useMemo(() => {
-    if (!workCities.length) {
-      return { exact: enrichedRows.length, withNational: enrichedRows.length, all: enrichedRows.length };
-    }
-    let exact = 0;
-    let withNational = 0;
-    for (const item of enrichedRows) {
-      if (item.matchesExactCity) {
-        exact += 1;
-        withNational += 1;
-      } else if (item.matchesBroadCity) {
-        withNational += 1;
-      }
-    }
-    return { exact, withNational, all: enrichedRows.length };
-  }, [enrichedRows, workCities.length]);
-
-  const scopedRows = useMemo(() => {
-    if (effectiveCityScope === 'all') return enrichedRows;
-    if (effectiveCityScope === 'exact') {
-      return enrichedRows.filter((item) => item.matchesExactCity);
-    }
-    return enrichedRows.filter((item) => item.matchesExactCity || item.matchesBroadCity);
-  }, [enrichedRows, effectiveCityScope]);
+  }, [catalogRows, reputationIndex, employerRecords, now]);
 
   const sectorCounts = useMemo(() => {
     const counts: Record<SectorTab, number> = {
@@ -312,10 +254,6 @@ export function EmployerDirectory({
     return counts;
   }, [scopedRows]);
 
-  const directTotal = useMemo(
-    () => scopedRows.filter((item) => item.row.isDirect).length,
-    [scopedRows],
-  );
   const reputationTotal = useMemo(
     () => scopedRows.filter((item) => item.hasReputation).length,
     [scopedRows],
@@ -324,19 +262,12 @@ export function EmployerDirectory({
     () => scopedRows.filter((item) => item.userRating !== null).length,
     [scopedRows],
   );
-  const majorMatchedTotal = useMemo(
-    () => (majorQuery ? scopedRows.filter((item) => item.broadMajorCount > 0).length : 0),
-    [scopedRows, majorQuery],
-  );
-
   const filteredRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = scopedRows.filter((item) => {
       if (sectorTab !== 'all' && item.row.sectorBucket !== sectorTab) return false;
-      if (onlyDirect && !item.row.isDirect) return false;
       if (onlyReputation && !item.hasReputation) return false;
       if (onlyStarred && item.userRating === null) return false;
-      if (onlyMajorMatched && majorQuery && item.broadMajorCount === 0) return false;
       if (q && !item.row.searchBlob.includes(q)) return false;
       return true;
     });
@@ -373,7 +304,7 @@ export function EmployerDirectory({
     });
 
     return list;
-  }, [scopedRows, effectiveCityScope, sectorTab, onlyDirect, onlyReputation, onlyStarred, onlyMajorMatched, majorQuery, query, sortBy]);
+  }, [scopedRows, effectiveCityScope, sectorTab, onlyReputation, onlyStarred, query, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -411,6 +342,7 @@ export function EmployerDirectory({
   const resetDirectoryFilters = () => {
     setQuery('');
     setSectorTab('all');
+    setIncludeOverseas(false);
     setOnlyDirect(false);
     setOnlyReputation(false);
     setOnlyStarred(false);
@@ -422,6 +354,7 @@ export function EmployerDirectory({
   const hasActiveFilters =
     Boolean(query.trim()) ||
     sectorTab !== 'all' ||
+    includeOverseas ||
     onlyDirect ||
     onlyReputation ||
     onlyStarred ||
@@ -439,7 +372,7 @@ export function EmployerDirectory({
             </span>
           </div>
           <p className="emp-dir-lead">
-            基于站内真实在招记录自动汇总各单位客观招聘画像、公开薪资区间、高频专业与公开口碑样本；点击任意单位可直达企业主页或切换回发现机会逐岗对比。
+            岗位数量、薪资和热门专业按所选城市及可投条件统计。点击企业名称可查看全部机会和口碑。
           </p>
         </div>
 
@@ -453,7 +386,7 @@ export function EmployerDirectory({
                 setQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="搜企业名、热门城市、专业或岗位关键词…"
+              placeholder="搜企业名、城市、专业或岗位关键词…"
               aria-label="搜索在招单位"
             />
             {query && (
@@ -493,7 +426,7 @@ export function EmployerDirectory({
           {([
             ['all', '全部单位', sectorCounts.all],
             ['soe', '央国企', sectorCounts.soe],
-            ['finance', '银行 / 保险', sectorCounts.finance],
+            ['finance', '银行 / 保险 / 证券金融', sectorCounts.finance],
             ['institution', '科研 / 事业', sectorCounts.institution],
             ['private', '企业 / 其他', sectorCounts.private],
           ] as const).map(([key, label, count]) => (
@@ -551,6 +484,19 @@ export function EmployerDirectory({
                 <span className="seg-count">{cityScopeCounts.all}</span>
               </button>
             </fieldset>
+          )}
+          {effectiveCityScope === 'all' && (
+            <button
+              type="button"
+              className={`toggle-chip toggle-chip-sm${includeOverseas ? ' is-city-scoped' : ''}`}
+              aria-pressed={includeOverseas}
+              onClick={() => {
+                setIncludeOverseas((v) => !v);
+                setPage(1);
+              }}
+            >
+              包含海外岗位
+            </button>
           )}
           {majorQuery && (
             <button
@@ -654,6 +600,10 @@ export function EmployerDirectory({
                 broadMajorCount,
                 previewJobs,
               } = item;
+              const keyword = query.trim().toLowerCase();
+              const matchingJobs = keyword
+                ? row.activeJobs.filter((job) => directoryJobText(job).includes(keyword))
+                : [];
               const hp = row.hiringProfile;
               const salaryRange =
                 hp.salaryMin && hp.salaryMax
@@ -789,7 +739,7 @@ export function EmployerDirectory({
                   </div>
 
                   <div className="emp-dir-roles" aria-label={`${row.label}代表性在招岗位`}>
-                    {previewJobs.map((job) => {
+                    {(matchingJobs.length ? matchingJobs.slice(0, 2) : previewJobs).map((job) => {
                       const { cleanTitle, salary } = extractSalary(job);
                       const roleTitle =
                         cardJobTitle(cleanTitle || job.title, job.company, row.label, job)

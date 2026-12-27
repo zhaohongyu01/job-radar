@@ -238,12 +238,52 @@ class CampusCalendarTests(unittest.TestCase):
             self.assertEqual(len(state['pending'][self.source['id']]), 1)
             self.assertEqual(state['sources'][self.source['id']]['status'], 'partial')
 
-    def test_sdu_head_scan_crosses_empty_weeks_without_unbounded_pagination(self):
+    def test_sdu_new_feed_preserves_legacy_id_and_reads_the_actual_article(self):
+        url = 'https://jobcareer.sdu.edu.cn/f/recruitmentinfo/show?recruitmentId=abc'
+        listing = {'title': '济南示例医院招聘', 'url': url, 'startTime': '2026-12-25 10:00:00',
+                   'cityName': '山东省济南市', 'education': '硕士'}
+        page = {'state': 1, 'object': {'list': [listing], 'count': 1, 'totalPage': 1}}
+        detail = {'state': 1, 'object': {'recruitmentinfo': {
+            'content': '<p>济南示例医院招聘护理岗位，简历请投递至 jobs@example.org</p>',
+            'corporationinfo': {'name': '代发信息技术有限公司'}},
+            'recruitmentinfos': {'content': '无关推荐岗位'}}}
+        source = next(s for s in c.SOURCES if s['id'] == 'sdu')
+        item = c.sdu_page(page, False)[0][0]
+        old_url = 'https://jobcareer.sdu.edu.cn/eweb/jygl/index.so?type=ssoZxzpView&id=abc'
+        self.assertEqual(c.sdu_record_id(old_url), c.sdu_record_id(url))
+        with patch.object(c, 'fetch', return_value=json.dumps(detail)) as fetch:
+            job = c.sdu_detail(item, source, 8, 0)
+        self.assertEqual(fetch.call_args.kwargs['form'], {'recruitmentId': 'abc'})
+        self.assertEqual(job['published_at'], '2026-12-25')
+        self.assertIn('济南', job['cities'])
+        self.assertNotIn('无关推荐', job['body'])
+        self.assertNotIn('代发', job['company'])
+        self.assertIn('jobs@example.org', job['emails'])
+        with patch.object(c, 'fetch', return_value=json.dumps({'state': 0, 'msg': '招聘信息不存在或审核不通过'})):
+            with self.assertRaises(c.EmptyAnnouncement):
+                c.sdu_detail(item, source, 8, 0)
+
+    def test_sdu_calendar_uses_pagination_and_position_table_without_article(self):
+        date = (dt.datetime.now(c.TZ) + dt.timedelta(days=2)).date().isoformat()
+        row = {'title': '示例科技有限公司招聘', 'startTime': date+' 10:00:00', 'endTime': date+' 12:00:00',
+               'campusLabel': '中心校区', 'place': '潍柴报告厅', 'fairTypeName': '线下',
+               'url': '/f/recruitmentFair/show?recruitmentFairId=xyz'}
+        page = {'state': 1, 'object': {'list': [row], 'count': 1, 'totalPage': 1}}
+        online = c.sdu_page({'state': 1, 'object': {'list': [dict(row, fairTypeName='空宣')], 'totalPage': 1}}, True)[0][0]
+        self.assertEqual(online['structured']['fairType'], '线上')
+        detail = {'state': 1, 'object': {'recruitmentFair': {'recruitmentFairPositionList': [
+            {'positionName': '财务专员', 'cityName': '青岛市', 'studentType': '本科', 'demandNumber': '3'}]}}}
         with TemporaryDirectory() as tmp:
-            with patch.object(c, 'fetch', return_value='<input id="weekI" value="0">') as fetch:
-                c.run(self.args(tmp, sources='sdu-talks'))
-            self.assertEqual(fetch.call_count, 5)
-            self.assertIn('weekI=4', fetch.call_args.args[0])
+            with patch.object(c, 'fetch', side_effect=[json.dumps(page), json.dumps(detail)]) as fetch:
+                c.run(self.args(tmp, sources='sdu-talks', head_only=False))
+            self.assertEqual(fetch.call_count, 2)
+            state = json.loads((Path(tmp)/'state.json').read_text(encoding='utf-8'))
+            job, = state['jobs'].values()
+            self.assertEqual(job['talk_event']['city'], '济南')
+            self.assertEqual(job['talk_event']['venue'], '中心校区 潍柴报告厅')
+            self.assertEqual(job['cities'], ['青岛'])
+            self.assertIn('财务专员', job['body'])
+            self.assertFalse(state['pending'].get('sdu-talks'))
 
     def test_cloud_calendars_are_scheduled_once_not_duplicated_as_other_feeds(self):
         stamp = dt.datetime.now(c.TZ).isoformat(timespec='seconds')

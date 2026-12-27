@@ -592,13 +592,14 @@ SOURCES.extend([
      'institution': '联影医疗', 'default_type': '社招', 'pack': 'large-enterprises',
      'scope': '全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
      'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
-    {'id': 'ccccltd-campus', 'name': '中国交建 · 校园招聘',
+    # 300 rows per page reduces payload size and keeps both feeds within five pages.
+    {'id': 'ccccltd-campus', 'page_size': 300, 'name': '中国交建 · 校园招聘',
      'url': 'https://zhaopin.ccccltd.cn/campus/', 'adapter': 'zhiye_jobs',
      'portal_id': '340476d4-bd6b-48f8-a4d3-f6d70344c92b', 'business_type': '2',
      'institution': '中国交建', 'default_type': '校招', 'pack': 'large-enterprises',
      'scope': '全国', 'recruitment_types': ['校招'], 'sectors': ['国企'],
      'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
-    {'id': 'ccccltd-social', 'name': '中国交建 · 社会招聘',
+    {'id': 'ccccltd-social', 'page_size': 300, 'name': '中国交建 · 社会招聘',
      'url': 'https://zhaopin.ccccltd.cn/social/', 'adapter': 'zhiye_jobs',
      'portal_id': '340476d4-bd6b-48f8-a4d3-f6d70344c92b', 'business_type': '1',
      'institution': '中国交建', 'default_type': '社招', 'pack': 'large-enterprises',
@@ -637,6 +638,11 @@ for _slug, _brand, _host, _portal, _routes in (
     ('coli', '中海企业发展集团', 'coli688', 'fd023bcc-6bf0-46c2-adec-51490d09d644', 'campus'),
     ('jumpcan', '济川药业', 'jumpcan1', '4bd0fb9f-8956-442d-97e6-07ed9c3f3390', 'social'),
     ('nhu', '新和成', 'xinhecheng1', '7288c652-0224-43a2-aea3-3e1b8facdd89', 'campus social'),
+    ('himile', '豪迈集团', 'himile', 'a81b1e21-7dba-4f43-baac-453bcf4a2366', 'campus social'),
+    ('shengquan', '圣泉集团', 'shengquan', 'b03bc744-03ea-43b6-99e5-805ffc273780', 'campus social'),
+    ('sddmsh', '东明石化', 'sddmsh', '8d94371f-d0f2-4ef4-add0-bd51e4e40db1', 'campus social'),
+    ('fscut', '柏楚电子', 'fscut', '650afd45-dbe0-484c-bac4-27e0d51b150c', 'campus social'),
+    ('sunwoda', '欣旺达', 'sunwodacampus', 'fbc39a0a-8a19-49f9-8041-0c418f55dd39', 'campus'),
     ('weipu', '惟普新材', 'sdqcpc1', 'e0abd5eb-16ee-44be-b662-cfd66fecffcb', 'campus'),
 ):
     for _route in _routes.split():
@@ -679,8 +685,8 @@ SOURCE_PACKS = {
     'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
     # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF,
-    # www.yjsjy.sdnu.edu.cn returns Errno 101 Network is unreachable from overseas
-    # cloud runners while returning the full list page from China NAS IP, and
+    # SDNU may fail on both NAS routes. Its optional public calendar supplement
+    # is applied at merge without changing the NAS source status.
     # hrss.qingdao.gov.cn / career.upc.edu.cn time out or geo-block overseas cloud
     # runners while succeeding in <1s from China NAS IP. Ownership is exclusive.
     # Jinan HRSS also links to local hospital sites that the hosted runner cannot reach.
@@ -951,8 +957,7 @@ def fetch_json_post(url, payload, timeout=18, retries=1, referer=''):
                     **({'Referer': referer} if referer else {}),
                 },
             )
-            # XDF's 500-job pages shrink from ~1.6 MB to ~170 KB on the wire.
-            compress = origin == 'https://zhaopin.xdf.cn'
+            compress = origin in {'https://zhaopin.xdf.cn', 'https://zhaopin.ccccltd.cn'}
             if compress:
                 req.add_header('Accept-Encoding', 'gzip')
             with OPENER.open(req, timeout=remaining(timeout)) as response:

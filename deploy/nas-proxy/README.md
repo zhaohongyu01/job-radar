@@ -2,6 +2,14 @@
 
 用途：验证并改善 NAS 到 GitHub 仓库及产物存储的传输。使用官方 Mihomo 镜像（ARM64），不启动 TUN、不开放宿主机端口、不更改路由器。现有 runner 保留原注册和数据卷。
 
+## 山师大研究生宣讲补录
+
+若两条 NAS 线路都无法访问官网，可在能访问山师大官网的电脑上从 web 目录运行 `python -B scripts/sdnu_calendar.py`。默认只输出已从学校文章解析的公开日程。遇到没有可靠时间、地点的通知会跳过。
+
+需要交给下一轮 NAS 合并时，使用已有仓库 Variables 写权限的 `GH_TOKEN`，运行 `python -B scripts/sdnu_calendar.py --publish zhaohongyu01/job-radar`。命令只更新 `SDNU_CALENDAR` 仓库变量，不触发采集、不提交代码。变量只含文章编号、标题、发布日期、时间和地点，不能放登录信息。
+
+仅在山师大列表失败或冷却时使用 36 小时内的补录。已有较新的数据优先，站点状态继续显示 NAS 实际情况。命令不安装定时任务，删除该变量即可停止使用补录。
+
 ## 1. 准备文件
 
 在 NAS 文件管理中新建 `docker/job-radar-proxy`，放入本目录的 compose.yaml。把 config.example.yaml 复制为 config.yaml，使用文本编辑器把占位内容改为你已有服务的 **Clash/Mihomo 兼容订阅地址**，保留引号。订阅含凭据，只保存在 NAS，不发聊天、不提交 Git、不使用第三方在线转换服务。

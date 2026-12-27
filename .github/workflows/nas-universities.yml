@@ -389,6 +389,7 @@ jobs:
       - name: Merge Universities Shard
         id: merge
         env:
+          SDNU_CALENDAR: ${{ vars.SDNU_CALENDAR }}
           JOB_LINK_CACHE: data/link-checks.json
         run: |
           python scripts/ci_collect.py merge \

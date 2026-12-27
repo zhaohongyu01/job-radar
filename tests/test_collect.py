@@ -66,6 +66,8 @@ class CollectionTests(unittest.TestCase):
             'united-imaging-campus', 'united-imaging-social',
             'ccccltd-campus', 'ccccltd-social', 'xdf-campus', 'xdf-social',
             'chery-campus', 'chery-social',
+            'himile-campus', 'himile-social', 'shengquan-campus', 'shengquan-social',
+            'sddmsh-campus', 'sddmsh-social', 'fscut-campus', 'fscut-social', 'sunwoda-campus',
             'longshine-campus', 'coli-campus', 'jumpcan-social',
             'nhu-campus', 'nhu-social', 'weipu-campus',
         ):
@@ -441,13 +443,13 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(pages,1)
         self.assertEqual([item['title'] for item in items],['2026年济南市专场网络招聘会'])
 
-    def test_xdf_accepts_gzip_and_uncompressed_json(self):
+    def test_large_job_feeds_accept_gzip_and_uncompressed_json(self):
         document = b'{"Code":200,"Data":[]}'
-        for compressed in (True, False):
+        for host, compressed in [('xdf.cn', False), ('ccccltd.cn', True)]:
             response = io.BytesIO(gzip.compress(document) if compressed else document)
             response.headers = {'Content-Encoding': 'gzip'} if compressed else {}
             with patch.object(c.OPENER, 'open', return_value=response) as opener, patch.object(c, 'pace'):
-                self.assertEqual(c.fetch_json_post('https://zhaopin.xdf.cn/api/Jobad/GetJobAdPageList', {}), json.loads(document))
+                self.assertEqual(c.fetch_json_post(f'https://zhaopin.{host}/api/Jobad/GetJobAdPageList', {}), json.loads(document))
                 self.assertEqual(opener.call_args.args[0].get_header('Accept-encoding'), 'gzip')
 
     def test_zhiye_official_jobs_preserve_location_requirements_and_apply_url(self):

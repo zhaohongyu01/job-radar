@@ -626,6 +626,13 @@ def merge_shards(public_dir, data_dir, shards_dir, days=30, expected_shards=None
             baseline = combine_states(baseline, live)
             merged = combine_states(dict(baseline, priority=1), dict(merged, priority=2))
     merged['jobs'] = collector.repair_sdu_urls(merged['jobs'])
+    calendar = os.environ.get('SDNU_CALENDAR')
+    if calendar and 'universities-b' in expected_shards:
+        from sdnu_calendar import supplement
+        try:
+            supplement(merged, calendar)
+        except (KeyError, TypeError, ValueError) as error:
+            print(f'::warning::山师大日程补录数据无效，保留原始采集结果 ({type(error).__name__})')
 
     atomic_json(baseline_path, merged)
     atomic_json(Path(data_dir) / 'published-queues.json', {

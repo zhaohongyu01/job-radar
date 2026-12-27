@@ -110,6 +110,24 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(state['enterprises']['1']['status'], 'partial')
         self.assertEqual(state['enterprises']['1']['normalizer_version'], 4)
 
+    def test_discussion_rotates_distinct_topics_within_two_requests(self):
+        config = dict(CONFIG, max_pages=2, enterprises=[CONFIG['enterprises'][0]])
+        paths = []
+        class Client(FakePublicClient):
+            def get(self, path):
+                html = super().get(path)
+                if '/discussion' in path:
+                    paths.append(path)
+                    html += '<a href="/enterprise/1/discussion?evaluateSubscriptTab=13">工作强度</a>' * 2
+                    html += '<a href="/enterprise/1/discussion?evaluateSubscriptTab=14">晋升空间</a>'
+                return html
+        with TemporaryDirectory() as tmp, patch.object(c, 'PublicClient', Client):
+            state = {}
+            for _ in range(3):
+                state, _ = c.collect(config, state, Path(tmp)/'state.json', 30, 1, force=True)
+        self.assertEqual(len(paths), 6)
+        self.assertEqual([p.split('=')[-1] for p in paths[1::2]], ['13', '14', '13'])
+
     def test_topic_discovery_uses_only_same_enterprise_public_experience_tabs(self):
         html = '<a href="/enterprise/1/discussion?evaluateSubscriptTab=12">公司福利(5)</a><a href="/enterprise/1/discussion?evaluateSubscriptTab=13">工作强度(8)</a>'
         self.assertEqual(c.discussion_topic_path(html, '1'), '/enterprise/1/discussion?evaluateSubscriptTab=13')

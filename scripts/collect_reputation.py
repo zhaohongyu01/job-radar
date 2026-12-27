@@ -333,7 +333,7 @@ class PublicClient:
         self.robot.parse(text.splitlines())
 
 
-def discussion_topic_path(document, identifier, names=()):
+def discussion_topic_path(document, identifier, names=(), previous=None):
     """Use only an explicit public UI tab; never guess internal topic IDs."""
     candidates = []
     for link in BeautifulSoup(document, 'html.parser').select('a[href]'):
@@ -344,12 +344,16 @@ def discussion_topic_path(document, identifier, names=()):
                 len(query['evaluateSubscriptTab']) != 1 or not query['evaluateSubscriptTab'][0].isdigit()):
             continue
         title = link.get_text(' ', strip=True)
-        for rank, label in enumerate(['工作强度', '公司氛围', '公司福利', '成长空间']):
+        for rank, label in enumerate(['工作强度', '公司氛围', '公司福利', '成长空间', '晋升空间', '稳定性']):
             prefixes = ['', *[name for name in names if isinstance(name, str) and name]]
             if any(re.fullmatch(re.escape(prefix) + r'\s*' + label + r'\s*(?:\d+人发布|[（(]\d+[）)])?', title) for prefix in prefixes):
                 candidates.append((rank, url.path + '?evaluateSubscriptTab=' + query['evaluateSubscriptTab'][0]))
                 break
-    return min(candidates)[1] if candidates else None
+    # A topic is often linked by many posts. Visit it once per cycle.
+    paths = list(dict.fromkeys(path for _, path in sorted(candidates)))
+    if previous in paths:
+        return paths[(paths.index(previous) + 1) % len(paths)]
+    return paths[0] if paths else None
 
 
 def discovery_candidates(rows, history, now):
@@ -512,9 +516,16 @@ def collect(config, state, state_path, budget, limit, force=False):
                 page['first_page_mode'] = 'public_experience_topic' if topic_id else 'generic'
                 if shell:
                     page['first_page_mode'] = 'explicit_page_one'
-                if can_page and not shell and page['public_rows']:
+                previous = channels.get(channel, {})
+                topic = None
+                if channel == 'discussion' and can_page:
+                    page['last_topic'] = previous.get('last_topic')
+                    if not shell:
+                        topic = discussion_topic_path(document, key, page['names'], page['last_topic'])
+                if can_page and not shell and (topic or page['public_rows']):
                     try:
-                        topic = discussion_topic_path(document, key, page['names']) if channel == 'discussion' else None
+                        if topic:
+                            page['last_topic'] = topic
                         following = parse_page(client.get(topic or f'/enterprise/{key}/{channel}?page=2'), seed['id'], channel, stamp())
                         if following['legal_name'] != page['legal_name']:
                             raise ValueError('following_page_company_changed')
@@ -539,7 +550,6 @@ def collect(config, state, state_path, budget, limit, force=False):
                             if row['kind'] == 'experience' and row['attribution'] == 'target':
                                 report['confirmed'] += 1
                 # Retain unseen older records without refreshing their timestamps.
-                previous = channels.get(channel, {})
                 previous_records = {row['id']: row for row in previous.get('records', [])}
                 for row in page['records']:
                     previous_records[row['id']] = row

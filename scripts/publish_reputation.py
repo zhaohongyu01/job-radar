@@ -34,7 +34,10 @@ class GitHub:
                      'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28'})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                return json.loads(response.read(12000000))
+                raw = response.read(12000000)
+                if not raw and response.status in (201, 204):
+                    return None
+                return json.loads(raw)
         except urllib.error.HTTPError as error:
             if missing and error.code == 404:
                 return None

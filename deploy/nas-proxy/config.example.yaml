@@ -34,4 +34,5 @@ rules:
   - DOMAIN-SUFFIX,githubusercontent.com,GITHUB
   - DOMAIN-SUFFIX,githubassets.com,GITHUB
   - DOMAIN-SUFFIX,blob.core.windows.net,GITHUB
+  - DOMAIN,www.yjsjy.sdnu.edu.cn,GITHUB
   - MATCH,DIRECT

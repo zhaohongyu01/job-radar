@@ -794,6 +794,8 @@ def run_source(definition, prior, args, budget):
                    '--detail-retries', str(getattr(args,'detail_retries',1)),
                    '--detail-failure-limit', str(getattr(args,'detail_failure_limit',6))]
         command.extend(['--rate-state', str((args.data_dir / 'host-pacing.sqlite').resolve())])
+        if definition.get('adapter') == 'sdei' and definition.get('channel') == 'positions' and not getattr(args, 'head_only', False):
+            command.extend(['--worker-budget', str(budget)])
         if getattr(args, 'sdei_session_dir', ''):
             command.extend(['--sdei-session-dir', str(args.sdei_session_dir)])
         if getattr(args, 'sdei_reuse_cache', '') and definition['id'] in SDEI_REUSE_PILOT_SOURCES:

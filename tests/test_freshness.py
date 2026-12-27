@@ -281,6 +281,15 @@ class FreshnessTests(unittest.TestCase):
         defer_detail(item, now, TimeoutError('network'))
         self.assertTrue(retry_due(item, now + dt.timedelta(hours=3)))
 
+    def test_repeated_sdei_system_errors_space_out_rechecks(self):
+        now = dt.datetime.now(c.TZ).replace(microsecond=0)
+        item = {}
+        for hours in (24, 48, 72, 72):
+            defer_detail(item, now, c.SdeiDetailSystemError())
+            now += dt.timedelta(hours=hours)
+            self.assertFalse(retry_due(item, now - dt.timedelta(minutes=1)))
+            self.assertTrue(retry_due(item, now))
+
     def test_route_outages_do_not_increment_content_failures_or_cool_valid_urls_for_days(self):
         now = dt.datetime(2026, 11, 2, 12, tzinfo=c.TZ)
         item = {'url': 'https://example.test', 'detail_failures': 2}
@@ -702,6 +711,20 @@ class FreshnessTests(unittest.TestCase):
             self.assertIn('跨校复用 -0', summary_md)
             self.assertIn('过期移除 -40', summary_md)
             self.assertIn('剩余 0', summary_md)
+
+    def test_worker_stops_before_hard_timeout_and_keeps_detail_for_next_run(self):
+        sid = 'jobsdufe-positions'
+        item = {'url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/1',
+                'title': '示例单位 · 工程师', 'kind': '具体岗位', 'published_at': dt.datetime.now(c.TZ).date().isoformat()}
+        with TemporaryDirectory() as tmp, patch.object(c, 'fetch') as fetch:
+            c.atomic_json(Path(tmp) / 'state.json', {'jobs': {}, 'sources': {}, 'pending': {sid: [item]}})
+            c.run(SimpleNamespace(data_dir=tmp, public_dir=tmp, sources=sid, pages=2, days=30,
+                refresh_hours=72, probe_budget=0, state_only=True, drain_queue_only=True, worker_budget=5))
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            fetch.assert_not_called()
+            self.assertEqual(state['sources'][sid]['status'], 'partial')
+            self.assertEqual(state['sources'][sid]['detail_budget_deferred'], 1)
+            self.assertEqual([r['url'] for r in state['pending'][sid]], [item['url']])
 
     def test_drain_queue_only_skips_list_pagination_and_prunes_expired_separately(self):
         with TemporaryDirectory() as tmp:

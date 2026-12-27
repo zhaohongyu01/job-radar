@@ -8,11 +8,13 @@ import argparse
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import copy
 import datetime as dt
+import gzip
 import hashlib
 import html as html_lib
 import http.client
 import http.cookiejar
 from html.parser import HTMLParser
+import io
 import json
 import os
 from pathlib import Path
@@ -20,9 +22,11 @@ import re
 import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import collector_runtime
+from collection_plan import SdeiDetailSystemError
 import job_links
 from collections import Counter
 from campus_talks import (SDU_BASE, SDU_CALENDAR, SDU_RECRUITMENT, sdu_page, sdu_record_id,
@@ -856,7 +860,7 @@ def request_diagnostic(error, url, stage, method, started):
 
 
 @bounded_request
-def fetch(url, form=None, timeout=18, retries=1, referer='', extra_headers=None, request_stage='request', max_size=3_000_000):
+def fetch(url, form=None, timeout=18, retries=1, referer='', extra_headers=None, request_stage='request', max_size=3_000_000, http_proxy=None):
     # Keep list/API requests tolerant of slow public sites, while allowing
     # detail callers to opt into a shorter budget.  No TLS weakening or login
     # bypass is used here.
@@ -881,6 +885,8 @@ def fetch(url, form=None, timeout=18, retries=1, referer='', extra_headers=None,
                 headers.update(extra_headers)
             req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode() if form is not None else None,
                 headers=headers)
+            if http_proxy:
+                req.set_proxy(http_proxy, 'http')
             with OPENER.open(req, timeout=remaining(timeout)) as r:
                 raw = bounded_read(r, max_size, timeout)
                 charset = r.headers.get_content_charset()
@@ -907,6 +913,20 @@ def fetch(url, form=None, timeout=18, retries=1, referer='', extra_headers=None,
                 raise
 
 
+def sdnu_list_document(url, runner):
+    # Keep NO_PROXY=* for all other schools. Reuse a working route for the articles.
+    try:
+        return fetch(url, timeout=6, retries=0), {}
+    except (TimeoutError, ConnectionError, urllib.error.URLError) as error:
+        if runner != 'nas' or isinstance(error, urllib.error.HTTPError):
+            raise
+        proxy = urllib.parse.urlsplit(os.getenv('http_proxy') or os.getenv('HTTP_PROXY') or '')
+        if proxy.scheme != 'http' or not proxy.hostname or proxy.username is not None:
+            raise
+        options = {'http_proxy': proxy.netloc}
+        return fetch(url, timeout=6, retries=0, **options), options
+
+
 @bounded_request
 def fetch_json_post(url, payload, timeout=18, retries=1, referer=''):
     """POST one bounded JSON request to a public recruitment API."""
@@ -931,8 +951,15 @@ def fetch_json_post(url, payload, timeout=18, retries=1, referer=''):
                     **({'Referer': referer} if referer else {}),
                 },
             )
+            # XDF's 500-job pages shrink from ~1.6 MB to ~170 KB on the wire.
+            compress = origin == 'https://zhaopin.xdf.cn'
+            if compress:
+                req.add_header('Accept-Encoding', 'gzip')
             with OPENER.open(req, timeout=remaining(timeout)) as response:
                 raw = bounded_read(response, 3_000_000, timeout)
+                if compress and response.headers.get('Content-Encoding', '').lower() == 'gzip':
+                    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                        raw = stream.read(3_000_001)
             if len(raw) > 3_000_000:
                 raise ValueError('response exceeds size limit')
             return json.loads(raw.decode('utf-8'))
@@ -1239,6 +1266,8 @@ def sdei_list(source, page):
     positions = source['channel'] == 'positions'
     talks = source['channel'] == 'talks'
     page_size = 10 if source['channel'] == 'announcements' else 20
+    if source.get('_calendar_head') and page == 1:
+        page_size = 40
     params = {'pageNum': page, 'pageSize': page_size}
     url = base + ('school/companyissueinfo/list1' if positions else 'front/indexCarieList' if talks else 'front/indexZpggList')
     referer = source['url']
@@ -1296,7 +1325,9 @@ def sdei_list(source, page):
                     'structured': row, 'kind': '招聘公告'}
         items.append(item)
     source['_total_items'] = int(payload['total'])
-    return items, (int(payload['total']) + page_size - 1) // page_size
+    if page_size == 40 and len(items) == 20 and source['_total_items'] > 20:
+        page_size = 20  # A school may cap the requested page size.
+    return items, (source['_total_items'] + page_size - 1) // page_size
 
 
 def sdei_news_list(page, page_size=50, source=None):
@@ -2303,10 +2334,6 @@ def requires_verified_detail(job):
 def _sdei_listing_deadline_line(structured):
     value = structured.get('endtime') or structured.get('endTime')
     return '报名截止：' + str(value).replace('T', ' ') if value else ''
-
-
-class SdeiDetailSystemError(ValueError):
-    """Raised when SDEI returns an explicit JSON code:500 stub for a deleted/broken position."""
 
 
 def parse_sdei_position_detail(html, item, source):
@@ -4256,6 +4283,7 @@ def extract_talk_event(job):
     title_text = clean(str(job.get('title') or ''))
     if not school:
         return None
+    dedicated_talk = job.get('source_id') == 'sdu-talks' or bool(_sdei_talk_school_name(job))
     publishing_school = school
     school = resolve_event_school(publishing_school, venue)
     mode = ''
@@ -4291,7 +4319,7 @@ def extract_talk_event(job):
                            'job_fair' if re.search(r'双选会|招聘会', job.get('title', '')) else
                            'talk' if re.search(r'宣讲', job.get('title', '')) else
                            'guidance' if re.search(r'指导|辅导', job.get('title', '')) else
-                           'talk' if job.get('kind') == '宣讲会' else 'unknown'),
+                           'talk' if job.get('kind') == '宣讲会' or dedicated_talk else 'unknown'),
             'mode': mode}
 
 
@@ -4932,6 +4960,8 @@ PAGINATION_FIELDS = (
 
 
 def run(args):
+    worker_budget = getattr(args, 'worker_budget', 0)
+    detail_cutoff = time.monotonic() + worker_budget - 6 if worker_budget else None
     data_dir=Path(getattr(args,'data_dir','') or (ROOT/'data')).expanduser()
     data_dir.mkdir(parents=True,exist_ok=True)
     collector_runtime.configure_shared_pacing(getattr(args, 'rate_state', None))
@@ -5081,7 +5111,15 @@ def run(args):
                     calendar_robots = check_scu_robots(fetch, source, DEFAULT_USER_AGENT)
                 if source.get('adapter') == 'public_home_calendar':
                     calendar_robots = check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
-            first='' if drain_queue_only else (fetch(source['url'], **({'timeout': 6, 'retries': 0} if source['id'] in {'nankai', 'sdnu-graduate-talks'} else {})) if source.get('adapter') not in api_adapters else '')
+            first, sdnu_options = '', {}
+            if not drain_queue_only and source.get('adapter') not in api_adapters:
+                if source.get('adapter') == 'sdnu_graduate':
+                    first, sdnu_options = sdnu_list_document(source['url'], current_runner)
+                    status['list_route'] = 'runner-proxy' if sdnu_options else 'direct'
+                elif source['id'] == 'nankai':
+                    first = fetch(source['url'], timeout=6, retries=0)
+                else:
+                    first = fetch(source['url'])
             if not drain_queue_only and not source.get('adapter') and source['id'] not in {'nankai','sdu'}: query,endpoint=gov_query(first)
             # Bind new links to old IDs before calendar, cache and queue lookup.
             if source['id'] in {'sdu', 'sdu-talks'}:
@@ -5318,6 +5356,8 @@ def run(args):
                              'keyword': '', 'xxdm': source['school_code']}, referer=source['url'])
                         found, total = js91_calendar(payload, source)
                     elif source.get('adapter')=='sdei':
+                        # Fetch both calendar head pages at once. History cursors stay on 20 rows.
+                        source['_calendar_head'] = head_only and source.get('channel') == 'talks'
                         found,total=sdei_list(source,page)
                     elif source.get('adapter')=='sdei_news':
                         found,total=sdei_news_list(page, source=source)
@@ -5480,6 +5520,8 @@ def run(args):
                         status['coverage']='已查询全部配置城市的公开首屏'
                         break
                     continue
+                if source.get('_calendar_head') and len(found) >= 40 and page < total:
+                    break
                 if page>=total:
                     inventory_complete = True
                     list_complete = True
@@ -5553,9 +5595,11 @@ def run(args):
                     status['patrol_turn'] = False
             status['pages_read'] = status['pages']
             if is_offerjack and offerjack_limited:
-                status['coverage']=f'已读取 {status["pages"]} 个公开列表页；部分查询仍有未读取的后续页（接口或分页预算限制）'
+                reason = ('未登录时每个查询仅开放第 1 页、最多 20 条；后续记录未读取'
+                          if offerjack_query_limit == 1 else '查询达到分页预算；后续记录未读取')
+                status['coverage'] = f'已读取 {status["pages"]} 个公开列表页；{reason}'
                 if not status['errors']:
-                    status['errors'].append({'url':'https://www.offerjack.cn/','reason':'查询达到分页预算；后续记录未读取'})
+                    status['errors'].append({'url':'https://www.offerjack.cn/','reason':reason})
             # Verified discovery seed keeps a useful baseline even under the bounded first crawl.
             if source['id']=='nankai' and not drain_queue_only:
                 seed='https://career.nankai.edu.cn/correcruit/content/id/117451.html'
@@ -5744,7 +5788,7 @@ def run(args):
                 if source.get('adapter') == 'pku_talks':
                     return calendar_record(item, source)
                 if source.get('adapter') == 'sdnu_graduate':
-                    article = fetch(item['url'], timeout=detail_timeout, retries=detail_retries)
+                    article = fetch(item['url'], timeout=detail_timeout, retries=detail_retries, **sdnu_options)
                     return calendar_record(sdnu_graduate_event(article, item), source)
                 if source.get('adapter') == 'nankai_talks':
                     article = fetch(item['url'], timeout=detail_timeout, retries=detail_retries)
@@ -6000,6 +6044,11 @@ def run(args):
             def fill_pending():
                 nonlocal next_index
                 while len(pending) < detail_workers and next_index < len(remaining):
+                    # Leave one host pacing interval plus time to persist the queue.
+                    if detail_cutoff is not None and time.monotonic() >= detail_cutoff:
+                        status['detail_budget_deferred'] = len(remaining) - next_index
+                        status['coverage'] = f'{status.get("coverage", "")}；本轮剩余时间不足，未开始的详情留待续采'
+                        return
                     item=remaining[next_index]
                     next_index += 1
                     pending[pool.submit(read_detail,item)] = item
@@ -6067,7 +6116,7 @@ def run(args):
                         })
                     status['coverage'] = f'{status.get("coverage", "")}；{circuit_reason}，保留列表兜底和历史记录'
                     print(source['id'],'circuit-open',circuit_reason,'skipped',len(skipped_items),flush=True)
-            if status['errors']:
+            if status['errors'] or status.get('detail_budget_deferred'):
                 status['status']='partial'
             # A source can legitimately have no records inside the requested
             # date window even when its list reports older pages.  It was
@@ -6170,6 +6219,7 @@ if __name__=='__main__':
     parser.add_argument('--data-dir',default=os.environ.get('JOB_RADAR_DATA_DIR',''),help='state/checkpoint directory; defaults to ./data')
     parser.add_argument('--public-dir',default=os.environ.get('JOB_RADAR_PUBLIC_DIR',''),help='generated snapshot directory; defaults to ./public')
     parser.add_argument('--probe-budget',type=int,default=10,help='maximum number of active historical announcements to probe/re-check per source')
+    parser.add_argument('--worker-budget', type=float, default=0, help='isolated worker time limit in seconds')
     parser.add_argument('--detail-timeout',type=float,default=8,help='network timeout in seconds for individual detail pages')
     parser.add_argument('--detail-retries',type=int,default=1,help='number of retries for an individual detail page')
     parser.add_argument('--detail-failure-limit',type=int,default=6,help='open a source circuit after this many consecutive detail failures')

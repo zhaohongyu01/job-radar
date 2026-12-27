@@ -45,7 +45,9 @@ curl -I -sS --proxy http://job-radar-proxy:7890 --noproxy '' --connect-timeout 1
 
 更新并重建/重启原 runner 容器，使 runner 进程启动时取得环境变量。不能只修改正在运行的终端环境。原数据卷保留时通常无需重新注册；**不要删除卷或重建为另一个项目**。
 
-规则只将 GitHub 与 Azure Blob 存储交给代理，其他请求直连。正式高校采集步骤还显式设置 NO_PROXY/no_proxy 为 `*`，继续国内直连。设置无需修改 GitHub Secrets，也不会让 NAS 接管家庭其他设备的流量。
+高校采集保留 NO_PROXY/no_proxy 为 `*`，默认国内直连。仅山师大研究生宣讲列表在连接失败时尝试一次 runner 的 HTTP 代理，列表成功后同轮文章沿用该路径。HTTP 拒绝、登录页和解析错误不会触发换路。
+
+已有 NAS 在实际 `config.yaml` 的 `MATCH,DIRECT` 之前加入 `- DOMAIN,www.yjsjy.sdnu.edu.cn,GITHUB`，重新加载代理配置。运行 NAS Universities Pipeline，勾选 `source_diagnostic`。若 `sdnu-runner` 仍未显示 `list confirmed`，请将该域名指向已验证可访问学校的出口。GITHUB 组只检测 GitHub 连通性，不保证能访问教育网。
 
 ## 5. 验证与回退
 

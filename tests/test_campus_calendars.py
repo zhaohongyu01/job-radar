@@ -81,6 +81,18 @@ class CampusCalendarTests(unittest.TestCase):
         self.assertNotIn('济南', body)
         self.assertNotIn('北京', body)
 
+    def test_sdnu_nas_uses_proxy_only_on_connection_failure(self):
+        url = 'http://www.yjsjy.sdnu.edu.cn/xyzp.htm'
+        with patch.dict(c.os.environ, {'http_proxy': 'http://job-radar-proxy:7890'}):
+            with patch.object(c, 'fetch', side_effect=[TimeoutError(), 'list']) as get:
+                html, options = c.sdnu_list_document(url, 'nas')
+                self.assertEqual((html, options), ('list', {'http_proxy': 'job-radar-proxy:7890'}))
+                get.assert_called_with(url, timeout=6, retries=0, **options)
+            with patch.object(c, 'fetch', side_effect=c.urllib.error.HTTPError(url, 403, '', {}, None)) as get:
+                with self.assertRaises(c.urllib.error.HTTPError):
+                    c.sdnu_list_document(url, 'nas')
+                self.assertEqual(get.call_count, 1)
+
     def test_sdnu_graduate_article_requires_explicit_year_and_keeps_event_city_separate(self):
         source = next(s for s in c.SOURCES if s['id'] == 'sdnu-graduate-talks')
         listing = '<li class="he_cntzriboli"><a href="info/1031/97951.htm"><h4 class="he_title2">10-21</h4>' \
@@ -147,6 +159,17 @@ class CampusCalendarTests(unittest.TestCase):
         self.assertNotEqual(c.compute_job_fingerprint(updated), c.compute_job_fingerprint(old))
         cancelled = c.calendar_record(dict(item, title='已取消：甲公司'), self.source, old)
         self.assertEqual(c.public_record(cancelled)['talk_event']['status'], 'cancelled')
+
+    def test_calendar_head_reads_forty_talks_in_one_request(self):
+        rows = [dict(event_item()['structured'], id=str(i), fairName=f'企业{i}专场') for i in range(40)]
+        with TemporaryDirectory() as tmp, patch.object(c, 'warm_sdei_session'), \
+                patch.object(c, 'fetch', return_value=json.dumps({'rows': rows, 'total': 211})) as get:
+            c.run(self.args(tmp))
+            get.assert_called_once()
+            self.assertIn('pageSize=40', get.call_args.args[0])
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(len(state['jobs']), 40)
+            self.assertEqual({j['talk_event']['event_type'] for j in state['jobs'].values()}, {'talk'})
 
     def test_head_pass_saves_all_list_events_without_detail_requests_and_roundtrips(self):
         found = [event_item(i) for i in range(40)]
@@ -281,6 +304,8 @@ class CampusCalendarTests(unittest.TestCase):
             job, = state['jobs'].values()
             self.assertEqual(job['talk_event']['city'], '济南')
             self.assertEqual(job['talk_event']['venue'], '中心校区 潍柴报告厅')
+            self.assertEqual(job['talk_event']['event_type'], 'talk')
+            self.assertEqual(c.extract_talk_event(dict(job, title='示例公司面试'))['event_type'], 'interview')
             self.assertEqual(job['cities'], ['青岛'])
             self.assertIn('财务专员', job['body'])
             self.assertFalse(state['pending'].get('sdu-talks'))

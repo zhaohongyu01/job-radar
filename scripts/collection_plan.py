@@ -9,6 +9,10 @@ import ssl
 import urllib.error
 
 
+class SdeiDetailSystemError(ValueError):
+    """The detail API returned a code:500 placeholder instead of a position."""
+
+
 def listing_signature(item):
     structured = item.get('structured') or {}
     keys = ('fairDate', 'fairStartTime', 'fairEndTime', 'schoolName', 'fairAddress', 'fairName',
@@ -130,7 +134,9 @@ def defer_detail(item, now, error=None):
     item['detail_failures'] = attempts
     # A broken historical URL or expired TLS certificate must not consume every later run's detail budget.
     hours = min(72, 2 ** min(attempts, 7))
-    if cert_error or isinstance(error, ValueError) or getattr(error, 'code', None) in (404, 410):
+    if isinstance(error, SdeiDetailSystemError):
+        hours = min(72, 24 * attempts)
+    elif cert_error or isinstance(error, ValueError) or getattr(error, 'code', None) in (404, 410):
         hours = max(24, hours)
     item['detail_retry_after'] = (now + dt.timedelta(hours=hours)).isoformat(timespec='seconds')
 

@@ -101,6 +101,26 @@ class HduCalendarTests(unittest.TestCase):
             check_jysd_robots(lambda *a, **k: (_ for _ in ()).throw(TimeoutError()), SOURCE)
         check_jysd_robots(lambda *a, **k: (_ for _ in ()).throw(urllib.error.HTTPError(a[0], 404, '', {}, None)), SOURCE)
 
+    def test_login_page_uses_public_date_window_without_advancing_history(self):
+        html = ('<li><a href="/jobfair/view/id/5">双选会</a></li>'
+                '<li><a href="/teachin/view/id/11">企业甲</a></li><li>7教北306【14:00-15:00】</li>'
+                '<li><a href="/teachin/view/id/12">企业乙</a></li><li>空中宣讲会线上宣讲【15:00-16:30】</li>')
+        public = json.dumps({'hasTeachin': {'2026-12-2': 2}, '2026-12-2': html})
+        with TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+            args = SimpleNamespace(data_dir=temp, public_dir=temp, sources='hdu-talks', pages=5,
+                days=30, refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1, probe_budget=0, state_only=True)
+            with patch.object(c, 'fetch', side_effect=['User-agent: *\nAllow: /',
+                    '<title>统一身份认证平台</title>', public]) as get:
+                self.assertEqual(c.run(args), 0)
+            self.assertEqual(get.call_args.args[0], 'https://job.hdu.edu.cn/default/date')
+            state = json.loads((Path(temp)/'state.json').read_text(encoding='utf8'))
+            status = state['sources']['hdu-talks']
+            self.assertFalse(status['list_complete'])
+            self.assertEqual(status['total_items'], 2)
+            self.assertEqual({j['talk_event']['mode'] for j in state['jobs'].values()}, {'online', 'offline'})
+            self.assertEqual({j['talk_event']['date'] for j in state['jobs'].values()}, {'2026-12-02'})
+            self.assertEqual({j['talk_event']['city'] for j in state['jobs'].values()}, {'杭州', None})
+
     def test_orchestration_reads_two_pages_resumes_and_never_requests_event_details(self):
         calls = []
         def fetch(url, **kwargs):

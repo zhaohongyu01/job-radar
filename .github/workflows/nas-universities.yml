@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       source_diagnostic:
-        description: '仅检查 NAS 到山师大和山东省就业平台的连接，不采集或发布'
+        description: '检查山师大和山东省就业平台，试读中国交建校招和社招全量列表，不发布'
         type: boolean
         default: false
 
@@ -27,11 +27,14 @@ permissions:
   contents: read
   actions: read
 
+env:
+  CCCC_ON_NAS: ${{ vars.CCCC_ON_NAS }}
+
 jobs:
   source-diagnostic:
     if: ${{ inputs.source_diagnostic && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, linux, job-radar-nas]
-    timeout-minutes: 2
+    timeout-minutes: 11
     steps:
       - name: Compare direct and configured routes to public lists
         shell: bash
@@ -55,6 +58,20 @@ jobs:
           for item in 96:50 99:30 87:15; do
             probe "sdei-${item%:*}" "https://gxjy.sdei.edu.cn/JobFairs/channel/ajaxList?classId=${item%:*}&pageNum=1&pageSize=${item#*:}" articleList --noproxy '*'
           done
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up NAS Python environment
+        run: python3 scripts/prepare_nas_python.py
+      - name: Check both CCCC inventories without publishing
+        timeout-minutes: 2
+        env:
+          JOB_RADAR_RUNNER: nas
+          NO_PROXY: '*'
+        run: |
+          export no_proxy="$NO_PROXY"
+          "$NAS_PYTHON" scripts/diagnose_cccc.py
 
   # Restore live published baseline on GitHub Cloud, then prepare a compact baseline for NAS
   prepare-baseline:

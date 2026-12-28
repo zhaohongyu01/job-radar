@@ -64,7 +64,7 @@ class CollectionTests(unittest.TestCase):
             'sunwoda-social', 'h3c-social', 'mengniu-campus', 'mengniu-social',
             'wuxiapptec-campus', 'wuxiapptec-social', 'mindray-campus', 'mindray-social',
             'united-imaging-campus', 'united-imaging-social',
-            'ccccltd-campus', 'ccccltd-social', 'xdf-campus', 'xdf-social',
+            'xdf-campus', 'xdf-social',
             'chery-campus', 'chery-social',
             'himile-campus', 'himile-social', 'shengquan-campus', 'shengquan-social',
             'sddmsh-campus', 'sddmsh-social', 'fscut-campus', 'fscut-social', 'sunwoda-campus',
@@ -72,6 +72,9 @@ class CollectionTests(unittest.TestCase):
             'nhu-campus', 'nhu-social', 'weipu-campus',
         ):
             self.assertIn(sid, c.source_pack_ids('large-enterprises'))
+        cccc_pack = 'universities-b' if c.os.environ.get('CCCC_ON_NAS') == 'true' else 'large-enterprises'
+        for sid in ('ccccltd-campus', 'ccccltd-social'):
+            self.assertEqual([pack for pack, ids in c.SOURCE_PACKS.items() if sid in ids], [cccc_pack])
         self.assertIn('sdnu-graduate-talks', c.source_pack_ids('universities-b'))
         self.assertNotIn('sdnu-graduate-talks', c.source_pack_ids('universities-a'))
         self.assertIn('sdjzu-jobs', c.source_pack_ids('universities-a'))

@@ -24,6 +24,7 @@ permissions:
   actions: write
 
 env:
+  CCCC_ON_NAS: ${{ vars.CCCC_ON_NAS }}
   JOB_RADAR_SCHEDULE_ENABLED: 'true'
 
 jobs:

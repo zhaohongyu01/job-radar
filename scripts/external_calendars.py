@@ -138,6 +138,39 @@ def check_jysd_robots(fetch, source, user_agent='*'):
     return robot
 
 
+def hdu_home_calendar(fetch, robots, user_agent, today):
+    """Read the same public employment calendar as the HDU homepage."""
+    origin = 'https://job.hdu.edu.cn'
+    url = origin + '/default/date'
+    if robots and not robots.can_fetch(user_agent, url):
+        raise PermissionError('Calendar robots denies collection')
+    payload = json.loads(fetch(url, form={'year': today.year, 'month': today.month},
+        referer=origin + '/', extra_headers={'X-Requested-With': 'XMLHttpRequest'}, timeout=8, retries=0))
+    days = payload.get('hasTeachin') if isinstance(payload, dict) else None
+    if not isinstance(days, dict) or not days:
+        raise ValueError('杭电首页日历没有可核实的宣讲日期')
+    items = []
+    for key, count in days.items():
+        day = dt.datetime.strptime(key, '%Y-%m-%d').date().isoformat()
+        soup = BeautifulSoup(payload.get(key, ''), 'html.parser')
+        links = soup.find_all('a', href=re.compile(r'^/teachin/view/id/\d+$'))
+        if len(links) != count:
+            raise ValueError(f'杭电 {day} 宣讲会链接与标注场次不符')
+        for link in links:
+            subtitle = link.parent.find_next_sibling('li')
+            text = subtitle.get_text(' ', strip=True) if subtitle else ''
+            match = re.fullmatch(r'(.+?)【(\d\d:\d\d)-(\d\d:\d\d)】', text)
+            title = link.get_text(' ', strip=True)
+            if not title or not match or dt.time.fromisoformat(match[3]) < dt.time.fromisoformat(match[2]):
+                raise ValueError(f'杭电 {day} 宣讲会时间或地点不完整')
+            venue = match[1].strip().replace('空中宣讲会线上宣讲', '线上宣讲')
+            items.append({'url': origin + link['href'], 'title': title, 'published_at': None,
+                'kind': '宣讲会', 'calendar_only': True,
+                'structured': {'fairDate': day, 'fairStartTime': match[2], 'fairEndTime': match[3],
+                               'schoolName': '杭州电子科技大学', 'fairAddress': venue}})
+    return items
+
+
 def jysd_calendar(html, source):
     """HDU's public calendar HTML (plain ul.infoList.teachinList or legacy zlib/base64 fragment).
 

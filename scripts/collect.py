@@ -36,7 +36,7 @@ from bs4 import BeautifulSoup
 from collector_runtime import bounded_read, bounded_request, pace, remaining, retry_request
 from city_registry import (CITIES, PROVINCE_CITIES, CODE_CITY, cities_in_text,
                            work_cities, resolve_event_city, resolve_event_school, collection_cities)
-from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, check_jysd_robots, scu_calendar, check_scu_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots, sjtu_online_calendar
+from external_calendars import nankai_calendar, nankai_event, pku_calendar, js91_calendar, tongji_calendar, jysd_calendar, hdu_home_calendar, check_jysd_robots, scu_calendar, check_scu_robots, public_calendar_source, public_home_calendar, check_home_calendar_robots, sjtu_online_calendar
 from opportunity_facts import employment_type, availability_evidence
 from employer_identity import employer_identity, effective_dedup_company, official_brand
 
@@ -680,9 +680,11 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
     s['id'] for s in SOURCES
     if s.get('adapter') in {'zhiye_jobs', 'haier_jobs', 'haier_campus', 'official_bank'}
 }
+CCCC_SOURCES = ('ccccltd-campus', 'ccccltd-social')
+# Both workflows read the same repository variable when constructing their shards.
 SOURCE_PACKS = {
     'regional-official': ['jinan', 'jinan-employment', 'gzw'],
-    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'upc-talks-public', 'sjtu-campus-events'],
+    'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
     # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF,
     # SDNU may fail on both NAS routes. Its optional public calendar supplement
@@ -692,12 +694,16 @@ SOURCE_PACKS = {
     # Jinan HRSS also links to local hospital sites that the hosted runner cannot reach.
     # The three provincial feeds share the domestic SDEI network path. The
     # NAS scans them after school headlines and before historical backfill.
-    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'hrss',
+    'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'upc-talks-public', 'hrss',
                                         'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     'public-leads': ['wondercv', 'offerjack'],
 }
+if os.environ.get('CCCC_ON_NAS') == 'true':
+    for identifier in CCCC_SOURCES:
+        SOURCE_PACKS['large-enterprises'].remove(identifier)
+        SOURCE_PACKS['universities-b'].append(identifier)
 _source_ids = {s['id'] for s in SOURCES}
 _packed_source_ids = {source_id for pack in SOURCE_PACKS.values() for source_id in pack}
 if _packed_source_ids != _source_ids:
@@ -919,18 +925,19 @@ def fetch(url, form=None, timeout=18, retries=1, referer='', extra_headers=None,
                 raise
 
 
-def sdnu_list_document(url, runner):
+def school_list_document(url, runner, *, timeout=6, **kwargs):
     # Keep NO_PROXY=* for all other schools. Reuse a working route for the articles.
     try:
-        return fetch(url, timeout=6, retries=0), {}
+        return fetch(url, timeout=timeout, retries=0, **kwargs), {}
     except (TimeoutError, ConnectionError, urllib.error.URLError) as error:
         if runner != 'nas' or isinstance(error, urllib.error.HTTPError):
             raise
-        proxy = urllib.parse.urlsplit(os.getenv('http_proxy') or os.getenv('HTTP_PROXY') or '')
+        key = 'https_proxy' if url.startswith('https:') else 'http_proxy'
+        proxy = urllib.parse.urlsplit(os.getenv(key) or os.getenv(key.upper()) or '')
         if proxy.scheme != 'http' or not proxy.hostname or proxy.username is not None:
             raise
         options = {'http_proxy': proxy.netloc}
-        return fetch(url, timeout=6, retries=0, **options), options
+        return fetch(url, timeout=timeout, retries=0, **kwargs, **options), options
 
 
 @bounded_request
@@ -1814,9 +1821,25 @@ def offerjack_list(page, city='', page_size=20):
     return items,int(data.get('pages') or 1)
 
 
-def upc_list(page, page_size=10):
+def upc_nas_reader(status):
+    # Spend the second attempt on the configured route and reuse it for this source.
+    route = {}
+
+    def read(url, *, timeout=8, retries=0, **kwargs):
+        timeout = min(timeout, 8)
+        if route:
+            return fetch(url, timeout=timeout, retries=0, **route, **kwargs)
+        body, options = school_list_document(url, 'nas', timeout=timeout, **kwargs)
+        route.update(options)
+        status['list_route'] = 'runner-proxy' if route else 'direct'
+        return body
+
+    return read
+
+
+def upc_list(page, page_size=10, *, read=None):
     url = f'https://career.upc.edu.cn/career/zpxx/search/zpxx/{page}/{page_size}'
-    raw = fetch(url, form={})
+    raw = (read or fetch)(url, form={})
     payload = json.loads(raw)
     data = payload.get('data') or {}
     records = data.get('list') or []
@@ -5107,6 +5130,9 @@ def run(args):
                         sources[source['id']] = status
                         print(source['id'], 'deferred 0 0', flush=True)
                         continue
+        list_fetch = fetch
+        if current_runner == 'nas' and source['id'] in {'upc', 'upc-talks-public'}:
+            list_fetch = upc_nas_reader(status)
         try:
             api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_jobs','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
             if not drain_queue_only:
@@ -5115,16 +5141,16 @@ def run(args):
                 if source.get('adapter') == 'scu_talks':
                     calendar_robots = check_scu_robots(fetch, source, DEFAULT_USER_AGENT)
                 if source.get('adapter') == 'public_home_calendar':
-                    calendar_robots = check_home_calendar_robots(fetch, source, DEFAULT_USER_AGENT)
+                    calendar_robots = check_home_calendar_robots(list_fetch, source, DEFAULT_USER_AGENT)
             first, sdnu_options = '', {}
             if not drain_queue_only and source.get('adapter') not in api_adapters:
                 if source.get('adapter') == 'sdnu_graduate':
-                    first, sdnu_options = sdnu_list_document(source['url'], current_runner)
+                    first, sdnu_options = school_list_document(source['url'], current_runner)
                     status['list_route'] = 'runner-proxy' if sdnu_options else 'direct'
                 elif source['id'] == 'nankai':
                     first = fetch(source['url'], timeout=6, retries=0)
                 else:
-                    first = fetch(source['url'])
+                    first = list_fetch(source['url'])
             if not drain_queue_only and not source.get('adapter') and source['id'] not in {'nankai','sdu'}: query,endpoint=gov_query(first)
             # Bind new links to old IDs before calendar, cache and queue lookup.
             if source['id'] in {'sdu', 'sdu-talks'}:
@@ -5278,10 +5304,17 @@ def run(args):
                             try:
                                 found, total = jysd_calendar(first, source)
                             except ValueError:
-                                canonical_p1 = 'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu'
-                                if calendar_robots and not calendar_robots.can_fetch(DEFAULT_USER_AGENT, canonical_p1):
-                                    raise PermissionError('Calendar robots denies collection')
-                                found, total = jysd_calendar(fetch(canonical_p1), source)
+                                try:
+                                    found = hdu_home_calendar(fetch, calendar_robots, DEFAULT_USER_AGENT, dt.datetime.now(TZ).date())
+                                except ValueError:
+                                    canonical = 'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu'
+                                    if '统一身份认证平台' in first or (calendar_robots and not calendar_robots.can_fetch(DEFAULT_USER_AGENT, canonical)):
+                                        raise
+                                    found, total = jysd_calendar(fetch(canonical), source)
+                                else:
+                                    total = 1
+                                    source['_total_items'] = len(found)
+                                    status['list_route'] = 'hdu-home-calendar'
                         else:
                             found, total = jysd_calendar(fetch(page_url), source)
                     elif source.get('adapter')=='scu_talks':
@@ -5367,7 +5400,7 @@ def run(args):
                     elif source.get('adapter')=='sdei_news':
                         found,total=sdei_news_list(page, source=source)
                     elif source.get('adapter')=='upc':
-                        found,total=upc_list(page)
+                        found,total=upc_list(page, read=list_fetch)
                     elif source.get('adapter')=='jinan_cms':
                         found,total=jinan_cms_list(source,page)
                     elif source.get('adapter')=='official_bank':
@@ -5426,6 +5459,9 @@ def run(args):
                         known.add(item.get('identity',item['url']))
                         if item.get('is_active_listing') or not item['published_at'] or item['published_at']>=cutoff:
                             items.append(dict(item, detail_queued_at=old_pending.get(item['url'], {}).get('detail_queued_at') or now))
+                if status.get('list_route') == 'hdu-home-calendar':
+                    status['coverage'] = f'宣讲列表不可用，已从杭电首页就业日历核对 {len(found)} 场；保留历史翻页进度'
+                    break
                 if source.get('adapter') == 'sdnu_graduate':
                     status['coverage'] = '已读取研究生校园招聘最新列表页；旧通知未追溯'
                     break
@@ -5588,7 +5624,7 @@ def run(args):
                         status[field] = prior_source[field]
                 status['list_complete'] = False
                 status['early_exit_safe'] = False
-            elif resumable and not head_only:
+            elif resumable and not head_only and status.get('list_route') != 'hdu-home-calendar':
                 status['early_exit_safe'] = list_complete and not resumed_tail
                 if list_complete:
                     status['resume_page'] = 1

@@ -785,7 +785,15 @@ def recover_source(directory, definition, prior, started, code, timed_out):
     return {'jobs':jobs, 'sources':{definition['id']:status}, 'pending':{definition['id']:pending}, 'last_run_at':now}
 
 
+CCCC_NAS_BUDGET = 30
+
+
 def run_source(definition, prior, args, budget):
+    pages = args.pages
+    if definition['id'] in collector.CCCC_SOURCES and getattr(args, 'source_pack', '') == 'universities-b':
+        # Keep the enterprise inventory scan independent of the two-page school limit.
+        pages = 5
+        budget = min(budget, CCCC_NAS_BUDGET)
     with TemporaryDirectory(prefix='source-', dir=args.data_dir) as temp:
         directory = Path(temp).resolve()
         if not directory.is_relative_to(args.data_dir.resolve()):
@@ -794,7 +802,7 @@ def run_source(definition, prior, args, budget):
         started = dt.datetime.now(TZ).isoformat(timespec='seconds')
         command = [sys.executable, '-u', str(ROOT/'scripts/collect.py'), '--data-dir', str(directory),
                    '--public-dir', str(directory/'public'), '--state-only', '--sources', definition['id'],
-                   '--pages', str(args.pages), '--days', str(args.days), '--offerjack-pages', '1',
+                   '--pages', str(pages), '--days', str(args.days), '--offerjack-pages', '1',
                    '--history-days', str(getattr(args, 'history_days', 180)),
                    '--refresh-hours', str(args.refresh_hours), '--probe-budget', str(getattr(args,'probe_budget',10)),
                    '--detail-timeout', str(getattr(args,'detail_timeout',8)),

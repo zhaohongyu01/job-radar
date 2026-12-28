@@ -27,6 +27,28 @@ SJTU = '''<div class="inviteSxhList" onclick='windowOpen("/career/zphxx/view/3")
 
 
 class HomeCalendarTests(unittest.TestCase):
+    def test_upc_retry_preserves_post_and_page_number(self):
+        status = {}
+        payload = json.dumps({'data': {'list': [{'zpxxid': '123', 'dwmc': '示例企业'}], 'total': 11}})
+        with patch.dict(c.os.environ, https_proxy='http://job-radar-proxy:7890'), \
+                patch.object(c, 'fetch', side_effect=[TimeoutError(), payload]) as get:
+            rows, pages = c.upc_list(2, read=c.upc_nas_reader(status))
+        self.assertEqual((len(rows), pages, status['list_route']), (1, 2, 'runner-proxy'))
+        self.assertTrue(get.call_args.args[0].endswith('/2/10'))
+        self.assertEqual(get.call_args.kwargs['form'], {})
+
+    def test_upc_nas_reuses_successful_route_from_robots_to_homepage(self):
+        with TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+            args = SimpleNamespace(data_dir=temp, public_dir=temp, sources='upc-talks-public', pages=2,
+                days=30, refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1, probe_budget=0, state_only=True)
+            with patch.dict(c.os.environ, JOB_RADAR_RUNNER='nas', https_proxy='http://job-radar-proxy:7890'), \
+                    patch.object(c, 'fetch', side_effect=[TimeoutError(), 'User-agent: *\nAllow: /', UPC]) as get:
+                self.assertEqual(c.run(args), 0)
+            self.assertEqual([call.kwargs.get('http_proxy') for call in get.call_args_list],
+                             [None, 'job-radar-proxy:7890', 'job-radar-proxy:7890'])
+            state = json.loads((Path(temp)/'state.json').read_text(encoding='utf8'))
+            self.assertEqual(len(state['jobs']), 2)
+
     def test_public_windows_keep_school_city_online_and_job_fair_distinct(self):
         items, total = public_home_calendar(UPC, SOURCES['upc-talks-public'])
         self.assertEqual(total, 1)
@@ -92,8 +114,8 @@ class HomeCalendarTests(unittest.TestCase):
                 self.assertEqual(state['pending'][identifier], [])
                 self.assertEqual(len(calls), 2)
                 self.assertTrue(all('/view/' not in url for url in calls))
-            self.assertIn(identifier, c.SOURCE_PACKS['universities-a'])
-            self.assertNotIn(identifier, c.SOURCE_PACKS['universities-b'])
+            pack = 'universities-b' if identifier == 'upc-talks-public' else 'universities-a'
+            self.assertIn(identifier, c.SOURCE_PACKS[pack])
 
 
 if __name__ == '__main__':

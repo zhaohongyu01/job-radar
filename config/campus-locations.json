@@ -223,7 +223,7 @@
     {
       "id": "hdu-xiasha-6-7",
       "school": "杭州电子科技大学",
-      "venue_pattern": "第[67六七](?:教研楼|教学科研楼)|下沙校区",
+      "venue_pattern": "第[67六七](?:教研楼|教学科研楼)|^7教[南北中]?[0-9]{3}|下沙校区",
       "city": "杭州",
       "evidence_url": "https://ee.hdu.edu.cn/2021/1224/c13565a150913/page.htm",
       "verified_on": "2026-11-02"

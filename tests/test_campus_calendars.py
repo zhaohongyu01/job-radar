@@ -85,12 +85,12 @@ class CampusCalendarTests(unittest.TestCase):
         url = 'http://www.yjsjy.sdnu.edu.cn/xyzp.htm'
         with patch.dict(c.os.environ, {'http_proxy': 'http://job-radar-proxy:7890'}):
             with patch.object(c, 'fetch', side_effect=[TimeoutError(), 'list']) as get:
-                html, options = c.sdnu_list_document(url, 'nas')
+                html, options = c.school_list_document(url, 'nas')
                 self.assertEqual((html, options), ('list', {'http_proxy': 'job-radar-proxy:7890'}))
                 get.assert_called_with(url, timeout=6, retries=0, **options)
             with patch.object(c, 'fetch', side_effect=c.urllib.error.HTTPError(url, 403, '', {}, None)) as get:
                 with self.assertRaises(c.urllib.error.HTTPError):
-                    c.sdnu_list_document(url, 'nas')
+                    c.school_list_document(url, 'nas')
                 self.assertEqual(get.call_count, 1)
 
     def test_sdnu_graduate_article_requires_explicit_year_and_keeps_event_city_separate(self):

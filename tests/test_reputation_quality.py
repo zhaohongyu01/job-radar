@@ -58,6 +58,18 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(sum('/discussion' in path for path in paths), 1)
         self.assertEqual(state['enterprises']['1']['channels']['discussion']['first_page_mode'], 'public_experience_topic')
 
+    def test_question_and_two_company_post_cannot_contribute_even_when_cached(self):
+        rows = [dict(id=str(i), title=title, excerpt=text, kind='experience', attribution='target', signals=['old'])
+                for i, (title, text) in enumerate([('北森工作体验如何', '想问问有没有在北森工作过的'),
+                                                   ('满帮与孩子王工作体验分享', '我在满帮工作了两年。')])]
+        self.assertFalse(c.is_experience(rows[0]['title'], rows[0]['excerpt']))
+        self.assertEqual(c.attribution_for(rows[1]['title'], rows[1]['excerpt'], ['满帮集团']), 'uncertain')
+        state = dict(normalizer_version=6, enterprises={'1': dict(channels={'discussion': dict(names=['满帮集团'], records=rows)})})
+        with TemporaryDirectory() as tmp, patch.object(c, 'PublicClient', FakePublicClient):
+            c.collect(CONFIG, state, Path(tmp)/'state.json', 30, 0)
+        self.assertEqual((rows[0]['kind'], rows[1]['attribution']), ('question', 'uncertain'))
+        self.assertFalse(any(r['signals'] for r in rows))
+
     def test_short_name_requires_matching_company_and_experience_not_a_comparison(self):
         names = ['中国建设银行股份有限公司', '中国建设银行']
         self.assertEqual(c.attribution_for('在建行的工作体验', '网点工作两年。', names), 'target')

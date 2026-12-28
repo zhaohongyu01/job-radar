@@ -63,8 +63,17 @@ def redact(text):
     return re.sub(r'(?<!\d)1[3-9]\d{9}(?!\d)', '[联系方式省略]', text)
 
 
+def asks_for_experience(title, text):
+    return bool(re.search(r'(?:工作|实习|入职)(?:体验|感受)如何[？?！!。]*$', title)
+                or re.match(r'^(?:想问问|请问|求问|想问一下)(?:有没有|有无|是否|有人)', text))
+
+
+def shared_experience(title):
+    return bool(re.search(r'^[\w·]{2,16}(?:与|和|、|vs)[\w·]{2,16}(?:工作|实习|入职)体验', title, re.I))
+
+
 def is_experience(title, text):
-    if QUESTION.search(title) or re.search(r'还没入职|尚未入职|考虑入职|想入职|准备入职|听说|据说', title):
+    if asks_for_experience(title, text) or QUESTION.search(title) or re.search(r'还没入职|尚未入职|考虑入职|想入职|准备入职|听说|据说', title):
         return False
     return bool(FIRSTHAND.search(text) or EXPERIENCE_TITLE.search(title))
 
@@ -145,7 +154,7 @@ def attribution_for(title, text, names):
     # Only firsthand clauses explicitly naming this employer can support scores.
     # Comparisons and transitions are retained for review, never assigned by tag.
     combined = title + '。' + text
-    if re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
+    if shared_experience(title) or re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
         return 'uncertain'
     aliases = _safe_brand_stems(names)
     if not QUESTION.search(title) and not re.search(r'如何|求职|面试|听说|想去|值得去', title):
@@ -476,6 +485,17 @@ def collect(config, state, state_path, budget, limit, force=False):
                         row['attribution'] = 'uncertain'
                         row['signals'] = []  # Old excerpts cannot prove full-post attribution.
         state['normalizer_version'] = 3
+    # Titles and explicit requests suffice to exclude evidence from the cache.
+    # Only a new read of the original post can add evidence.
+    for entry in state.get('enterprises', {}).values():
+        discussion = entry.get('channels', {}).get('discussion', {})
+        for row in discussion.get('records', []):
+            if row.get('kind') != 'experience':
+                continue
+            if asks_for_experience(row['title'], row.get('excerpt', '')):
+                row.update(kind='question', signals=[])
+            elif shared_experience(row['title']):
+                row.update(attribution='uncertain', signals=[])
     state['normalizer_version'] = NORMALIZER_VERSION
     started = time.monotonic()
     client = PublicClient(config, started + budget)

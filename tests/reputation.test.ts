@@ -42,6 +42,12 @@ await test('publication history unions partial pages, deduplicates fresh reads a
   assert.equal(result.records.find(row => row.id === evidence(1).id)?.collected_at, oldDate);
   assert.equal(result.records.find(row => row.id === evidence(2).id)?.collected_at, at);
   assert.equal(previous.records.length, 2);
+  const corrected = mergeReputationHistory(incoming, entity('1', {
+    records: [evidence(2, { kind: 'question', signals: [] })],
+  }));
+  const post = corrected.records.find(row => row.id === evidence(2).id);
+  assert.equal(post?.kind, 'question');
+  assert.equal(post?.collected_at, at);
   assert.throws(() => mergeReputationHistory(previous, entity('2')), /身份/);
   assert.throws(() => mergeReputationHistory(previous, entity('1', { legal_name: '另一企业' })), /身份/);
   const legacy = mergeReputationHistory(previous, entity('1', { records: [] }));

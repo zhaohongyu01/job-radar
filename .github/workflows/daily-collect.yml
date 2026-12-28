@@ -6,6 +6,10 @@ on:
     - cron: '23 6,21 * * *'
   workflow_dispatch:
     inputs:
+      cloud_only:
+        description: '仅运行云端流水线，不联动 NAS（适合单独补跑云端来源）'
+        type: boolean
+        default: false
       reuse_run_id:
         description: '复用已完成采集的运行 ID，仅重新合并发布（不重新采集）；留空为正常采集'
         type: string
@@ -38,7 +42,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Trigger NAS Universities Pipeline on manual run
-        if: ${{ github.event_name == 'workflow_dispatch' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.cloud_only }}
         uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

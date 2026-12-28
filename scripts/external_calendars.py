@@ -215,11 +215,12 @@ def jysd_calendar(html, source):
             raise ValueError('Public calendar identity missing')
         title, venue = link.get_text(' ', strip=True), cells[1].get_text(' ', strip=True)
         schedule = cells[2].get_text(' ', strip=True)
-        date = re.fullmatch(r'(20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2})-(\d{2}:\d{2})[（(]周.[）)]', schedule)
+        date = re.fullmatch(r'(20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2})(?:-(\d{2}:\d{2}))?[（(]周.[）)]', schedule)
         if not title or not venue or not date:
             raise ValueError('Public calendar time/venue missing')
         dt.date.fromisoformat(date[1])
-        if dt.time.fromisoformat(date[3]) < dt.time.fromisoformat(date[2]):
+        start = dt.time.fromisoformat(date[2])
+        if date[3] and dt.time.fromisoformat(date[3]) < start:
             raise ValueError('Public calendar reversed times')
         mode = row.select_one('.status-text')
         mode = mode.get_text(strip=True) if mode else ''

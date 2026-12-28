@@ -73,6 +73,13 @@ class HduCalendarTests(unittest.TestCase):
             '<a href="/teachin/index/do1/job.hdu.edu.cn/domain/hdu/page/44">44</a>'
             '</body></html>'
         )
+        # Some historical entries only publish a start time (HDU 136760).
+        short, _ = jysd_calendar(plain_html.replace('10:10-11:10', '10:10'), SOURCE)
+        event = c.calendar_record(short[0], SOURCE)['talk_event']
+        self.assertEqual(event['start_time'], '10:10')
+        self.assertFalse(event['end_time'])
+        self.assertEqual(len(short), 2)
+
         items, pages = jysd_calendar(plain_html, SOURCE)
         self.assertEqual(pages, 44)
         self.assertEqual(len(items), 2)

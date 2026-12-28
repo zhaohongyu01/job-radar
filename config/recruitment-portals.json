@@ -1,11 +1,20 @@
 {
-  "checked_on": "2026-12-25",
+  "checked_on": "2026-12-28",
   "note": "仅关联招聘入口，不合并母子公司的岗位。键为已核对招聘页的完整主机名，值为来源单位名称匹配规则。多租户平台禁止使用平台根域名。",
   "lookup": [
     {"url": "https://zhaopin.pccpa.cn/hr/recruit/school", "keyword": "财务审计|金融审计|司法审计"},
     {"url": "https://career.cmbchina.com/", "prefer_over": ["career.cmbchina.com/positionlist/", "cmb-recruitment-mobile.paas.cmbchina.com/positionlist/"]}
   ],
   "portals": {
+    "blueswords.zhiye.com": "兰剑智能(?:科技股份有限公司)?",
+    "techen.zhiye.com": "(?:青岛)?乾程科技(?:股份有限公司)?",
+    "rainbowagro.zhiye.com": "(?:山东)?润丰(?:股份|化工股份有限公司)",
+    "sugon.zhiye.com": "(?:中科曙光|曙光信息产业股份有限公司)",
+    "futurefoton.zhiye.com": "(?:北汽福田(?:汽车股份有限公司)?|福田汽车)",
+    "polynew.zhiye.com": "保利发展(?:控股集团(?:股份有限公司)?)?",
+    "enn.zhiye.com": "新奥集团(?:股份有限公司)?",
+    "irayple.zhiye.com": "(?:浙江)?华睿科技(?:股份有限公司)?",
+    "njcttq.zhiye.com": "南京正大天晴(?:制药有限公司)?",
     "nesc.zhiye.com": "东北证券(?:股份有限公司)?",
     "longshine1.zhiye.com": "朗新科技(?:集团(?:股份有限公司)?)?",
     "coli688.zhiye.com": "中海企业发展集团(?:有限公司)?",

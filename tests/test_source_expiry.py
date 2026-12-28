@@ -44,6 +44,25 @@ class SourceExpiryTests(unittest.TestCase):
             self.assertEqual(refreshed['sources']['nankai']['detail_attempted'], 0)
             self.assertEqual(refreshed['pending']['nankai'], [])
 
+    def test_jinan_rechecks_persistent_404_and_retires_only_confirmed_missing_link(self):
+        url = 'https://www.jinan.gov.cn/art/missing.html'
+        item = dict(url=url, title='历史招聘公告', published_at='2026-07-21', detail_failures=10,
+                    detail_retry_after='2099-12-31T00:00:00+08:00')
+        prior = dict(errors=[dict(url=url, reason='HTTP Error 404: Not Found')])
+        with TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            args = SimpleNamespace(data_dir=directory, public_dir=directory, sources='jinan', pages=1,
+                days=180, refresh_hours=72, target_city='', drain_queue_only=True, probe_budget=0, state_only=True)
+            for error, remaining in [(c.urllib.error.HTTPError(url, 404, 'Not Found', {}, None), 0),
+                                     (TimeoutError('temporary outage'), 1)]:
+                c.atomic_json(root / 'state.json', dict(jobs={}, sources={'jinan': prior}, pending={'jinan': [item]}))
+                with patch.object(c, 'fetch', side_effect=error) as fetch:
+                    c.run(args)
+                fetch.assert_called_once()
+                state = ci.read_json(root / 'state.json')
+                self.assertEqual(len(state['pending']['jinan']), remaining)
+                self.assertFalse(any(c.publishable_job(job) for job in state['jobs'].values()))
+
     def test_missing_historical_pages_do_not_block_or_outlive_a_readable_announcement(self):
         items = [dict(ITEM, url=ITEM['url'].replace('119975', str(n)), title=f'招聘公告 {n}')
                  for n in (119051, 118584, 119975)]

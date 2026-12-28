@@ -632,7 +632,21 @@ SOURCES.extend([
 ])
 # Official channels with verified work locations in Shandong. Register only
 # the recruitment categories for which the portal actually lists local jobs.
+# Run the additional Shandong hiring feeds on the shorter regional shard.
+REGIONAL_PORTALS = (
+    ('blueswords', '兰剑智能', 'blueswords', '396893ab-faf2-4924-92ff-6544bc0dda48', 'campus social'),
+    ('techen', '乾程科技', 'techen', '4a75beb9-8656-43f4-8a11-aa9aadde6532', 'campus social'),
+    ('rainbowagro', '润丰股份', 'rainbowagro', '1cf0d88c-03f3-418c-8710-631e48bc2bcd', 'campus social'),
+    ('sugon', '中科曙光', 'sugon', '949a8379-204d-494c-a4dc-0ab9c32a0778', 'campus social'),
+    ('futurefoton', '北汽福田', 'futurefoton', '0b9bccad-3970-4f06-a349-53198eacbe34', 'campus social'),
+    ('polynew', '保利发展', 'polynew', 'e5dce062-7522-485e-9cb2-a47113b4bf22', 'campus social'),
+    ('enn', '新奥集团', 'enn', '8c2abd1e-af31-4a9d-baf1-67bce050a2fd', 'campus social'),
+    ('irayple', '华睿科技', 'irayple', 'bbe2f3a3-1f92-4011-9da4-a15ca319dcf2', 'campus'),
+    ('njcttq', '南京正大天晴', 'njcttq', '9e1ba401-2588-424c-b05a-344a666d5c99', 'campus'),
+)
+_REGIONAL_SLUGS = {entry[0] for entry in REGIONAL_PORTALS}
 for _slug, _brand, _host, _portal, _routes in (
+    *REGIONAL_PORTALS,
     ('nesc', '东北证券', 'nesc', '48ed3252-4081-46e0-839d-03008abcc684', 'campus social'),
     ('longshine', '朗新科技', 'longshine1', 'b6390a50-3642-4a08-8e1c-3bd273065e68', 'campus'),
     ('coli', '中海企业发展集团', 'coli688', 'fd023bcc-6bf0-46c2-adec-51490d09d644', 'campus'),
@@ -654,7 +668,7 @@ for _slug, _brand, _host, _portal, _routes in (
             'url': f'https://{_host}.zhiye.com/{_route}/', 'adapter': 'zhiye_jobs',
             'portal_id': _portal, 'business_type': '2' if _campus else '1',
             'institution': _brand, 'default_type': _type,
-            'pack': 'finance' if _finance else 'large-enterprises',
+            'pack': 'regional-official' if _slug in _REGIONAL_SLUGS else ('finance' if _finance else 'large-enterprises'),
             'scope': '山东及全国', 'recruitment_types': [_type],
             'sectors': ['银行 / 金融'] if _finance else ['企业 / 其他'],
             'trust': '官方招聘平台', 'source_family': '证券官方招聘' if _finance else '大型企业官方招聘',
@@ -683,7 +697,9 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
 CCCC_SOURCES = ('ccccltd-campus', 'ccccltd-social')
 # Both workflows read the same repository variable when constructing their shards.
 SOURCE_PACKS = {
-    'regional-official': ['jinan', 'jinan-employment', 'gzw'],
+    'regional-official': ['jinan', 'jinan-employment', 'gzw'] + [
+        s['id'] for s in SOURCES if s.get('pack') == 'regional-official'
+    ],
     'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
     # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF,
@@ -5088,6 +5104,15 @@ def run(args):
         prior_source = previous.get('sources', {}).get(source['id'], {})
         old_pending = {i['url']: i for i in queues.get(source['id'], []) if i.get('url')}
         prior_pending_urls = set(old_pending)
+        # Confirm persistent missing links once more, even if the old queue
+        # deferred them for days. Other failures keep their normal backoff.
+        confirm_missing = set()
+        if source['id'] == 'jinan':
+            confirm_missing = {
+                err['url'] for err in prior_source.get('errors', [])
+                if err.get('url') in old_pending and str(err.get('reason', '')).startswith(('HTTP Error 404:', 'HTTP Error 410:'))
+                and old_pending[err['url']].get('detail_failures', 0) >= 2
+            }
         expired_pruned_urls = set()
         fetched_urls = set()
         reused_urls = set()
@@ -5674,7 +5699,7 @@ def run(args):
                 old_item = old_pending.get(item['url'], {})
                 if (old_item.get('title') == item.get('title') and old_item.get('published_at') == item.get('published_at')
                         and listing_signature(old_item) == listing_signature(item)):
-                    for field in ('detail_retry_after', 'detail_failures', 'detail_transport_failures'):
+                    for field in ('detail_retry_after', 'detail_failures', 'detail_transport_failures', 'detail_missing'):
                         if field in old_item:
                             item[field] = old_item[field]
             for queued in queues.get(source['id'], []):
@@ -5714,7 +5739,7 @@ def run(args):
                         if item.get('url') in prior_pending_urls:
                             expired_pruned_urls.add(item['url'])
                         continue  # keep the historical record, retire only the request
-                if args.refresh_hours and not retry_due(item, dt.datetime.now(TZ)):
+                if args.refresh_hours and item['url'] not in confirm_missing and not retry_due(item, dt.datetime.now(TZ)):
                     deferred_details.append(item)
                     continue
                 if head_only and item['url'] not in inventory_urls:
@@ -5913,6 +5938,7 @@ def run(args):
                 identifier=item_id(item)
                 if identifier in previous['jobs']:
                     return
+                missing_detail = missing_detail or item.get('detail_missing') or item['url'] in confirm_missing
                 if not missing_detail:
                     status['has_new_announcements'] = True
                 fallback=parse_detail(
@@ -5954,6 +5980,19 @@ def run(args):
                 old = previous['jobs'].get(item_id(item))
                 missing = isinstance(error, urllib.error.HTTPError) and error.code in (404, 410)
                 missing_known = missing and old and old.get('source_url') == item['url']
+                was_missing = item.get('detail_missing') or item['url'] in confirm_missing
+                if source['id'] == 'jinan' and (missing or was_missing):
+                    item['detail_missing'] = True
+                if missing and was_missing and item.get('detail_failures', 0) >= 3:
+                    # Retire only this stale request. A later list discovery can recheck the URL.
+                    if missing_known:
+                        hidden = dict(unavailable_announcement(old, now), detail_verification='failed')
+                        persist_job(hidden, item, verified=False, terminal=True)
+                        incoming.append(hidden)
+                    queued_by_url.pop(item['url'], None)
+                    expired_pruned_urls.add(item['url'])
+                    status['unavailable_details'] = status.get('unavailable_details', 0) + 1
+                    return False
                 strict = requires_verified_detail(item) or source.get('channel') == 'talks'
                 # HTTP failures in the detail queue still need its normal retry
                 # and publication guard. Historical probes have no queue entry.

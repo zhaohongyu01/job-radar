@@ -886,6 +886,29 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(preview['conflict_skipped'], 1)
         self.assertEqual(preview['reusable_by_source']['jobsdufe-positions'], {'reusable': 1, 'total': 3})
 
+    def test_medium_position_queue_drains_after_head_unless_retries_are_on_hold(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = dt.datetime.now(ci.TZ).isoformat(timespec='seconds')
+            due = [dict(url=f'https://example.test/{i}') for i in range(8)]
+            held = [dict(item, detail_retry_after='2099-01-01T00:00:00+08:00') for item in due]
+            ci.atomic_json(root / 'state.json', dict(jobs={}, sources={}, last_run_at=now,
+                           pending={'sdnu-positions': due, 'bzmc-positions': held}))
+            calls = []
+            def run(source, prior, args, budget):
+                sid = source['id']
+                calls.append((sid, args.head_only, args.drain_queue_only))
+                prior['sources'][sid] = dict(source, status='ok', pages=int(args.head_only), errors=[],
+                                            last_attempt_at=now, last_success_at=now, parsed=0)
+                return prior
+            args = SimpleNamespace(data_dir=root, sources='sdnu-positions,bzmc-positions', source_pack='',
+                                   freshness_first=True, shard_budget=300, source_budget=90, deep_scan=False)
+            with patch.object(ci, 'run_source', side_effect=run):
+                ci.collect(args)
+            self.assertIn(('sdnu-positions', False, True), calls)
+            self.assertNotIn(('bzmc-positions', False, True), calls)
+            self.assertTrue(all(head for _, head, _ in calls[:2]))
+
     def test_high_backlog_drain_runs_even_when_school_not_in_active_sdei_group(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
-from collection_plan import scan_plan
+from collection_plan import retry_due, scan_plan
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
@@ -984,9 +984,14 @@ def _collect_with_session(args, sdei_session_dir):
         # for history keeps the same early schools first forever under budget.
         last_backfill = baseline.get('sources', {}).get(source['id'], {}).get('last_backfill_attempt_at') or ''
         return (last_backfill, source_priority(source))
+    # A single school page can consume most of a backfill turn. Prioritize
+    # queues with at least eight runnable positions, excluding retries on hold.
+    plan_time = dt.datetime.now(TZ)
+    position_threshold = 8
     pending_counts = {
-        sid: len(items or [])
+        sid: sum(retry_due(i, plan_time) for i in items or [])
         for sid, items in (baseline.get('pending') or {}).items()
+        if sid.endswith('-positions') or len(items or []) >= 40
     }
     plan = scan_plan(
         definitions,
@@ -994,6 +999,7 @@ def _collect_with_session(args, sdei_session_dir):
         freshness_first,
         backfill_priority,
         pending_counts=pending_counts,
+        high_backlog_threshold=position_threshold,
         active_sdei_schools=active_sdei_schools,
     )
     heads_remaining = sum(head for _, head in plan)
@@ -1023,13 +1029,16 @@ def _collect_with_session(args, sdei_session_dir):
         if identifier in state['pending']:
             prior['pending'][identifier] = state['pending'][identifier]
         prior_source = prior.get('sources', {}).get(identifier, {})
-        current_pending_count = len(prior.get('pending', {}).get(identifier, []))
+        current_pending_count = sum(retry_due(i, plan_time) for i in prior['pending'][identifier])
         use_drain_only = bool(
             freshness_first
             and not head_only
             and definition.get('adapter') == 'sdei'
             and identifier in completed_heads
-            and current_pending_count >= 40
+            and (current_pending_count >= 40 or (
+                definition.get('channel') == 'positions' and pending_counts.get(identifier, 0) >= position_threshold
+                and current_pending_count > 0
+            ))
         )
         if use_drain_only:
             # Transfer unused turns to large queues without borrowing from

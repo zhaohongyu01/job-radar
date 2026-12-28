@@ -58,6 +58,13 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(sum('/discussion' in path for path in paths), 1)
         self.assertEqual(state['enterprises']['1']['channels']['discussion']['first_page_mode'], 'public_experience_topic')
 
+    def test_short_name_requires_matching_company_and_experience_not_a_comparison(self):
+        names = ['中国建设银行股份有限公司', '中国建设银行']
+        self.assertEqual(c.attribution_for('在建行的工作体验', '网点工作两年。', names), 'target')
+        for title in ('在中行的工作体验', '建行工作体验怎么样？', '对比中行和建行工作体验'):
+            self.assertEqual(c.attribution_for(title, '网点工作两年。', names), 'uncertain')
+        self.assertEqual(c.attribution_for('在国信证券实习的三个月', '实习期间学到了不少。', ['国信证券']), 'target')
+
     def test_normalizer_refresh_keeps_failure_cooldown_and_reuses_new_cache(self):
         with TemporaryDirectory() as tmp, patch.object(c, 'PublicClient', FakePublicClient):
             p = Path(tmp)/'state.json'

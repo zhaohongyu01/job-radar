@@ -24,7 +24,14 @@ from city_registry import cities_in_text
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://www.nowcoder.com'
 CHANNELS = ('discussion', 'interview')
-NORMALIZER_VERSION = 5
+NORMALIZER_VERSION = 6
+# Only for posts on the matching company page. Never use short forms as
+# corporate identity aliases or as a reason to merge unrelated employers.
+EXPERIENCE_ALIASES = {
+    '中国银行': '中行', '中国建设银行': '建行', '中国银河证券': '银河证券',
+    '大华股份': '大华', '蒙牛乳业': '蒙牛', '迈瑞医疗': '迈瑞',
+    '阿里巴巴集团': '阿里', '慧策（掌上先机）': '掌上先机',
+}
 PROMO = re.compile(r'内推码|推荐码|加群|扫码|课程推广|\breferral\b|内推链接', re.I)
 FIRSTHAND = re.compile(
     r'(?:我|本人)(?:曾|之前|目前|现在)?(?:在|入职|加入|来到).{0,30}(?:工作|上班|实习|任职|待过|待了|呆了|干过|干了|[一二三四五六七八九十两半\d]+\s*(?:年|个月))|'
@@ -32,7 +39,7 @@ FIRSTHAND = re.compile(
     r'实习期间|工作了|干过|待过|离职(?:了|前|后)|在职(?:员工|期间|[一二三四五六七八九十两半\d]+\s*(?:年|个月))|老员工'
 )
 EXPERIENCE_TITLE = re.compile(
-    r'实习体验|工作体验|工作感悟|入职体验|就职体验|离职感想|工作感受|在职体验|在职感受|工作日常|实习总结|实习感受|转正体验'
+    r'实习体验|工作体验|工作感悟|入职体验|就职体验|离职感想|工作感受|在职体验|在职感受|工作日常|实习总结|实习感受|转正体验|工作经历分享|入职后的感受'
 )
 QUESTION = re.compile(r'[?？]|有没有|有无|求问|求助|有人了解|想问|怎么样|是否|[吗么]$')
 RULES = {
@@ -141,6 +148,22 @@ def attribution_for(title, text, names):
     if re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
         return 'uncertain'
     aliases = _safe_brand_stems(names)
+    if not QUESTION.search(title) and not re.search(r'如何|求职|面试|听说|想去|值得去', title):
+        # Bind a short name to the experience phrase itself. Mere mentions
+        # elsewhere in the post (or another employer's story) do not count.
+        for name in names:
+            alias = EXPERIENCE_ALIASES.get(name)
+            if alias and re.search(
+                re.escape(alias) + r'(?:某省分行|分行)?(?:的)?(?:工作|实习|入职|实习入职)(?:体验|感受|经历分享|感悟)',
+                title,
+            ):
+                return 'target'
+        if any(re.search(
+            r'(?:在|入职)?' + re.escape(name)
+            + r'(?:的工作经历|工作(?:的)?经历与感悟|之后的感受|实习(?:已经|的)?[一二三四五六七八九十两半\d]+个月)',
+            title,
+        ) for name in aliases):
+            return 'target'
     if (
         not QUESTION.search(title)
         and any(name in title for name in aliases)
@@ -486,7 +509,12 @@ def collect(config, state, state_path, budget, limit, force=False):
         now = time.time()
         if old.get('retry_after', 0) > now:
             continue
-        if not force and old.get('normalizer_version') == NORMALIZER_VERSION and old.get('status') == 'ok' and old.get('last_success_epoch', 0) + config['cache_hours'] * 3600 > now:
+        # v6 only changes attribution for specific posts. Keep unrelated v5
+        # pages on the usual rotation instead of invalidating the whole cache.
+        current = old.get('normalizer_version') == NORMALIZER_VERSION or (
+            old.get('normalizer_version') == 5 and not candidates.get(key)
+        )
+        if not force and current and old.get('status') == 'ok' and old.get('last_success_epoch', 0) + config['cache_hours'] * 3600 > now:
             report['cached'] += 1
             continue
         entry = {**old, 'last_attempt_at': stamp()}

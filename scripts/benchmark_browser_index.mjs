@@ -24,7 +24,7 @@ const assets = new Map(paths.map(path => {
 const jobs = [...assets.values()].flatMap(body => JSON.parse(body).jobs);
 const filters = { ...defaultFilters, city: '全部城市', workCities: [] };
 const at = Date.parse(snapshot.generated_at);
-const expected = filterJobs(mergeDuplicateOpportunities(jobs), filters, {}, null, at).length;
+const expected = filterJobs(mergeDuplicateOpportunities(jobs.filter(j => j.source_id !== 'sdei-civil-exams')), filters, {}, null, at).length;
 const latency = 150, results = [];
 const browser = await chromium.launch({ channel: process.env.JOB_RADAR_BROWSER_CHANNEL || 'msedge', headless: true });
 try {

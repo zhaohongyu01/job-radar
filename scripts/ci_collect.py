@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
-from collection_plan import retry_due, scan_plan
+from collection_plan import _interleave_backfill_schools, retry_due, scan_plan, summarize_pending_queue
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
@@ -418,11 +418,19 @@ def write_report(data_dir, code, state, error='', source_filter=None, pack_name=
             drained = source.get('pending_drained')
             if drained is None:
                 drained = int(completed or 0) + cache_dequeued + int(expired_pruned or 0)
+            due = source.get('pending_due')
+            cooling = source.get('pending_cooling')
+            due_part = ''
+            if due is not None and cooling is not None:
+                oldest_due = source.get('oldest_due_at') or '无'
+                due_hours = source.get('oldest_due_hours')
+                wait_note = f"{oldest_due}（等待 {due_hours}h）" if due_hours is not None else oldest_due
+                due_part = f"（可重试 {due} / 冷却中 {cooling}，最老可重试 {wait_note}）"
             lines.append(
                 f"- {source['name']} 队列变化：入队前 {source.get('pending_before', 0)}，"
                 f"本轮新增 +{source.get('pending_added', 0)} / 实抓补齐 -{source.get('pending_completed_fetched', completed)} / "
                 f"跨校复用 -{source.get('pending_completed_reused', 0)} / 本校缓存出队 -{cache_dequeued} / 过期移除 -{expired_pruned}，"
-                f"净出队 -{drained}，剩余 {source.get('pending_details', 0)}，最老待采 {source.get('oldest_pending_at') or '无'}。"
+                f"净出队 -{drained}，剩余 {source.get('pending_details', 0)}{due_part}，最老待采 {source.get('oldest_pending_at') or '无'}。"
             )
         if source.get('errors'):
             lines.extend(['', f"### {source['name']}", source.get('coverage', '')])
@@ -742,7 +750,7 @@ def recover_source(directory, definition, prior, started, code, timed_out):
             incoming[identifier] = job
     now = dt.datetime.now(TZ).isoformat(timespec='seconds')
     jobs, _ = collector.merge(state['jobs'], list(incoming.values()), checkpoint.get('run_at', started))
-    if definition.get('adapter') in {'zhiye_jobs','haier_jobs','haier_campus'}:
+    if definition.get('adapter') in {'zhiye_jobs','hotjob_jobs','haier_jobs','haier_campus'}:
         jobs = collector.reconcile_listings(jobs, definition['id'], set(checkpoint.get('inventory_ids', [])),
                                             checkpoint.get('inventory_complete', False), now)
     status = dict(checkpoint.get('source') or definition)
@@ -764,11 +772,11 @@ def recover_source(directory, definition, prior, started, code, timed_out):
     cache_dequeued = len(cache_dequeued_set)
     expired_pruned = len(expired_pruned_set)
     drained_total = len(drained_urls)
-    pending_ages = [i.get('detail_queued_at') for i in pending if i.get('detail_queued_at')]
+    queue_summary = summarize_pending_queue(pending)
     status.update(last_attempt_at=started,
                   status='partial' if (verified or terminal or calendar_saved or expired_pruned or cache_dequeued) else 'failed',
                   last_success_at=prior.get('sources', {}).get(definition['id'], {}).get('last_success_at'),
-                  parsed=len(verified), pending_details=len(pending),
+                  parsed=len(verified),
                   pending_before=len(prior_pending_urls),
                   pending_added=len(final_pending_urls - prior_pending_urls),
                   pending_completed=fetched + reused_count,
@@ -777,9 +785,8 @@ def recover_source(directory, definition, prior, started, code, timed_out):
                   pending_cache_dequeued=cache_dequeued,
                   pending_expired_pruned=expired_pruned,
                   pending_drained=drained_total,
-                  oldest_pending_at=min(pending_ages, default=None),
-                  pending_age_unknown=len(pending) - len(pending_ages),
-                  coverage=reason)
+                  coverage=reason,
+                  **queue_summary)
     status['detail_expired'] = max(status.get('detail_expired', 0), len(terminal))
     status.setdefault('errors', []).append({'url':definition['url'], 'reason':reason})
     return {'jobs':jobs, 'sources':{definition['id']:status}, 'pending':{definition['id']:pending}, 'last_run_at':now}
@@ -951,12 +958,11 @@ def _collect_with_session(args, sdei_session_dir):
         if queued is None:
             queued = baseline.get('pending', {}).get(definition['id'], [])
         queued_list = list(queued or [])
-        queued_ages = [i.get('detail_queued_at') for i in queued_list if i.get('detail_queued_at')]
+        queue_summary = summarize_pending_queue(queued_list)
         base = dict(definition, status=status, last_attempt_at=last_attempt_at,
                     last_success_at=last_success_at,
                     pages=0, discovered=0, parsed=0, cached=0, probed=0,
                     detail_attempted=0, detail_failed=0, detail_skipped=0,
-                    pending_details=len(queued_list),
                     pending_before=len(queued_list),
                     pending_added=0,
                     pending_completed=0,
@@ -965,9 +971,8 @@ def _collect_with_session(args, sdei_session_dir):
                     pending_cache_dequeued=0,
                     pending_expired_pruned=0,
                     pending_drained=0,
-                    oldest_pending_at=min(queued_ages, default=None),
-                    pending_age_unknown=len(queued_list) - len(queued_ages),
-                    errors=errors if errors is not None else [], coverage=coverage)
+                    errors=errors if errors is not None else [], coverage=coverage,
+                    **queue_summary)
         base.update(extra)
         for field in collector.PAGINATION_FIELDS:
             prior_status = state.get('sources', {}).get(definition['id']) or baseline.get('sources', {}).get(definition['id'], {})
@@ -1005,7 +1010,54 @@ def _collect_with_session(args, sdei_session_dir):
     heads_remaining = sum(head for _, head in plan)
     unused_drain_seconds = 0.0
     head_deadline = time.monotonic() + max(0, (deadline - time.monotonic()) * 0.70)
-    for definition, head_only in plan:
+    small_queue_catchup_ids: set[str] = set()
+    small_queue_catchup_limit = 3
+    small_queue_catchup_budget = 25.0
+    small_queue_min_age_hours = 2.0
+    backfill_reordered = False
+    plan_idx = 0
+    while plan_idx < len(plan):
+        definition, head_only = plan[plan_idx]
+        if (freshness_first and not backfill_reordered and not head_only
+                and definition.get('adapter') == 'sdei'):
+            backfill_reordered = True
+            bf_now = dt.datetime.now(TZ)
+            tail = plan[plan_idx:]
+            sdei_tail = [d for d, h in tail if not h and d.get('adapter') == 'sdei']
+            other_tail = [(d, h) for d, h in tail if h or d.get('adapter') != 'sdei']
+            live_pending_counts = {}
+            oldest_due_by_source = {}
+            small_candidates = []
+            for d in sdei_tail:
+                sid = d['id']
+                live_q = state['pending'][sid] if sid in state['pending'] else baseline.get('pending', {}).get(sid, [])
+                q_sum = summarize_pending_queue(live_q, bf_now)
+                due_cnt = q_sum['pending_due']
+                if q_sum['oldest_due_at']:
+                    oldest_due_by_source[sid] = q_sum['oldest_due_at']
+                if due_cnt >= 40 or (d.get('channel') == 'positions' and due_cnt >= position_threshold):
+                    live_pending_counts[sid] = due_cnt
+                elif due_cnt > 0 and sid in completed_heads and d.get('school') not in active_sdei_schools:
+                    prior_b_src = baseline.get('sources', {}).get(sid, {})
+                    prior_b_due = sum(retry_due(i, plan_time) for i in baseline.get('pending', {}).get(sid, []) or [])
+                    was_deferred_due = prior_b_src.get('backfill_status') == 'deferred' and prior_b_due > 0
+                    is_aged = q_sum['oldest_due_hours'] is not None and q_sum['oldest_due_hours'] >= small_queue_min_age_hours
+                    if was_deferred_due or is_aged:
+                        small_candidates.append((q_sum['oldest_due_at'] or '9999', sid))
+            small_candidates.sort()
+            small_queue_catchup_ids = {sid for _, sid in small_candidates[:small_queue_catchup_limit]}
+            reordered_sdei = _interleave_backfill_schools(
+                sdei_tail,
+                backfill_priority,
+                pending_counts=live_pending_counts,
+                high_backlog_threshold=position_threshold,
+                active_sdei_schools=active_sdei_schools,
+                small_queue_ids=small_queue_catchup_ids,
+                oldest_due_by_source=oldest_due_by_source,
+            )
+            plan = plan[:plan_idx] + other_tail + [(d, False) for d in reordered_sdei]
+            definition, head_only = plan[plan_idx]
+        plan_idx += 1
         identifier = definition['id']
         host = urllib.parse.urlsplit(definition['url']).netloc
         budget = min(float(getattr(args, 'source_budget', 180)), deadline - time.monotonic())
@@ -1029,22 +1081,30 @@ def _collect_with_session(args, sdei_session_dir):
         if identifier in state['pending']:
             prior['pending'][identifier] = state['pending'][identifier]
         prior_source = prior.get('sources', {}).get(identifier, {})
-        current_pending_count = sum(retry_due(i, plan_time) for i in prior['pending'][identifier])
+        current_pending_count = sum(retry_due(i, dt.datetime.now(TZ)) for i in prior['pending'][identifier])
+        is_small_queue_catchup = bool(
+            freshness_first
+            and not head_only
+            and identifier in small_queue_catchup_ids
+            and current_pending_count > 0
+        )
         use_drain_only = bool(
             freshness_first
             and not head_only
             and definition.get('adapter') == 'sdei'
             and identifier in completed_heads
             and (current_pending_count >= 40 or (
-                definition.get('channel') == 'positions' and pending_counts.get(identifier, 0) >= position_threshold
-                and current_pending_count > 0
-            ))
+                definition.get('channel') == 'positions' and current_pending_count >= position_threshold
+            ) or is_small_queue_catchup)
         )
         if use_drain_only:
-            # Transfer unused turns to large queues without borrowing from
-            # later schools, the latest-page pass or the shard deadline.
-            bonus = min(30.0, unused_drain_seconds) if current_pending_count >= 120 else 0.0
-            budget = min(budget, 60.0 + bonus)
+            if is_small_queue_catchup:
+                budget = min(budget, small_queue_catchup_budget)
+            else:
+                # Transfer unused turns to large queues without borrowing from
+                # later schools, the latest-page pass or the shard deadline.
+                bonus = min(30.0, unused_drain_seconds) if current_pending_count >= 120 else 0.0
+                budget = min(budget, 60.0 + bonus)
         own_block = prior_source.get('blocked_until') if collector.block_applies_to_runner(prior_source, definition, explicit_runner) else None
         candidates = [t for t in (own_block, host_blocked_until.get(host)) if t]
         prior_blocked = max(candidates) if candidates else None
@@ -1162,7 +1222,7 @@ def _collect_with_session(args, sdei_session_dir):
             if sdei_reuse_cache_path and identifier in SDEI_REUSE_PILOT_SOURCES:
                 worker_args.sdei_reuse_cache = str(sdei_reuse_cache_path)
             result = run_source(definition, prior, worker_args, budget)
-            if use_drain_only:
+            if use_drain_only and not is_small_queue_catchup:
                 unused_drain_seconds = max(0, unused_drain_seconds + 60.0 - (time.monotonic() - started_source))
             result_status = result['sources'][identifier]
             if head_only and result_status.get('pages', 0) > 0 and result_status.get('status') in {'ok', 'partial'}:

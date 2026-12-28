@@ -1784,6 +1784,118 @@
       "cities": [],
       "scope": "national_supplement",
       "connected": true
+    },
+    {
+      "source_id": "qlbchina-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "qlbchina-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "whccb-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["威海"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "weigao-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["威海"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "weigao-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["威海"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "jereh-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["烟台"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "jereh-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["烟台"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "tgood-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["青岛"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "tgood-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["青岛"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "aucma-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["青岛"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "aucma-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["青岛"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "goertek-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["潍坊", "青岛"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "whchem-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["烟台"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "whchem-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["烟台"],
+      "scope": "local_official",
+      "connected": true
     }
   ],
   "planned": [

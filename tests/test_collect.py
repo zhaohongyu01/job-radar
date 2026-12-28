@@ -3149,5 +3149,57 @@ class CollectionTests(unittest.TestCase):
             c.parse_sdei_position_detail('<html>短页</html>', item, qust)
         self.assertNotIsInstance(ctx.exception, c.SdeiDetailSystemError)
 
+    def test_far_future_sentinel_deadlines_are_rejected_and_healed_without_overwriting_real_deadline(self):
+        # 2222-02-02 and 2050-01-01 sentinels must not be parsed as valid deadlines
+        self.assertEqual(c.deadline('报名截止时间：2222-02-02'), (None, None, None))
+        self.assertEqual(c.deadline('报名截止：2050-01-01'), (None, None, None))
+        # Real deadline in body survives alongside sentinel
+        val, _, prec = c.deadline('报名截止时间：2222-02-02\n投递截止时间：2027年4月9日')
+        self.assertEqual(val, '2027-04-09T23:59:59+08:00')
+        self.assertEqual(prec, 'day')
+        # refine_facts heals historical records carrying 2050-01-01 sentinel deadlines
+        healed = c.refine_facts({
+            'id': 'sentinel-1', 'source_id': 'ldu-positions', 'source_name': '鲁东大学',
+            'title': '某企业 · 机械工程师', 'company': '某企业', 'kind': '具体岗位',
+            'body': '负责机械设计。', 'deadline': '2050-01-01T23:59:59+08:00', 'deadline_precision': 'day',
+        })
+        self.assertIsNone(healed['deadline'])
+
+    def test_shandong_local_banks_and_hotjob_adapter_parsing(self):
+        qlb = next(s for s in c.SOURCES if s['id'] == 'qlbchina-campus')
+        qlb_html = '<ul><li><a href="/qlbchina/2026-09/17/article_2026091717151387340.html">齐鲁银行2027校园招聘启事 [2026-09-17]</a></li><li><a href="/qlbchina/2026-09/18/article_2026091811111111111.html">拟录用名单公示 [2026-09-18]</a></li></ul>'
+        qlb_items, _ = c.official_bank_list(qlb_html, qlb['url'], qlb)
+        self.assertEqual(len(qlb_items), 1)
+        self.assertEqual(qlb_items[0]['title'], '齐鲁银行2027校园招聘启事')
+        self.assertEqual(qlb_items[0]['published_at'], '2026-09-17')
+
+        whccb = next(s for s in c.SOURCES if s['id'] == 'whccb-recruitment')
+        whccb_html = '<ul><li><a href="/whccb/2026-11/09/article_2026110910494879059.html">威海银行2027届秋季校园招聘信息 2026-11-09</a></li><li><a href="/whccb/2025-06/23/article_2025062314033658847.html">关于威海银行2025年校园招聘新员工报到的通知 2025-06-23</a></li></ul>'
+        whccb_items, _ = c.official_bank_list(whccb_html, whccb['url'], whccb)
+        self.assertEqual(len(whccb_items), 1)
+        self.assertEqual(whccb_items[0]['title'], '威海银行2027届秋季校园招聘信息')
+
+        goer = next(s for s in c.SOURCES if s['id'] == 'goertek-campus')
+        list_payload = json.dumps({'data': {'pageForm': {'totalPage': 2, 'pageData': [
+            {'postId': 'abc123', 'postName': '2027届校招-声学工程师', 'workPlaceStr': '青岛市、潍坊市',
+             'subject': '声学、物理、电子信息', 'publishDate': '2026-12-28 10:00:00', 'workYears': ''},
+        ]}}})
+        detail_payload = json.dumps({'data': {
+            'postId': 'abc123', 'postName': '2027届校招-声学工程师', 'workPlaceStr': '青岛市、潍坊市',
+            'education': '硕士研究生及以上', 'subject': '声学、物理、电子信息',
+            'workContent': '负责声学器件研发', 'serviceCondition': '声学、电子信息相关专业',
+        }})
+        with patch.object(c, 'fetch', return_value=list_payload):
+            items, pages = c.hotjob_jobs_list(goer, 1)
+        self.assertEqual(pages, 2)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['identity'], 'hotjob:goertek-campus:abc123')
+        with patch.object(c, 'fetch', return_value=detail_payload):
+            job = c.hotjob_jobs_detail(items[0], goer)
+        self.assertEqual(job['kind'], '具体岗位')
+        self.assertIn('青岛', job['cities'])
+        self.assertIn('潍坊', job['cities'])
+        self.assertIn('电子信息', job['majors'])
+
 
 if __name__=='__main__': unittest.main()

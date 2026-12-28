@@ -26,7 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import collector_runtime
-from collection_plan import SdeiDetailSystemError
+from collection_plan import SdeiDetailSystemError, summarize_pending_queue
 import job_links
 from collections import Counter
 from campus_talks import (SDU_BASE, SDU_CALENDAR, SDU_RECRUITMENT, sdu_page, sdu_record_id,
@@ -297,6 +297,21 @@ SOURCES.extend([
     {'id': 'bankoftianjin-recruitment', 'name': '天津银行 · 官方招聘公告',
      'url': 'https://www.bankoftianjin.com/tianjincareer/zpgg/index.html', 'adapter': 'official_bank',
      'institution': '天津银行', 'bank_type': 'bankoftianjin', 'scope': '全国',
+     'recruitment_types': ['校招', '社招'], 'sectors': ['银行 / 金融'],
+     'trust': '官方原始来源', 'source_family': '银行官方招聘'},
+    {'id': 'qlbchina-campus', 'name': '齐鲁银行 · 校园招聘公告',
+     'url': 'https://www.qlbchina.com/qlbchina/rczp/xyzp/zpgg/index.html', 'adapter': 'official_bank',
+     'institution': '齐鲁银行', 'bank_type': 'qlbchina', 'default_type': '校招', 'scope': '山东',
+     'recruitment_types': ['校招'], 'sectors': ['银行 / 金融'],
+     'trust': '官方原始来源', 'source_family': '银行官方招聘'},
+    {'id': 'qlbchina-social', 'name': '齐鲁银行 · 社会招聘公告',
+     'url': 'https://www.qlbchina.com/qlbchina/rczp/shzp/zpgg/index.html', 'adapter': 'official_bank',
+     'institution': '齐鲁银行', 'bank_type': 'qlbchina', 'default_type': '社招', 'scope': '山东',
+     'recruitment_types': ['社招'], 'sectors': ['银行 / 金融'],
+     'trust': '官方原始来源', 'source_family': '银行官方招聘'},
+    {'id': 'whccb-recruitment', 'name': '威海市商业银行 · 官方招聘公告',
+     'url': 'https://www.whccb.com/whccb/rczp/index.html', 'adapter': 'official_bank',
+     'institution': '威海市商业银行', 'bank_type': 'whccb', 'scope': '山东',
      'recruitment_types': ['校招', '社招'], 'sectors': ['银行 / 金融'],
      'trust': '官方原始来源', 'source_family': '银行官方招聘'},
     {'id': 'taiping-campus', 'name': '中国太平保险集团 · 校园招聘',
@@ -643,6 +658,10 @@ REGIONAL_PORTALS = (
     ('enn', '新奥集团', 'enn', '8c2abd1e-af31-4a9d-baf1-67bce050a2fd', 'campus social'),
     ('irayple', '华睿科技', 'irayple', 'bbe2f3a3-1f92-4011-9da4-a15ca319dcf2', 'campus'),
     ('njcttq', '南京正大天晴', 'njcttq', '9e1ba401-2588-424c-b05a-344a666d5c99', 'campus'),
+    ('weigao', '威高集团', 'weigao', '9ab20335-1de2-46df-9637-e932ac3830c6', 'campus social'),
+    ('jereh', '杰瑞集团', 'jereh', 'ef3bee60-ede3-4be6-9c20-18308aadbb46', 'campus social'),
+    ('tgood', '特锐德', 'tgood', 'bab4c123-6f56-4ad6-bada-79167a0da5aa', 'campus social'),
+    ('aucma', '澳柯玛', 'aucma', '2909f3e7-34fd-4e88-b15a-1de4ee69daae', 'campus social'),
 )
 _REGIONAL_SLUGS = {entry[0] for entry in REGIONAL_PORTALS}
 for _slug, _brand, _host, _portal, _routes in (
@@ -673,6 +692,22 @@ for _slug, _brand, _host, _portal, _routes in (
             'sectors': ['银行 / 金融'] if _finance else ['企业 / 其他'],
             'trust': '官方招聘平台', 'source_family': '证券官方招聘' if _finance else '大型企业官方招聘',
         })
+for _slug, _brand, _host, _corp, _routes in (
+    ('goertek', '歌尔股份有限公司', 'goertek.hotjob.cn', 'SU65dd9ebd1c240e4b11c4f491', 'campus'),
+    ('whchem', '万华化学集团股份有限公司', 'whchem.hotjob.cn', 'SU6a7ad69c43154813049755d7', 'campus social'),
+):
+    for _route in _routes.split():
+        _campus = _route == 'campus'
+        _type = '校招' if _campus else '社招'
+        _page_file = 'school.html' if _campus else 'social.html'
+        SOURCES.append({
+            'id': f'{_slug}-{_route}', 'name': f'{_brand} · {_type}',
+            'url': f'https://{_host}/{_corp}/pb/{_page_file}', 'adapter': 'hotjob_jobs',
+            'corp_code': _corp, 'recruit_type': '1' if _campus else '2',
+            'institution': _brand, 'default_type': _type, 'pack': 'regional-official',
+            'scope': '山东及全国', 'recruitment_types': [_type],
+            'sectors': ['企业 / 其他'], 'trust': '官方招聘平台', 'source_family': '大型企业官方招聘',
+        })
 
 # Keep the source registry self-describing.  The UI can show these fields and
 # future city source packs can select them without changing the collector's
@@ -692,7 +727,7 @@ for _source in SOURCES:
 _sdei_source_ids = [s['id'] for s in SOURCES if s.get('adapter') == 'sdei']
 _OFFICIAL_DIRECT_POSITION_SOURCES = {
     s['id'] for s in SOURCES
-    if s.get('adapter') in {'zhiye_jobs', 'haier_jobs', 'haier_campus', 'official_bank'}
+    if s.get('adapter') in {'zhiye_jobs', 'hotjob_jobs', 'haier_jobs', 'haier_campus', 'official_bank'}
 }
 CCCC_SOURCES = ('ccccltd-campus', 'ccccltd-social')
 # Both workflows read the same repository variable when constructing their shards.
@@ -1514,14 +1549,24 @@ def official_bank_list(html, base, source):
             path_date = re.search(r'(?:/tianjincareer/zpgg/|\.?/)(20\d{2})(\d{2})(\d{2})\d+/index\.html(?:$|[?#])', href, re.I)
             if not path_date:
                 continue
+        elif bank_type == 'qlbchina':
+            path_date = re.search(r'/qlbchina/(20\d{2})-(\d{2})/(\d{2})/article_\d+\.html(?:$|[?#])', href, re.I)
+            if not path_date:
+                continue
+        elif bank_type == 'whccb':
+            path_date = re.search(r'/whccb/(20\d{2})-(\d{2})/(\d{2})/article_\d+\.html(?:$|[?#])', href, re.I)
+            if not path_date:
+                continue
         else:
             if not re.search(r'/(20\d{4})/t20\d{6,}_?\d*\.html(?:$|[?#])', href, re.I):
                 continue
             path_date = re.search(r'/t(20\d{2})(\d{2})(\d{2})', href)
         title = clean(anchor.attrs.get('title') or anchor.text())
+        if bank_type in {'qlbchina', 'whccb'}:
+            title = re.sub(r'\s*\[?20\d{2}-\d{2}-\d{2}\]?\s*$', '', title).strip()
         if not title or not re.search(r'招聘|人才|校园|实习|社会|博士后', title):
             continue
-        if re.search(r'拟接收|拟录用|录用名单|名单公示|结果公示|面试名单|笔试名单|体检通知|递补', title):
+        if re.search(r'拟接收|拟录用|录用名单|名单公示|结果公示|面试名单|笔试名单|体检通知|递补|报到的通知|入职通知', title):
             continue
         url = safe_url(href, base)
         if not url or url in seen:
@@ -1578,6 +1623,123 @@ def inline_detail(values, sections=()):
     return '<div id="zoom">' + ''.join(parts) + '</div>'
 
 
+def hotjob_jobs_list(source, page, page_size=50):
+    """Read public jobs from an official Hotjob/Dayee wecruit portal API."""
+    origin = urllib.parse.urlunsplit((*urllib.parse.urlsplit(source['url'])[:2], '', '', ''))
+    corp = source['corp_code']
+    endpoint = f'{origin}/wecruit/positionInfo/listPosition/{corp}'
+    raw = fetch(
+        endpoint,
+        form={
+            'isLimit': 'true',
+            'pageSize': str(page_size),
+            'currentPage': str(page),
+            'recruitType': str(source['recruit_type']),
+        },
+        referer=source['url'],
+    )
+    payload = json.loads(raw)
+    page_form = (payload.get('data') or {}).get('pageForm') or {}
+    rows = page_form.get('pageData')
+    if not isinstance(rows, list):
+        raise ValueError('official Hotjob recruitment API returned invalid data')
+    items = []
+    for row in rows:
+        post_id = clean(str(row.get('postId') or ''))
+        title = clean(str(row.get('postName') or ''))
+        if not post_id or not title:
+            continue
+        detail_url = f"{source['url']}?postId={post_id}"
+        published_raw = str(row.get('publishDate') or row.get('publishFirstDate') or '')[:10]
+        published = published_raw if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', published_raw) else None
+        company = clean(str(row.get('orgName') or source['institution']))
+        work_place = clean(str(row.get('workPlaceStr') or ''))
+        subject = clean(str(row.get('subject') or ''))
+        work_years = clean(str(row.get('workYears') or ''))
+        structured = dict(row)
+        structured.update(
+            companyName=company,
+            areaString=work_place,
+            specialty=subject,
+            workexp=work_years,
+            starttime=str(row.get('publishDate') or row.get('publishFirstDate') or ''),
+        )
+        items.append({
+            'identity': f"hotjob:{source['id']}:{post_id}",
+            'url': detail_url,
+            'application_url': detail_url,
+            'title': title,
+            'company': company,
+            'published_at': published,
+            'structured': structured,
+            'kind': '具体岗位',
+            'is_active_listing': True,
+        })
+    total_pages = int(page_form.get('totalPage') or 0)
+    if total_pages == 0 and not rows:
+        return [], 0
+    return items, max(1, total_pages)
+
+
+def hotjob_jobs_detail(item, source, timeout=8, retries=1):
+    """Fetch one public Hotjob position detail JSON and parse into canonical job record."""
+    origin = urllib.parse.urlunsplit((*urllib.parse.urlsplit(source['url'])[:2], '', '', ''))
+    corp = source['corp_code']
+    post_id = clean(str((item.get('structured') or {}).get('postId') or ''))
+    if not post_id:
+        match = re.search(r'postId=([A-Za-z0-9_-]+)', item.get('url') or '')
+        post_id = match.group(1) if match else ''
+    if not post_id:
+        raise ValueError('Hotjob postId missing')
+    endpoint = f'{origin}/wecruit/positionInfo/listPositionDetail/{corp}'
+    raw = fetch(
+        endpoint,
+        form={'postId': post_id},
+        timeout=timeout,
+        retries=retries,
+        referer=source['url'],
+    )
+    payload = json.loads(raw)
+    data = payload.get('data')
+    if not isinstance(data, dict) or not data.get('postName'):
+        raise ValueError('official Hotjob detail API returned empty data')
+    company = clean(str(data.get('orgName') or item.get('company') or source['institution']))
+    title = clean(str(data.get('postName') or item.get('title') or ''))
+    locations = clean(str(data.get('workPlaceStr') or ''))
+    if not locations and isinstance(data.get('workPlaceList'), list):
+        locations = '、'.join(
+            clean(str(loc.get('name') or loc.get('cityName') or loc))
+            for loc in data['workPlaceList'] if loc
+        )
+    subject = clean(str(data.get('subject') or (item.get('structured') or {}).get('subject') or ''))
+    education = clean(str(data.get('education') or ''))
+    work_years = clean(str(data.get('workYears') or ''))
+    salary_val = clean(str(data.get('salary') or ''))
+    end_date = str(data.get('endDate') or '')[:10]
+    if not re.fullmatch(r'20\d{2}-\d{2}-\d{2}', end_date) or _is_sentinel_deadline_year(int(end_date[:4])):
+        end_date = ''
+    values = [
+        ('招聘单位', company),
+        ('岗位名称', title),
+        ('工作地点', locations),
+        ('学历要求', education),
+        ('专业要求', subject),
+        ('工作经验', work_years),
+        ('薪资', salary_val),
+        ('报名截止时间', end_date),
+    ]
+    body_html = inline_detail(
+        values,
+        [('岗位职责', data.get('workContent')), ('任职要求', data.get('serviceCondition'))],
+    )
+    enriched_item = dict(item, title=title, company=company)
+    res = parse_detail(body_html, enriched_item, source, fetched=True)
+    res['kind'] = '具体岗位'
+    if subject:
+        res['majors'] = sorted(set(res.get('majors', []) + split_majors(subject)))
+    return res
+
+
 def zhiye_jobs_list(source, page, page_size=None):
     """Read public jobs from the official Beisen/Zhiye recruitment portal API."""
     page_size = int(page_size or source.get('page_size') or 500)
@@ -1616,7 +1778,7 @@ def zhiye_jobs_list(source, page, page_size=None):
         locations = '、'.join(clean(str(value)) for value in row.get('LocNames') or [] if value)
         deadline_value = str(row.get('EndTime') or '')[:10]
         if (not re.fullmatch(r'20\d{2}-\d{2}-\d{2}', deadline_value) or
-                int(deadline_value[:4]) >= 2100):
+                _is_sentinel_deadline_year(int(deadline_value[:4]))):
             deadline_value = ''
         published = str(row.get('PostDate') or row.get('ChangeDate') or '')[:10]
         if not re.fullmatch(r'20\d{2}-\d{2}-\d{2}', published):
@@ -2005,8 +2167,19 @@ def labelled_lines(text):
         yield line
 
 
+_MAX_VALID_DEADLINE_YEAR_OFFSET = 5
+
+
+def _is_sentinel_deadline_year(year_i, now=None):
+    """Treat far-future placeholder years (e.g. 2222-02-02, 2050-01-01) as unknown deadlines."""
+    ref_year = (now or dt.datetime.now(TZ)).year
+    return year_i > ref_year + _MAX_VALID_DEADLINE_YEAR_OFFSET
+
+
 def _build_deadline_iso(year_i, month_i, day_i, h, mi):
     """Convert parsed date/time tokens to Asia/Shanghai ISO timestamp, supporting explicit 24:00 end-of-day."""
+    if _is_sentinel_deadline_year(year_i):
+        return None, None
     if h is not None:
         hour_i = int(h)
         minute_i = int(mi or 0)
@@ -2290,6 +2463,10 @@ def refine_facts(job, *, fresh_detail=False):
     expires,evidence,precision=deadline(text)
     if expires or deadline_candidates(text):
         row.update(deadline=expires,deadline_evidence=evidence,deadline_precision=precision)
+    elif row.get('deadline'):
+        dl_match = re.match(r'^(\d{4})-', str(row.get('deadline')))
+        if dl_match and _is_sentinel_deadline_year(int(dl_match.group(1))):
+            row.update(deadline=None, deadline_evidence=None, deadline_precision=None)
     if row.get('detail_source_mode') == 'reused':
         _apply_sdei_listing_deadline(row)
     application=[]
@@ -2530,7 +2707,7 @@ def sdei_reuse_identity(record):
     role = _norm_reuse_token(raw_role)
     if comp in _SDEI_REUSE_PLACEHOLDER_COMPANIES:
         comp = ''
-    if role in _SDEI_REUSE_PLACEHOLDER_ROLES:
+    if role in _SDEI_REUSE_PLACEHOLDER_ROLES or re.fullmatch(r'[a-z]\d{3}|\d{5}', role):
         role = ''
     cities = set(record.get('cities') or [])
     if not cities:
@@ -3008,7 +3185,9 @@ def parse_detail(html, item, source, *, fetched=False):
         company=''
         published=clean(dates[0].text())[:10] if dates else item.get('published_at')
     elif source.get('adapter')=='official_bank':
-        contents=root.find(cls='trs_editor_view') or root.find(cls='view') or root.find(cls='psbc_contentbox') or root.find(cls='tckMain') or root.find(cls='datail_con')
+        contents=(root.find(cls='trs_editor_view') or root.find(cls='view') or root.find(cls='psbc_contentbox')
+                  or root.find(cls='tckMain') or root.find(cls='datail_con')
+                  or root.find(cls='article_con') or root.find(cls='rt-cont'))
         body=contents[0] if contents else root
         title=metas.get('articletitle') or item['title']
         company=source.get('institution','')
@@ -4709,7 +4888,7 @@ def _attach_queue_stats(
     cache_dequeued = len(cache_set)
     expired_pruned = len(expired_set)
     completed = fetched + reused
-    status['pending_details'] = len(final_pending)
+    status.update(summarize_pending_queue(final_pending))
     status['pending_before'] = len(prior_pending_urls)
     status['pending_added'] = len(final_pending_urls - prior_pending_urls)
     status['pending_completed'] = completed
@@ -4718,9 +4897,6 @@ def _attach_queue_stats(
     status['pending_cache_dequeued'] = cache_dequeued
     status['pending_expired_pruned'] = expired_pruned
     status['pending_drained'] = len(drained_urls)
-    ages = [i.get('detail_queued_at') for i in final_pending if i.get('detail_queued_at')]
-    status['oldest_pending_at'] = min(ages, default=None)
-    status['pending_age_unknown'] = status['pending_details'] - len(ages)
 
 
 def _sync_source_pending_from_state(source, pending_map):
@@ -4733,10 +4909,7 @@ def _sync_source_pending_from_state(source, pending_map):
     if not isinstance(queue, list):
         return source
     row = dict(source)
-    ages = [i.get('detail_queued_at') for i in queue if isinstance(i, dict) and i.get('detail_queued_at')]
-    row['pending_details'] = len(queue)
-    row['oldest_pending_at'] = min(ages, default=None)
-    row['pending_age_unknown'] = len(queue) - len(ages)
+    row.update(summarize_pending_queue(queue))
     return row
 
 
@@ -5174,7 +5347,7 @@ def run(args):
         if current_runner == 'nas' and source['id'] in {'upc', 'upc-talks-public'}:
             list_fetch = upc_nas_reader(status)
         try:
-            api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','haier_jobs','haier_campus','sdu_jobs','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
+            api_adapters={'sdei','sdei_news','offerjack','upc','jinan_cms','zhiye_jobs','hotjob_jobs','haier_jobs','haier_campus','sdu_jobs','sdu_talks','bysjy_talks','bysjy_jobs','js91_talks','tongji_talks','scu_talks'}
             if not drain_queue_only:
                 if source.get('adapter') == 'jysd_talks':
                     calendar_robots = check_jysd_robots(fetch, source, DEFAULT_USER_AGENT)
@@ -5200,10 +5373,12 @@ def run(args):
             items=[]
             list_complete = False
             is_offerjack=source.get('adapter')=='offerjack'
-            is_active_listing_source=source.get('adapter') in {'zhiye_jobs','haier_jobs','haier_campus'}
+            is_active_listing_source=source.get('adapter') in {'zhiye_jobs','hotjob_jobs','haier_jobs','haier_campus'}
             offerjack_cities=([args.target_city] if args.target_city else collection_cities()) if is_offerjack else []
             offerjack_query_limit=(getattr(args,'offerjack_pages',0) or 1000) if is_offerjack else 0
             page_budget=0 if drain_queue_only else (offerjack_query_limit*len(offerjack_cities) if is_offerjack else args.pages)
+            if source.get('adapter') == 'hotjob_jobs' and not drain_queue_only:
+                page_budget = max(page_budget, 25)
             if source['id'] == 'nankai':
                 page_budget = min(page_budget, 2)  # newest page + one resumed page; reserve detail time
             if head_only:
@@ -5452,6 +5627,8 @@ def run(args):
                         found,total=official_bank_list(html,source['url'],source)
                     elif source.get('adapter')=='zhiye_jobs':
                         found,total=zhiye_jobs_list(source,page)
+                    elif source.get('adapter')=='hotjob_jobs':
+                        found,total=hotjob_jobs_list(source,page)
                     elif source.get('adapter')=='haier_jobs':
                         found,total=haier_jobs_list(page)
                     elif source.get('adapter')=='haier_campus':
@@ -5889,6 +6066,8 @@ def run(args):
                     return res
                 if source.get('adapter') in {'sdu_jobs', 'sdu_talks'}:
                     res = sdu_detail(item, source, detail_timeout, detail_retries)
+                elif source.get('adapter') == 'hotjob_jobs':
+                    res = hotjob_jobs_detail(item, source, detail_timeout, detail_retries)
                 else:
                     html = item['inline_html'] if 'inline_html' in item else fetch(
                         item['url'], timeout=detail_timeout, retries=detail_retries

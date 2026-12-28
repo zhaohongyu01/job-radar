@@ -24,13 +24,28 @@ from city_registry import cities_in_text
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://www.nowcoder.com'
 CHANNELS = ('discussion', 'interview')
-NORMALIZER_VERSION = 6
+NORMALIZER_VERSION = 7
 # Only for posts on the matching company page. Never use short forms as
 # corporate identity aliases or as a reason to merge unrelated employers.
 EXPERIENCE_ALIASES = {
-    '中国银行': '中行', '中国建设银行': '建行', '中国银河证券': '银河证券',
-    '大华股份': '大华', '蒙牛乳业': '蒙牛', '迈瑞医疗': '迈瑞',
-    '阿里巴巴集团': '阿里', '慧策（掌上先机）': '掌上先机',
+    '中国银行': ('中行', 'BOC'),
+    '中国建设银行': ('建行',),
+    '中国银河证券': ('银河证券',),
+    '大华股份': ('大华', '浙江大华'),
+    '蒙牛乳业': ('蒙牛',),
+    '迈瑞医疗': ('迈瑞',),
+    '阿里巴巴集团': ('阿里',),
+    '慧策（掌上先机）': ('掌上先机',),
+    '哔哩哔哩': ('B站', 'b站'),
+    '普华永道': ('普华', 'PwC'),
+    '中芯国际': ('中芯', '中芯南方'),
+    '平安产险科技中心': ('平安产险',),
+    '中国联通': ('联通', '联通数科'),
+    '中国移动': ('中移',),
+    '国家电网': ('国网',),
+    '三一重工': ('三一',),
+    '58集团': ('58', '58同城'),
+    '中兴通讯': ('中兴',),
 }
 PROMO = re.compile(r'内推码|推荐码|加群|扫码|课程推广|\breferral\b|内推链接', re.I)
 FIRSTHAND = re.compile(
@@ -39,8 +54,10 @@ FIRSTHAND = re.compile(
     r'实习期间|工作了|干过|待过|离职(?:了|前|后)|在职(?:员工|期间|[一二三四五六七八九十两半\d]+\s*(?:年|个月))|老员工'
 )
 EXPERIENCE_TITLE = re.compile(
-    r'实习体验|工作体验|工作感悟|入职体验|就职体验|离职感想|工作感受|在职体验|在职感受|工作日常|实习总结|实习感受|转正体验|工作经历分享|入职后的感受'
+    r'实习体验|工作体验|工作感悟|入职体验|就职体验|离职感想|工作感受|在职体验|在职感受|工作日常|实习总结|实习感受|转正体验|工作经历分享|入职后的感受|职场体验|岗位体验|工作现状|实习生的日常|上柜体验|年审体验'
 )
+INTERVIEW_TITLE = re.compile(r'(?:面试|一面|二面|三面|终面|hr面)(?:体验|经历|分享|总结|记录)|面经', re.I)
+FIRSTHAND_AVOID = re.compile(r'已(?:经)?离职|入职(?:时间|的?第|满|[一二三四五六七八九十两半\d]+)|亲身经历|校招生|在职')
 QUESTION = re.compile(r'[?？]|有没有|有无|求问|求助|有人了解|想问|怎么样|是否|[吗么]$')
 RULES = {
     'pay': (r'待遇不错|福利还不错|待遇很好|按时发薪|薪资待遇不错|薪资很有竞争力|福利很好', r'拖欠工资|降薪|工资偏低|薪资偏低|福利几乎为0|不发工资|奖金没发|没有加班费'),
@@ -72,8 +89,17 @@ def shared_experience(title):
     return bool(re.search(r'^[\w·]{2,16}(?:与|和|、|vs)[\w·]{2,16}(?:工作|实习|入职)体验', title, re.I))
 
 
+def is_interview_title(title):
+    return bool(
+        INTERVIEW_TITLE.search(title)
+        and not re.search(r'工作体验|入职体验|实习体验|在职体验|岗位体验', title)
+    )
+
+
 def is_experience(title, text):
-    if asks_for_experience(title, text) or QUESTION.search(title) or re.search(r'还没入职|尚未入职|考虑入职|想入职|准备入职|听说|据说', title):
+    if (is_interview_title(title) or asks_for_experience(title, text)
+            or QUESTION.search(title)
+            or re.search(r'还没入职|尚未入职|考虑入职|想入职|准备入职|听说|据说', title)):
         return False
     return bool(FIRSTHAND.search(text) or EXPERIENCE_TITLE.search(title))
 
@@ -157,21 +183,38 @@ def attribution_for(title, text, names):
     if shared_experience(title) or re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
         return 'uncertain'
     aliases = _safe_brand_stems(names)
+    page_aliases = []
+    for name in names:
+        raw_alias = EXPERIENCE_ALIASES.get(name)
+        if isinstance(raw_alias, str):
+            raw_alias = (raw_alias,)
+        for item in raw_alias or ():
+            if item and item not in page_aliases:
+                page_aliases.append(item)
     if not QUESTION.search(title) and not re.search(r'如何|求职|面试|听说|想去|值得去', title):
         # Bind a short name to the experience phrase itself. Mere mentions
         # elsewhere in the post (or another employer's story) do not count.
-        for name in names:
-            alias = EXPERIENCE_ALIASES.get(name)
-            if alias and re.search(
-                re.escape(alias) + r'(?:某省分行|分行)?(?:的)?(?:工作|实习|入职|实习入职)(?:体验|感受|经历分享|感悟)',
+        for alias in page_aliases:
+            esc = re.escape(alias)
+            if re.search(
+                esc + r'[^，。！？!?；;\n]{0,12}(?:工作|实习|入职|实习入职|职场|岗位|上柜|年审)(?:体验|感受|经历分享|感悟|现状)',
                 title,
+                re.I,
+            ) or re.search(
+                r'(?:在|入职|来到|来)' + esc + r'[^，。！？!?；;\n]{0,10}(?:工作|实习|入职|干了|呆了|待了|的感受|的体验|一?年|体验)',
+                title,
+                re.I,
             ):
                 return 'target'
         if any(re.search(
-            r'(?:在|入职)?' + re.escape(name)
-            + r'(?:的工作经历|工作(?:的)?经历与感悟|之后的感受|实习(?:已经|的)?[一二三四五六七八九十两半\d]+个月)',
+            r'(?:在|入职|说说)?' + re.escape(name)
+            + r'(?:的工作经历|工作(?:的)?经历与感悟|之后的感受|的感受|实习(?:已经|的)?[一二三四五六七八九十两半\d]+个月|做[^\s，。！？!?]{1,10}是一种什么体验)',
             title,
         ) for name in aliases):
+            return 'target'
+        if ('避雷' in title
+                and any(name in title for name in aliases)
+                and FIRSTHAND_AVOID.search(text)):
             return 'target'
     if (
         not QUESTION.search(title)
@@ -182,23 +225,26 @@ def attribution_for(title, text, names):
         )
     ):
         return 'target'
-    for name in aliases:
+    for name in [*aliases, *page_aliases]:
         target = re.escape(name)
         if re.search(
-            r'(?:(?:我|本人)(?:曾|之前|目前|现在)?(?:在|入职|来|来到|加入)|(?:^|[，。！？!?；;\s])(?:入职|加入))[“\" ]*'
+            r'(?:(?:我|本人)(?:曾|之前|目前|现在)?(?:在|入职|来|来到|加入)|(?:^|[，。！？!?；;\s])(?:入职|加入|今年[一二三四五六七八九十\d]+月入职|去年入职))[“\" ]*'
             + target
-            + r'[^，。！？!?；;\n]{0,14}(?:工作|上班|实习|任职|待过|待了|呆了|干了|干过|在职|[一二三四五六七八九十两半\d]+\s*(?:年|个月))',
+            + r'[^，。！？!?；;\n]{0,16}(?:工作|上班|实习|任职|待过|待了|呆了|干了|干过|在职|做[^\s，。！？!?]{1,8}|[一二三四五六七八九十两半\d]+\s*(?:年|个月))',
             text,
+            re.I,
         ):
             return 'target'
         if re.search(
             r'(?:作为|身为)[“\" ]*' + target + r'[^，。！？!?；;\n]{0,10}(?:员工|老员工|在职员工|内部员工|实习生|研发|开发|算法|测试)',
             text,
+            re.I,
         ):
             return 'target'
         if re.search(
             target + r'[^，。！？!?；;\n]{0,6}(?:在职员工|内部员工|老员工)(?:一枚|来答|说两句|客观评价)?',
             text,
+            re.I,
         ):
             return 'target'
     return 'uncertain'
@@ -292,7 +338,7 @@ def parse_page(document, enterprise_id, channel, collected_at, now=None):
             exclude('missing_public_identity')
             continue
         firsthand = is_experience(title, text)
-        kind = 'interview' if channel == 'interview' else 'experience' if firsthand else 'question'
+        kind = 'interview' if (channel == 'interview' or is_interview_title(title)) else 'experience' if firsthand else 'question'
         city_match = re.search(r'(?:base\s*(?:在|地|于|[:：])?|工作地点[:：]|工作城市[:：]|坐标)\s*([^，。；;\n]{2,24})', text, re.I)
         work_cities = cities_in_text(city_match[1]) if city_match else ()
         role_match = re.search(r'(?:面试岗位|面试职位|工作岗位|岗位)\s*[:：]\s*([^，。；;\n]{2,35})', text)
@@ -492,7 +538,9 @@ def collect(config, state, state_path, budget, limit, force=False):
         for row in discussion.get('records', []):
             if row.get('kind') != 'experience':
                 continue
-            if asks_for_experience(row['title'], row.get('excerpt', '')):
+            if is_interview_title(row['title']):
+                row.update(kind='interview', attribution='target', signals=[])
+            elif asks_for_experience(row['title'], row.get('excerpt', '')):
                 row.update(kind='question', signals=[])
             elif shared_experience(row['title']):
                 row.update(attribution='uncertain', signals=[])
@@ -529,10 +577,10 @@ def collect(config, state, state_path, budget, limit, force=False):
         now = time.time()
         if old.get('retry_after', 0) > now:
             continue
-        # v6 only changes attribution for specific posts. Keep unrelated v5
-        # pages on the usual rotation instead of invalidating the whole cache.
+        # Newer attribution rules only affect posts flagged by recheck_candidates.
+        # Keep unrelated v5/v6 pages on the usual rotation instead of invalidating the whole cache.
         current = old.get('normalizer_version') == NORMALIZER_VERSION or (
-            old.get('normalizer_version') == 5 and not candidates.get(key)
+            old.get('normalizer_version') in (5, 6) and not candidates.get(key)
         )
         if not force and current and old.get('status') == 'ok' and old.get('last_success_epoch', 0) + config['cache_hours'] * 3600 > now:
             report['cached'] += 1

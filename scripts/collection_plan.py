@@ -26,33 +26,48 @@ def listing_signature(item):
 
 def _interleave_backfill_schools(schools, backfill_priority, pending_counts=None,
                                  high_backlog_threshold=40, high_backlog_ratio=3,
-                                 active_sdei_schools=None):
-    if not pending_counts:
+                                 active_sdei_schools=None, small_queue_ids=None,
+                                 oldest_due_by_source=None):
+    small_queue_ids = set(small_queue_ids or ())
+    oldest_due_by_source = oldest_due_by_source or {}
+    if not pending_counts and not small_queue_ids:
         return sorted(schools, key=backfill_priority)
     high_backlog = []
     normal = []
     for source in schools:
-        if int(pending_counts.get(source['id'], 0) or 0) >= high_backlog_threshold:
+        if int((pending_counts or {}).get(source['id'], 0) or 0) >= high_backlog_threshold:
             high_backlog.append(source)
         else:
             normal.append(source)
-    if not high_backlog:
-        return sorted(schools, key=backfill_priority)
 
     def high_key(source):
         bp = backfill_priority(source)
         last_bf = bp[0] if isinstance(bp, tuple) else bp
-        return (last_bf, -int(pending_counts.get(source['id'], 0) or 0), source['id'])
+        return (last_bf, -int((pending_counts or {}).get(source['id'], 0) or 0), source['id'])
 
     def normal_key(source):
-        # Place runnable normal schools ahead of rotation-deferred ones so every
-        # normal interleave slot reaches real historical/talks backfill work.
-        inactive = bool(
-            active_sdei_schools is not None
-            and source.get('channel') != 'positions'
-            and source.get('school') not in active_sdei_schools
-        )
-        return (inactive, backfill_priority(source))
+        # Place active-group schools first, then bounded small-queue catchups
+        # ordered by oldest due item, then inactive rotation-deferred schools.
+        sid = source['id']
+        if active_sdei_schools is None:
+            tier = 0
+            tie = ''
+        elif source.get('school') in active_sdei_schools:
+            tier = 0
+            tie = ''
+        elif sid in small_queue_ids:
+            tier = 1
+            tie = oldest_due_by_source.get(sid) or '9999'
+        elif source.get('channel') == 'positions':
+            tier = 2
+            tie = ''
+        else:
+            tier = 3
+            tie = ''
+        return (tier, tie, backfill_priority(source))
+
+    if not high_backlog:
+        return sorted(normal, key=normal_key)
 
     high_sorted = sorted(high_backlog, key=high_key)
     normal_sorted = sorted(normal, key=normal_key)
@@ -110,6 +125,34 @@ def retry_due(item, now):
         return not item.get('detail_retry_after') or dt.datetime.fromisoformat(item['detail_retry_after']) <= now
     except (ValueError, TypeError):
         return True
+
+
+def summarize_pending_queue(items, now=None):
+    """Break a pending detail queue down into immediately due vs cooling items."""
+    now = now or dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+    queued = [i for i in (items or []) if isinstance(i, dict)]
+    due_items = [i for i in queued if retry_due(i, now)]
+    ages = [i.get('detail_queued_at') for i in queued if i.get('detail_queued_at')]
+    due_ages = [i.get('detail_queued_at') for i in due_items if i.get('detail_queued_at')]
+    oldest_due_at = min(due_ages, default=None)
+    oldest_due_hours = None
+    if oldest_due_at:
+        try:
+            parsed = dt.datetime.fromisoformat(oldest_due_at)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=now.tzinfo)
+            oldest_due_hours = round(max(0.0, (now - parsed).total_seconds() / 3600.0), 1)
+        except ValueError:
+            oldest_due_hours = None
+    return {
+        'pending_details': len(queued),
+        'pending_due': len(due_items),
+        'pending_cooling': len(queued) - len(due_items),
+        'oldest_pending_at': min(ages, default=None),
+        'oldest_due_at': oldest_due_at,
+        'oldest_due_hours': oldest_due_hours,
+        'pending_age_unknown': len(queued) - len(ages),
+    }
 
 
 def defer_detail(item, now, error=None):

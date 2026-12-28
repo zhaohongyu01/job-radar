@@ -302,25 +302,16 @@ async function fetchPartsWithCache(origin, paths, bypassCache, reqId, key, baseL
     if (!byPath.has(paths[i])) missing.push(paths[i]);
   }
 
-  let offset = 0;
-  while (offset < missing.length) {
-    const batchSize = (offset === 0 && missing.length > 1) ? 1 : 4;
-    const slice = missing.slice(offset, offset + batchSize);
-    const batch = await Promise.all(slice.map(async (path) => {
-      const res = await fetch(origin + path, { cache: 'force-cache' });
-      if (!res.ok) throw new Error('数据分片读取失败，请刷新重试。');
-      const part = await res.json();
-      if (!part || !isValidShardMap(part.jobs)) {
-        throw new Error('全文索引格式异常。');
-      }
-      return [path, part.jobs];
-    }));
-    if (reqId !== latestInitReqId) return null;
-    for (let i = 0; i < batch.length; i++) {
-      byPath.set(batch[i][0], batch[i][1]);
-      newlyFetched.push(batch[i]);
+  const fetchOneShard = async (path) => {
+    const res = await fetch(origin + path, { cache: 'force-cache' });
+    if (!res.ok) throw new Error('数据分片读取失败，请刷新重试。');
+    const part = await res.json();
+    if (!part || !isValidShardMap(part.jobs)) {
+      throw new Error('全文索引格式异常。');
     }
-    offset += batchSize;
+    if (reqId !== latestInitReqId) return;
+    byPath.set(path, part.jobs);
+    newlyFetched.push([path, part.jobs]);
     if (totalCount > 1) {
       self.postMessage({
         type: 'progress',
@@ -330,6 +321,28 @@ async function fetchPartsWithCache(origin, paths, bypassCache, reqId, key, baseL
         total: totalCount,
         cached: cachedCount,
       });
+    }
+  };
+
+  if (missing.length > 0) {
+    // Keep hot shard first, then run a rolling 4-in-flight pool with no batch head-of-line stalls.
+    await fetchOneShard(missing[0]);
+    if (reqId !== latestInitReqId) return null;
+    if (missing.length > 1) {
+      let nextIdx = 1;
+      const workerCount = Math.min(4, missing.length - 1);
+      const workers = [];
+      for (let w = 0; w < workerCount; w++) {
+        workers.push((async () => {
+          while (nextIdx < missing.length) {
+            if (reqId !== latestInitReqId) return;
+            const path = missing[nextIdx++];
+            await fetchOneShard(path);
+          }
+        })());
+      }
+      await Promise.all(workers);
+      if (reqId !== latestInitReqId) return null;
     }
   }
 
@@ -399,6 +412,13 @@ self.onmessage = async (event) => {
         }
       }
 
+      const hasInShards = (shards, id) => {
+        for (let s = shards.length - 1; s >= 0; s--) {
+          if (typeof shards[s][id] === 'string') return true;
+        }
+        return false;
+      };
+
       if (canExtend) {
         const deltaPaths = paths.filter((p) => !loadedPaths.has(p));
         let attemptBypass = false;
@@ -414,20 +434,19 @@ self.onmessage = async (event) => {
             paths.length,
           );
           if (!fetched || reqId !== latestInitReqId) return;
-          const deltaRaw = Object.assign({}, ...fetched.orderedJobs);
           let missingReq = false;
           for (let i = 0; i < requiredIds.length; i++) {
             const rid = requiredIds[i];
             const idx = idToIndex.get(rid);
             if (idx === undefined) {
-              if (typeof deltaRaw[rid] !== 'string') { missingReq = true; break; }
-            } else if (pendingMeta.has(idx) && typeof deltaRaw[rid] !== 'string') {
+              if (!hasInShards(fetched.orderedJobs, rid)) { missingReq = true; break; }
+            } else if (pendingMeta.has(idx) && !hasInShards(fetched.orderedJobs, rid)) {
               missingReq = true;
               break;
             }
           }
           if (!missingReq) {
-            resolvedDelta = { fetched, deltaRaw };
+            resolvedDelta = fetched;
             break;
           }
           if (fetched.cachedCount > 0 && !attemptBypass) {
@@ -440,14 +459,23 @@ self.onmessage = async (event) => {
         }
 
         if (resolvedDelta) {
-          const { fetched, deltaRaw } = resolvedDelta;
-          for (const [idx, entry] of pendingMeta.entries()) {
-            const extra = deltaRaw[ids[idx]];
-            if (typeof extra === 'string') {
+          const fetched = resolvedDelta;
+          const filled = [];
+          for (let s = 0; s < fetched.orderedJobs.length; s++) {
+            const shardJobs = fetched.orderedJobs[s];
+            for (const jobId in shardJobs) {
+              const extra = shardJobs[jobId];
+              if (typeof extra !== 'string') continue;
+              const idx = idToIndex.get(jobId);
+              if (idx === undefined) continue;
+              const entry = pendingMeta.get(idx);
+              if (!entry) continue;
               docs[idx] = entry.prefix + ' ' + extra.toLowerCase() + ' ' + entry.suffix;
-              pendingMeta.delete(idx);
+              filled.push(idx);
             }
           }
+          for (let i = 0; i < filled.length; i++) pendingMeta.delete(filled[i]);
+          fetched.orderedJobs.length = 0;
           for (let i = 0; i < deltaPaths.length; i++) loadedPaths.add(deltaPaths[i]);
           loadedKey = key;
           lastKeywords = [];
@@ -473,16 +501,51 @@ self.onmessage = async (event) => {
           paths.length,
         );
         if (!fetched || reqId !== latestInitReqId) return;
-        const raw = Object.assign({}, ...fetched.orderedJobs);
+        const nextIds = new Array(meta.length);
+        const nextDocs = new Array(meta.length);
+        const hasRaw = new Array(meta.length);
+        const nextIdToIndex = new Map();
+        for (let i = 0; i < meta.length; i++) {
+          const id = meta[i].id;
+          nextIds[i] = id;
+          nextIdToIndex.set(id, i);
+        }
+        // Index shards directly in order without allocating a giant Object.assign merge map.
+        for (let s = 0; s < fetched.orderedJobs.length; s++) {
+          const shardJobs = fetched.orderedJobs[s];
+          for (const jobId in shardJobs) {
+            const rawVal = shardJobs[jobId];
+            if (typeof rawVal !== 'string') continue;
+            const idx = nextIdToIndex.get(jobId);
+            if (idx !== undefined) {
+              const entry = meta[idx];
+              nextDocs[idx] = entry.prefix + ' ' + rawVal.toLowerCase() + ' ' + entry.suffix;
+              hasRaw[idx] = 1;
+            }
+          }
+        }
         let missingReq = false;
         for (let i = 0; i < requiredIds.length; i++) {
-          if (typeof raw[requiredIds[i]] !== 'string') {
+          const rid = requiredIds[i];
+          const idx = nextIdToIndex.get(rid);
+          if (idx !== undefined) {
+            if (!hasRaw[idx]) { missingReq = true; break; }
+          } else if (!hasInShards(fetched.orderedJobs, rid)) {
             missingReq = true;
             break;
           }
         }
         if (!missingReq) {
-          resolved = { fetched, raw };
+          const nextPendingMeta = new Map();
+          for (let i = 0; i < meta.length; i++) {
+            if (!hasRaw[i]) {
+              const entry = meta[i];
+              nextDocs[i] = entry.prefix + '  ' + entry.suffix;
+              nextPendingMeta.set(i, { prefix: entry.prefix, suffix: entry.suffix });
+            }
+          }
+          fetched.orderedJobs.length = 0;
+          resolved = { fetched, nextIds, nextDocs, nextIdToIndex, nextPendingMeta };
           break;
         }
         if (fetched.cachedCount > 0 && !attemptBypass) {
@@ -495,23 +558,7 @@ self.onmessage = async (event) => {
       }
 
       if (reqId !== latestInitReqId) return;
-      const { fetched, raw } = resolved;
-      const nextIds = [];
-      const nextDocs = [];
-      const nextIdToIndex = new Map();
-      const nextPendingMeta = new Map();
-      for (let i = 0; i < meta.length; i++) {
-        const entry = meta[i];
-        const rawVal = raw[entry.id];
-        nextIds.push(entry.id);
-        nextIdToIndex.set(entry.id, i);
-        if (typeof rawVal === 'string') {
-          nextDocs.push(entry.prefix + ' ' + rawVal.toLowerCase() + ' ' + entry.suffix);
-        } else {
-          nextDocs.push(entry.prefix + '  ' + entry.suffix);
-          nextPendingMeta.set(i, { prefix: entry.prefix, suffix: entry.suffix });
-        }
-      }
+      const { fetched, nextIds, nextDocs, nextIdToIndex, nextPendingMeta } = resolved;
       ids = nextIds;
       docs = nextDocs;
       idToIndex = nextIdToIndex;

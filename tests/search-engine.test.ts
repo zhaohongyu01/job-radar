@@ -510,3 +510,74 @@ await test('search worker caches shards in IndexedDB, heals corrupt cache entrie
     'healed shard must overwrite corrupt IDB entry',
   );
 });
+
+await test('search worker rolling pool keeps hot shard first, caps concurrency at 4, and preserves last-shard-wins duplicate precedence', async () => {
+  const paths = Array.from({ length: 7 }, (_, i) => `/job-assets/search-${String(i).repeat(20)}.json`);
+  const order: string[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const posted: Array<Record<string, unknown>> = [];
+  const workerSelf: {
+    onmessage: ((ev: { data: unknown }) => Promise<void> | void) | null;
+    postMessage: (msg: Record<string, unknown>) => void;
+  } = {
+    onmessage: null,
+    postMessage(msg) {
+      posted.push(structuredClone(msg));
+    },
+  };
+
+  const fakeFetch = async (url: string) => {
+    const p = new URL(url).pathname;
+    order.push(p);
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    const idx = paths.indexOf(p);
+    await new Promise((r) => setTimeout(r, idx === 1 ? 35 : 5));
+    inFlight -= 1;
+    return {
+      ok: true,
+      async json() {
+        if (idx === 0) return { jobs: { 'dup-id': 'early_value', 'id-0': 'hot_token' } };
+        if (idx === 6) return { jobs: { 'dup-id': 'later_wins_value', 'id-6': 'tail_token' } };
+        return { jobs: { [`id-${idx}`]: `shard_${idx}` } };
+      },
+    };
+  };
+
+  vm.runInNewContext(SEARCH_WORKER_SOURCE, {
+    self: workerSelf,
+    fetch: fakeFetch,
+    Promise,
+    Error,
+    Object,
+    Array,
+    String,
+    RegExp,
+    URL,
+  });
+
+  const meta = [
+    { id: 'dup-id', prefix: '企业A', suffix: '' },
+    { id: 'id-0', prefix: '企业0', suffix: '' },
+    { id: 'id-6', prefix: '企业6', suffix: '' },
+  ];
+  await workerSelf.onmessage!({
+    data: {
+      type: 'init',
+      reqId: 1,
+      key: 'pool-snap',
+      origin: 'https://example.test',
+      paths,
+      meta,
+      requiredIds: ['dup-id', 'id-0', 'id-6'],
+    },
+  });
+
+  assert.equal(order[0], paths[0], 'hot shard must fetch first');
+  assert.ok(maxInFlight <= 4, `expected <=4 concurrent fetches, got ${maxInFlight}`);
+  await workerSelf.onmessage!({ data: { type: 'query', reqId: 2, key: 'pool-snap', query: 'later_wins_value' } });
+  assert.deepEqual(posted.at(-1)?.matchedIds, ['dup-id']);
+  await workerSelf.onmessage!({ data: { type: 'query', reqId: 3, key: 'pool-snap', query: 'early_value' } });
+  assert.deepEqual(posted.at(-1)?.matchedIds, []);
+});

@@ -152,6 +152,7 @@ export interface DetailTitleInfo {
   title: string;
   atsCode: string | null;
   salary: string | null;
+  suspectSalary?: string | null;
   displayCompany: string;
 }
 
@@ -159,7 +160,7 @@ export function formatDetailTitle(
   job: Pick<Job, 'title' | 'company' | 'source_id' | 'excerpt' | 'body' | 'listing_facts'>,
 ): DetailTitleInfo {
   const baseTitle = displayJobTitle(job);
-  const { cleanTitle, salary } = extractSalary({ ...job, title: baseTitle });
+  const { cleanTitle, salary, suspectRaw } = extractSalary({ ...job, title: baseTitle });
   const atsMatch = TRAILING_ATS_EXTRACT_RE.exec(cleanTitle);
   const rawCode = atsMatch?.[1]?.trim() || null;
   const atsCode = rawCode && !/^20\d{2}$/.test(rawCode) ? rawCode : null;
@@ -173,6 +174,7 @@ export function formatDetailTitle(
     title: dedupedTitle || withoutAts || baseTitle,
     atsCode,
     salary,
+    suspectSalary: suspectRaw ?? null,
     displayCompany,
   };
 }

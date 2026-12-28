@@ -29,7 +29,7 @@ export function projectBrowsingJobs(input: Job[], fullText: Readonly<Record<stri
     const listing_facts: NonNullable<Job['listing_facts']> = { version: 1 };
     if (salary) listing_facts.salary = { ...salary, max: Number.isFinite(salary.max) ? salary.max : null };
     const display = extractSalary(job);
-    if (display.salary) listing_facts.salary_display = display;
+    if (display.salary || display.suspectRaw) listing_facts.salary_display = display;
     if (hasSelectionNotice(job)) listing_facts.selection_notice = true;
     if (hasLongTermText(job)) listing_facts.long_term = true;
     const dates = meaningfulChangeDates(job), positions = positionChangeDates(job), sources = duplicateSourceNames(job);
@@ -121,7 +121,8 @@ export function validateBrowsingJob(job: Job): void {
   if (!f || f.version !== 1 || !['selection_notice', 'long_term', 'detail_pending'].every((key) => f[key as keyof typeof f] === undefined || typeof f[key as keyof typeof f] === 'boolean') ||
       ![f.change_dates, f.position_change_dates, f.source_names].every((value) => value === undefined || strings(value)) ||
       (f.salary_display !== undefined && (!f.salary_display || typeof f.salary_display.cleanTitle !== 'string' ||
-        !(f.salary_display.salary === null || typeof f.salary_display.salary === 'string'))) ||
+        !(f.salary_display.salary === null || typeof f.salary_display.salary === 'string') ||
+        !(f.salary_display.suspectRaw === undefined || f.salary_display.suspectRaw === null || typeof f.salary_display.suspectRaw === 'string'))) ||
       (f.salary !== undefined && !(f.salary && Number.isFinite(f.salary.min) &&
         (f.salary.max === null || Number.isFinite(f.salary.max)) && typeof f.salary.raw === 'string')))
     throw Error('精简列表筛选依据不完整，请刷新重试。');

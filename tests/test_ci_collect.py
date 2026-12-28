@@ -1584,6 +1584,95 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(observed['jobsdufe-positions'])
             self.assertTrue(observed['jobsdufe-positions'].endswith('sdei_comid_cache.json'))
 
+    def test_post_head_due_queue_and_small_queue_catchup_drain_without_re_reading_head(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now_dt = dt.datetime.now(ci.TZ)
+            now = now_dt.isoformat(timespec='seconds')
+            aged = (now_dt - dt.timedelta(hours=4)).isoformat(timespec='seconds')
+            cool_until = (now_dt + dt.timedelta(hours=24)).isoformat(timespec='seconds')
+            qlu_cool = [{'url': 'https://school.gxjy.sdei.edu.cn/qlu/school/companyissueinfo/edit1/1',
+                         'detail_queued_at': aged, 'detail_retry_after': cool_until}]
+            ouc_small = [
+                {'url': 'https://school.gxjy.sdei.edu.cn/ouc/school/companyissueinfo/edit1/10', 'detail_queued_at': aged},
+                {'url': 'https://school.gxjy.sdei.edu.cn/ouc/school/companyissueinfo/edit1/11', 'detail_queued_at': aged},
+            ]
+            wfu_cooling = [
+                {'url': f'https://school.gxjy.sdei.edu.cn/wfu/school/companyissueinfo/edit1/{i}',
+                 'detail_queued_at': aged, 'detail_retry_after': cool_until}
+                for i in range(9)
+            ]
+            ci.atomic_json(root / 'state.json', {
+                'jobs': {},
+                'sources': {
+                    'qlu-positions': {'status': 'ok', 'list_complete': True, 'last_success_at': now, 'errors': []},
+                    'ouc-positions': {'status': 'ok', 'list_complete': True, 'last_success_at': now, 'backfill_status': 'deferred', 'errors': []},
+                    'wfu-positions': {'status': 'ok', 'list_complete': True, 'last_success_at': now, 'errors': []},
+                },
+                'pending': {'qlu-positions': qlu_cool, 'ouc-positions': ouc_small, 'wfu-positions': wfu_cooling},
+                'last_run_at': now,
+            })
+            calls = []
+
+            def fake_run(source, prior, args, budget):
+                sid = source['id']
+                calls.append((sid, bool(args.head_only), bool(args.drain_queue_only), round(budget, 1)))
+                pending = list(prior['pending'].get(sid, []))
+                if args.head_only and sid == 'qlu-positions':
+                    # Head pass discovers 9 new due items (total due = 9 >= 8).
+                    pending.extend(
+                        {'url': f'https://school.gxjy.sdei.edu.cn/qlu/school/companyissueinfo/edit1/{100+i}',
+                         'detail_queued_at': now}
+                        for i in range(9)
+                    )
+                elif args.drain_queue_only:
+                    pending = [i for i in pending if i.get('detail_retry_after')]
+                status = dict(source, status='ok', pages=int(args.head_only), parsed=0, errors=[],
+                              last_attempt_at=now, last_success_at=now, head_scan_at=now if args.head_only else None)
+                ci.collector._attach_queue_stats(status, {i['url'] for i in prior['pending'].get(sid, [])}, pending)
+                return {'jobs': {}, 'sources': {sid: status}, 'pending': {sid: pending}, 'last_run_at': now}
+
+            args = SimpleNamespace(
+                data_dir=root, sources='qlu-positions,ouc-positions,wfu-positions', source_pack='',
+                freshness_first=True, shard_budget=300, source_budget=90, deep_scan=False,
+            )
+            with patch.object(ci, 'run_source', side_effect=fake_run), \
+                 patch.object(ci.collector, 'get_active_sdei_schools', return_value=({'sdu'}, 0)):
+                ci.collect(args)
+
+            bf_calls = [(sid, drain, b) for sid, head, drain, b in calls if not head]
+            self.assertIn(('qlu-positions', True), [(sid, drain) for sid, drain, _ in bf_calls])
+            self.assertIn(('ouc-positions', True), [(sid, drain) for sid, drain, _ in bf_calls])
+            ouc_budget = next(b for sid, _, b in bf_calls if sid == 'ouc-positions')
+            self.assertLessEqual(ouc_budget, 25.0)
+            self.assertNotIn('wfu-positions', [sid for sid, _, _ in bf_calls])
+
+            report = json.loads((root / 'ci-report.json').read_text(encoding='utf-8'))
+            qlu_rep = next(s for s in report['sources'] if s['id'] == 'qlu-positions')
+            self.assertEqual(qlu_rep['pending_due'], 0)
+            self.assertEqual(qlu_rep['pending_cooling'], 1)
+            self.assertEqual(qlu_rep['pending_details'], 1)
+
+    def test_code_only_sdei_role_never_matches_cross_school_reuse(self):
+        item = {
+            'url': 'https://school.gxjy.sdei.edu.cn/qlu/school/companyissueinfo/edit1/88888',
+            'title': '示例企业 · B023',
+            'structured': {'companyName': '示例企业', 'jobsort2': 'B023'},
+        }
+        donor = {
+            'school': 'sdut',
+            'comid': '88888',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/sdut/school/companyissueinfo/edit1/88888',
+            'title': '示例企业 · B023',
+            'company': '示例企业',
+            'structured': {'companyName': '示例企业', 'jobsort2': 'B023'},
+            'detail_verification': 'verified',
+            'detail_verified_at': '2026-12-28T10:00:00+08:00',
+        }
+        outcome, matched = ci.collector.evaluate_sdei_reuse_candidates(item, [donor])
+        self.assertEqual(outcome, 'missing')
+        self.assertIsNone(matched)
+
 
 if __name__ == '__main__':
     unittest.main()

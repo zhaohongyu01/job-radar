@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { extractSalary } from '../lib/salary-display.ts';
+import { classifyJobMajorTier, extractProseMajorsFromText, resolveJobMajorProfile } from '../lib/job-major-matcher.ts';
 import {
   filterJobs,
   countMatchingJobs,
@@ -1793,4 +1795,44 @@ void test('isDomestic excludes explicit overseas country location_evidence while
     isDomestic({ ...job, cities: ['北京'], location_evidence: ['工作地点：北京、越南'], domestic_status: 'mixed' }),
     true,
   );
+});
+
+void test('unified salary parsing suppresses ATS codes and suspect low-monthly units while unlocking annual and SDEI salaries', () => {
+  // ATS codes at end of title must never be parsed as salaries
+  for (const title of ['数据库应用开发工程师-G23-016', '体验设计工程师B23-23', '可靠性工程师（上海）-G21-012']) {
+    assert.equal(extractSalary({ ...job, title, excerpt: '' }).salary, null, title);
+    assert.equal(parseSalaryRange({ ...job, title, excerpt: '' }), null, title);
+  }
+  // Suspect low monthly unit ("8-10 元/月") hides card badge, excludes monthly filter, keeps suspectRaw for drawer
+  const suspect = { ...job, title: '（2027校招）PLC工程师', excerpt: '薪资：8-10 元/月\n岗位职责：负责PLC编程' };
+  assert.deepEqual(extractSalary(suspect), { cleanTitle: '（2027校招）PLC工程师', salary: null, suspectRaw: '8-10元/月' });
+  assert.equal(parseSalaryRange(suspect), null);
+  // Daily/hourly pay displays cleanly and stays out of monthly filter
+  const daily = { ...job, title: '青少助教', excerpt: '薪资：100 元/天\n岗位职责：助教' };
+  assert.deepEqual(extractSalary(daily), { cleanTitle: '青少助教', salary: '100元/天' });
+  assert.equal(parseSalaryRange(daily), null);
+  // Annual salary with prefix ("年薪14.4万-18万") aligns display and /12 monthly filter
+  const haier = { ...job, title: 'AIDC销售经理', excerpt: '薪资：年薪14.4万-18万' };
+  assert.deepEqual(extractSalary(haier), { cleanTitle: 'AIDC销售经理', salary: '年薪14.4万-18万' });
+  assert.deepEqual(parseSalaryRange(haier), { min: 12000, max: 15000, raw: '14.4万-18万' });
+  // SDEI multi-line 薪资状况 unlocks both display and monthly filter
+  const sdei = { ...job, title: '单证员', excerpt: '薪资状况：\n6000-9000*14\n工作地点：济南' };
+  assert.deepEqual(extractSalary(sdei), { cleanTitle: '单证员', salary: '6000-9000*14' });
+  assert.deepEqual(parseSalaryRange(sdei), { min: 6000, max: 9000, raw: '6000-9000' });
+});
+
+void test('major extraction and tiering preserve unlimited+preference openness and reject skill prose', () => {
+  assert.deepEqual(extractProseMajorsFromText('任职要求：熟练使用软件，熟悉办公软件操作。'), []);
+  assert.deepEqual(extractProseMajorsFromText('任职要求：专业技能扎实，具备良好沟通能力。'), []);
+  assert.deepEqual(extractProseMajorsFromText('任职要求：本科及以上学历，专业不限，理工科背景优先。'), ['专业不限']);
+  assert.deepEqual(extractProseMajorsFromText('专业要求：计算机、电子信息类、数学相关专业。'), ['计算机', '电子信息类', '数学']);
+  const openWithPref: Job = {
+    ...job,
+    title: '海外项目实施经理',
+    majors: ['专业不限'],
+    excerpt: '专业不限，理工科背景优先',
+  };
+  const hanProfile = resolveJobMajorProfile('汉语言');
+  assert.equal(classifyJobMajorTier(openWithPref, '汉语言'), 'unlimited');
+  assert.ok(hanProfile.active);
 });

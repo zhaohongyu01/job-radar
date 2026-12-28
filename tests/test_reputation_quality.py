@@ -239,4 +239,13 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(scored_page['platform_score']['scale'], 5)
         self.assertEqual(scored_page['platform_score']['samples'], 128)
 
+    def test_page_scoped_aliases_interview_reclassification_and_firsthand_avoid_rules(self):
+        self.assertTrue(c.is_interview_title('零跑汽车面试体验'))
+        self.assertFalse(c.is_experience('零跑汽车面试体验', '9.6投简历10.8笔试10.13一面'))
+        self.assertEqual(c.attribution_for('B站入职体验', '踏入大楼就被惊艳。', ['哔哩哔哩']), 'target')
+        self.assertEqual(c.attribution_for('以前PwC年审体验分享', '在普华的体验很大程度上取决于项目。', ['普华永道']), 'target')
+        self.assertEqual(c.attribution_for('避雷理想汽车', '25届校招生，入职时间一年零一个月。', ['理想汽车']), 'target')
+        self.assertEqual(c.attribution_for('避雷理想汽车', '听说加班很多。', ['理想汽车']), 'uncertain')
+        self.assertEqual(c.attribution_for('满帮与孩子王工作体验分享', '先说说满帮吧，我在那儿干了两年。', ['满帮集团']), 'uncertain')
+
 if __name__=='__main__': unittest.main()

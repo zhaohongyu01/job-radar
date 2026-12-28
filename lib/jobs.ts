@@ -1,4 +1,5 @@
 import { PROVINCE_CITIES, citiesInText, workplaceEvidence } from './cities.ts';
+import { parseSalaryFromText } from './salary-parser.ts';
 import { assessOpportunityValidity, deadlineTime } from './opportunity-validity.ts';
 import { matchesEducationRequirement, positionMatches } from './eligibility.ts';
 import { jobMatchesMajor, MAX_EXTRACTED_MAJORS } from './job-major-matcher.ts';
@@ -110,7 +111,7 @@ export type Job = {
   listing_facts?: {
     version: 1;
     salary?: { min: number; max: number | null; raw: string };
-    salary_display?: { cleanTitle: string; salary: string | null };
+    salary_display?: { cleanTitle: string; salary: string | null; suspectRaw?: string | null };
     selection_notice?: boolean;
     long_term?: boolean;
     change_dates?: string[];
@@ -1672,16 +1673,6 @@ export type SalaryRange = {
 const MIXED_SALARY_UNITS_RE =
   /\d+(?:\.\d+)?\s*(?:k|K|元)\s*[-~至–—]\s*\d+(?:\.\d+)?\s*[万wW]|\d+(?:\.\d+)?\s*[万wW]\s*[-~至–—]\s*\d+(?:\.\d+)?\s*(?:k|K|元)/;
 
-function salaryUnitMultiplier(unit: string): number {
-  if (unit === '万' || unit === 'w' || unit === 'W') return 10000;
-  if (unit === 'k' || unit === 'K') return 1000;
-  return 1;
-}
-
-function isWanSalaryUnit(unit: string): boolean {
-  return unit === '万' || unit === 'w' || unit === 'W';
-}
-
 export function parseSalaryRange(job: Job): SalaryRange | null {
   if (job.listing_facts?.version === 1) {
     const salary = job.listing_facts.salary;
@@ -1714,95 +1705,7 @@ export function parseSalaryRange(job: Job): SalaryRange | null {
     }
     return { ...salary, max: rawMax };
   }
-  const title = job.title;
-  const excerpt = job.excerpt || '';
-  let salaryContext = title;
-
-  // 1. Check title end: (\n6000-8000元, (8k-15k), 20000元以上, 15~18W/年, 15W-50W, 8k-1.2万/月)
-  let m = title.match(
-    /(?:[（(\n\s])(\d+(?:\.\d+)?)\s*(k|K|万|w|W|元)?\s*[-~至–—]\s*(\d+(?:\.\d+)?)\s*(k|K|万|w|W|元)?(?:·\d+薪)?(?:元|\/月|\/年|\/天|人民币)?(?:[)）\s]*)$/,
-  );
-  let isAbove = false;
-  if (!m) {
-    m = title.match(
-      /(?:[（(\n\s])(\d+(?:\.\d+)?)\s*(k|K|万|w|W|元)?\s*(?:以上|及以上)(?:[)）\s]*)$/,
-    );
-    if (m) isAbove = true;
-  }
-  if (!m) {
-    const exMatch = excerpt.match(
-      /薪资(?:待遇)?[:：]\s*([^\s,，;；\n*]*(?:\s*[-~至–—]\s*[^\s,，;；\n*]+)?)/,
-    );
-    if (exMatch && exMatch[1].trim()) {
-      const rawText = exMatch[1].trim();
-      salaryContext = rawText;
-      m = rawText.match(
-        /(\d+(?:\.\d+)?)\s*(k|K|万|w|W|元)?\s*[-~至–—]\s*(\d+(?:\.\d+)?)\s*(k|K|万|w|W|元)?/,
-      );
-      if (!m) {
-        m = rawText.match(
-          /(\d+(?:\.\d+)?)\s*(k|K|万|w|W|元)?\s*(?:以上|及以上)/,
-        );
-        if (m) isAbove = true;
-      }
-    }
-  }
-
-  if (!m) return null;
-  if (/\/天|\/日|\/小时|日薪|时薪|美元|港币|USD|HKD/i.test(salaryContext)) return null;
-
-  let val1 = Number.parseFloat(m[1]);
-  const rawNum1 = val1;
-  const unit1 = m[2] || '';
-
-  const matchedStr = m[0];
-  const hasExplicitMonthly = /\/月|月薪|每月/.test(salaryContext) || /\/月|月薪|每月/.test(matchedStr);
-  const hasExplicitAnnual =
-    /\/年|年薪|每年/.test(salaryContext) || /\/年|年薪|每年/.test(matchedStr);
-
-  if (isAbove) {
-    const isWan = isWanSalaryUnit(unit1);
-    val1 *= salaryUnitMultiplier(unit1);
-    if (hasExplicitAnnual || (isWan && !hasExplicitMonthly && rawNum1 >= 6)) {
-      val1 /= 12;
-    }
-    if (!Number.isFinite(val1) || val1 < 1000) return null;
-    return { min: Math.round(val1), max: Number.POSITIVE_INFINITY, raw: m[0].trim() };
-  }
-
-  const rawNum2 = Number.parseFloat(m[3]);
-  const unit2 = m[4] || '';
-  const effUnit1 = unit1 || unit2;
-  const effUnit2 = unit2 || unit1;
-
-  val1 = rawNum1 * salaryUnitMultiplier(effUnit1);
-  let val2 = rawNum2 * salaryUnitMultiplier(effUnit2);
-
-  const isImplicitAnnualWan =
-    !hasExplicitMonthly &&
-    isWanSalaryUnit(effUnit1) &&
-    isWanSalaryUnit(effUnit2) &&
-    val1 >= 60000;
-
-  if (hasExplicitAnnual || isImplicitAnnualWan) {
-    val1 /= 12;
-    val2 /= 12;
-  }
-
-  if (!Number.isFinite(val1) || !Number.isFinite(val2) || val1 <= 0 || val2 < 1000 || val1 > val2) {
-    return null;
-  }
-  // Guard against calendar years e.g. 2024-2025 or 2026-0
-  if (!effUnit1 && !effUnit2 && rawNum1 >= 2010 && rawNum1 <= 2030 && rawNum2 >= 2010 && rawNum2 <= 2035) {
-    return null;
-  }
-  if (rawNum1 >= 2010 && rawNum1 <= 2030 && rawNum2 < 100 && !unit1 && !unit2) return null;
-
-  return {
-    min: Math.round(val1),
-    max: Math.round(val2),
-    raw: m[0].trim(),
-  };
+  return parseSalaryFromText(job.title, job.excerpt || '').monthly;
 }
 
 export function salaryThreshold(salaryFilter: string): number {

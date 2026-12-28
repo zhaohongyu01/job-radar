@@ -375,14 +375,26 @@ export function DetailDrawer({
   }, [locationInfo, structuredBody]);
 
   const salaryMeta = structuredBody?.extraMeta.find((m) => m.label === '薪资参考')?.value || null;
-  const displaySalary = titleInfo?.salary || (salaryMeta && salaryMeta !== '面议' ? salaryMeta : null);
-  const filteredExtraMeta = useMemo(
-    () =>
-      (structuredBody?.extraMeta ?? []).filter(
-        (m) => !(m.label === '薪资参考' && displaySalary && m.value === displaySalary),
-      ),
-    [structuredBody, displaySalary],
-  );
+  const suspectSalary = titleInfo?.suspectSalary || null;
+  const displaySalary =
+    titleInfo?.salary ||
+    (!suspectSalary && salaryMeta && salaryMeta !== '面议' ? salaryMeta : null);
+  const filteredExtraMeta = useMemo(() => {
+    const base = (structuredBody?.extraMeta ?? [])
+      .filter((m) => !(m.label === '薪资参考' && displaySalary && m.value === displaySalary))
+      .map((m) =>
+        m.label === '薪资参考' && suspectSalary
+          ? { ...m, value: `${m.value}（单位待核对，请以原公告为准）` }
+          : m,
+      );
+    if (suspectSalary && !base.some((m) => m.label === '薪资参考')) {
+      base.unshift({
+        label: '薪资参考',
+        value: `${suspectSalary}（单位待核对，请以原公告为准）`,
+      });
+    }
+    return base;
+  }, [structuredBody, displaySalary, suspectSalary]);
 
   const visibleLinks = useMemo(
     () =>

@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 import json
 import os
 import re
+import subprocess
 import sys
 
 import collect as c
@@ -77,8 +78,26 @@ def supplement(state, document):
         state.setdefault('pending', {})[sid] = remaining
         c._attach_queue_stats(status, set(queued), remaining, reused_urls=confirmed)
         status['supplemented_at'] = stamp
-        status['coverage'] = f"NAS 未读到列表，已补入 {len(incoming)} 场官网日程，核实时间 {stamp}"
+        today = datetime.now(c.TZ).date().isoformat()
+        upcoming = sum(job['talk_event']['date'] >= today for job in incoming)
+        status['coverage'] = (f"NAS 未读到列表，补录核对了 {len(incoming)} 场官网日程，"
+                              f"其中今天及以后 {upcoming} 场，核实时间 {stamp}")
         print(status['coverage'])
+
+
+def local_github_client():
+    """Use the signed-in user's existing Git helper, never a token in the task arguments."""
+    from publish_reputation import GitHub
+    repo = 'zhaohongyu01/job-radar'
+    credentials = subprocess.run(
+        ['git', 'credential', 'fill'],
+        input=f'protocol=https\nhost=github.com\npath={repo}\n\n',
+        env=dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never'),
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        capture_output=True, text=True, timeout=20, check=True,
+    )
+    values = dict(line.split('=', 1) for line in credentials.stdout.splitlines() if '=' in line)
+    return GitHub(repo, values['password'])
 
 
 def publish(api, document):
@@ -93,15 +112,19 @@ def publish(api, document):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--publish', metavar='OWNER/REPO', help='update SDNU_CALENDAR using GH_TOKEN')
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--publish', metavar='OWNER/REPO', help='update SDNU_CALENDAR using GH_TOKEN')
+    target.add_argument('--publish-local', action='store_true',
+                        help='update Job Radar SDNU_CALENDAR via the local Git credential helper')
     args = parser.parse_args()
     if args.publish and not os.environ.get('GH_TOKEN'):
         parser.error('--publish requires GH_TOKEN with repository Variables write access')
     data = capture()
     document = json.dumps(data, ensure_ascii=False, separators=(',', ':'))
-    if args.publish:
+    if args.publish or args.publish_local:
         from publish_reputation import GitHub
-        publish(GitHub(args.publish, os.environ['GH_TOKEN']), document)
+        client = local_github_client() if args.publish_local else GitHub(args.publish, os.environ['GH_TOKEN'])
+        publish(client, document)
         print(f"Updated SDNU_CALENDAR with {len(data['events'])} public schedules")
     else:
         print(document)

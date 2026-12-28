@@ -69,6 +69,25 @@ class PositionVerificationTests(unittest.TestCase):
                 if not visible:
                     self.assertTrue(state['pending'][self.source['id']])
 
+    def test_broken_occupation_code_does_not_block_next_named_position(self):
+        broken = dict(self.item, url=self.item['url'] + '0', title='示例公司 · B023',
+                      structured={'jobsort2': 'B023'})
+        good = dict(self.item, structured={'jobsort2': '生产管培生'})
+        with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            args = SimpleNamespace(data_dir=tmp, public_dir=tmp, sources=self.source['id'],
+                pages=1, days=180, refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1,
+                detail_failure_limit=1, probe_budget=0, state_only=True)
+            with patch.object(c, 'sdei_list', return_value=([broken, good], 1)), patch.object(
+                    c, 'fetch', side_effect=['{"msg": null, "code": 500}', self.html]):
+                c.run(args)
+            state = json.loads((Path(tmp) / 'state.json').read_text(encoding='utf-8'))
+            status = state['sources'][self.source['id']]
+            self.assertEqual((status['status'], status['parsed'], status['detail_failed']), ('partial', 1, 1))
+            self.assertEqual(list(state['jobs']), [c.item_id(good)])
+            queued, = state['pending'][self.source['id']]
+            self.assertEqual(queued['url'], broken['url'])
+            self.assertIn('detail_retry_after', queued)
+
     def test_application_anchor_is_extracted(self):
         html=self.html.replace('hr@example.com','<a href="https://jobs.example.com/apply">投递简历</a>')
         job=c.parse_sdei_position_detail(html,self.item,self.source)

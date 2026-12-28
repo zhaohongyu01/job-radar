@@ -1532,7 +1532,15 @@ def official_bank_list(html, base, source):
             return [], 0
         raise ValueError('邮储官网招聘栏目结构未能验证；保留历史记录')
     if bank_type == 'bankoftianjin' and not items:
-        raise ValueError('天津银行官网招聘栏目返回空列表，无法确认公告是否齐全；保留历史记录，需核对银行官方招聘入口')
+        columns = root.find('div', id='zp_list')
+        if len(columns) == 1 and any(clean(t.text()) == '招聘公告' for t in root.find('title')):
+            lists = columns[0].find('ul', cls='list_ul')
+            pages = [node.attrs.get('totalpage') for node in columns[0].find('input')
+                     if node.attrs.get('name') == 'article_paging_list_hidden']
+            if (pages == ['1'] and len(lists) == 1 and not lists[0].text().strip()
+                    and not lists[0].find('li') and not lists[0].find('a')):
+                return [], 0
+        raise ValueError('天津银行官网招聘栏目结构未能验证；保留历史记录')
     return items, max(1, int(page_match[1]) if page_match else 1)
 
 
@@ -2364,9 +2372,16 @@ def _sdei_listing_deadline_line(structured):
     return '报名截止：' + str(value).replace('T', ' ') if value else ''
 
 
+def sdei_code_only_role(item):
+    role = str((item.get('structured') or {}).get('jobsort2') or '').strip()
+    return bool(re.fullmatch(r'[A-Za-z]\d{3}|\d{5}', role))
+
+
 def parse_sdei_position_detail(html, item, source):
-    if html and ('{"code":500}' in html or ('"code":500' in html and len(html.strip()) < 200) or '{"msg":null' in html):
-        raise SdeiDetailSystemError('详情页返回系统错误；无法访问')
+    if html and html.lstrip().startswith('{'):
+        payload = json.loads(html)
+        if str(payload.get('code')) == '500':
+            raise SdeiDetailSystemError('岗位详情返回系统错误（code=500），未核实')
     if not html or len(html.strip()) < 80:
         raise ValueError('详情页内容为空或过短；无法访问')
     if re.search(r'<(?:h1|h2|div|p)[^>]*>(?:请登录|统一身份认证|登录后查看|用户登录)<', html):
@@ -5571,7 +5586,7 @@ def run(args):
                     list_complete = True
                     status['coverage']=('已读取官网当前全部在架岗位' if is_active_listing_source else
                                         '已读至来源列表末页（保留所选时间范围）')
-                    if source.get('bank_type') == 'psbc' and total == 0:
+                    if source.get('bank_type') in {'psbc', 'bankoftianjin'} and total == 0:
                         status['coverage'] = '官网本栏目当前没有公告，已保留历史记录'
                     if resumable:
                         status['completed_history_days'] = target_history_days
@@ -5730,6 +5745,9 @@ def run(args):
             queued_by_url = {item['url']: item for item in deferred_details + remaining}
             if head_only:
                 limit = {'positions': 2, 'talks': 0}.get(source.get('channel'), 12)
+                if source.get('adapter') == 'sdei' and source.get('channel') == 'positions':
+                    # Prefer named jobs in the two-slot head pass. Backfill keeps the original queue.
+                    remaining.sort(key=sdei_code_only_role)
                 remaining = remaining[:limit]
                 status['head_scan_at'] = now
                 status['head_discovered'] = len(inventory_urls)
@@ -5965,17 +5983,20 @@ def run(args):
                 else:
                     status['errors'].append({'url':item['url'],'reason':reason})
                     add_list_fallback(item, missing_detail=missing or isinstance(error, EmptyAnnouncement))
-                # Missing backlog URLs and SDEI deleted-position code:500 stubs are
-                # isolated so historical dead records cannot trip the circuit breaker
-                # and starve valid positions behind them.
-                sdei_dead_backlog = isinstance(error, SdeiDetailSystemError) and item['url'] not in inventory_urls
-                if sdei_dead_backlog and int(item.get('detail_failures') or 0) >= 3:
+                # Some schools still list raw occupation codes (B023, 18001) whose
+                # detail always returns code=500. Isolate those rows, but keep the
+                # circuit breaker for failures across ordinary named positions.
+                absent = item['url'] not in inventory_urls
+                system_error = isinstance(error, SdeiDetailSystemError)
+                if system_error and absent and status['pages'] and int(item.get('detail_failures') or 0) >= 3:
                     queued_by_url.pop(item['url'], None)
                     if item.get('url') in prior_pending_urls:
                         expired_pruned_urls.add(item['url'])
                     status['unavailable_details'] = status.get('unavailable_details', 0) + 1
                     return False
-                return not (item.get('is_probe') or sdei_dead_backlog or (missing_known and item['url'] not in inventory_urls))
+                if system_error and (absent or sdei_code_only_role(item)):
+                    return False
+                return not (item.get('is_probe') or (missing_known and absent))
 
             def record_detail_success(future, item):
                 status['detail_attempted'] = status.get('detail_attempted', 0) + 1

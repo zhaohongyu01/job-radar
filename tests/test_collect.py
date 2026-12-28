@@ -2515,6 +2515,15 @@ class CollectionTests(unittest.TestCase):
         })
         self.assertIsNone(bare_home_job.get('application_url'))
 
+    def test_tianjin_bank_only_accepts_a_confirmed_empty_column(self):
+        source = next(s for s in c.SOURCES if s['id'] == 'bankoftianjin-recruitment')
+        html = """<title>招聘公告 </title><div id="zp_list"><ul class="list_ul clearfix"> </ul>
+            <input name="article_paging_list_hidden" totalpage="1"></div>"""
+        self.assertEqual(c.official_bank_list(html, source['url'], source), ([], 0))
+        for changed in (html.replace(' </ul>', '<li>新版公告</li></ul>'), html.replace('totalpage="1"', 'totalpage="2"')):
+            with self.assertRaises(ValueError):
+                c.official_bank_list(changed, source['url'], source)
+
     def test_bankoftianjin_official_source_backfills_application_url_and_strips_past_cohort_link(self):
         source = next(s for s in c.SOURCES if s['id'] == 'bankoftianjin-recruitment')
         self.assertIn('bankoftianjin-recruitment', c.SOURCE_PACKS['finance'])

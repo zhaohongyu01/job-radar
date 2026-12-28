@@ -5304,14 +5304,17 @@ def run(args):
                             try:
                                 found, total = jysd_calendar(first, source)
                             except ValueError:
-                                try:
-                                    found = hdu_home_calendar(fetch, calendar_robots, DEFAULT_USER_AGENT, dt.datetime.now(TZ).date())
-                                except ValueError:
-                                    canonical = 'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu'
-                                    if '统一身份认证平台' in first or (calendar_robots and not calendar_robots.can_fetch(DEFAULT_USER_AGENT, canonical)):
-                                        raise
-                                    found, total = jysd_calendar(fetch(canonical), source)
+                                canonical = 'https://job.hdu.edu.cn/teachin/index/do1/job.hdu.edu.cn/domain/hdu'
+                                alternate = None
+                                if '统一身份认证平台' not in first and (not calendar_robots or calendar_robots.can_fetch(DEFAULT_USER_AGENT, canonical)):
+                                    try:
+                                        alternate = jysd_calendar(fetch(canonical), source)
+                                    except ValueError:
+                                        pass  # Both list URLs returned a shell.
+                                if alternate:
+                                    found, total = alternate
                                 else:
+                                    found = hdu_home_calendar(fetch, calendar_robots, DEFAULT_USER_AGENT, dt.datetime.now(TZ).date())
                                     total = 1
                                     source['_total_items'] = len(found)
                                     status['list_route'] = 'hdu-home-calendar'

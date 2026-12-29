@@ -156,7 +156,7 @@ def summarize_pending_queue(items, now=None):
     }
 
 
-def defer_detail(item, now, error=None):
+def defer_detail(item, now, error=None, *, code_only=False):
     cert_error = isinstance(error, ssl.SSLCertVerificationError) or (
         isinstance(error, urllib.error.URLError)
         and isinstance(getattr(error, 'reason', None), ssl.SSLCertVerificationError)
@@ -179,7 +179,9 @@ def defer_detail(item, now, error=None):
     # A broken historical URL or expired TLS certificate must not consume every later run's detail budget.
     hours = min(72, 2 ** min(attempts, 7))
     if isinstance(error, SdeiDetailSystemError):
-        hours = min(72, 24 * attempts)
+        # Repeated code=500 stubs with opaque occupation codes (B023, 19002) are
+        # cooled for up to 7 days while ordinary named roles keep 24-72h retries.
+        hours = min(168, 72 * attempts) if (code_only and attempts >= 2) else min(72, 24 * attempts)
     elif cert_error or isinstance(error, ValueError) or getattr(error, 'code', None) in (404, 410):
         hours = max(24, hours)
     item['detail_retry_after'] = (now + dt.timedelta(hours=hours)).isoformat(timespec='seconds')

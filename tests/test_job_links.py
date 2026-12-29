@@ -17,10 +17,36 @@ class JobLinkTests(unittest.TestCase):
         post = '6b0d0d7758795091329884ff'
         detail = base + 'posDetail.html?postId=' + post + '&postType=campus'
         self.assertEqual(checker.check_dynamic_detail(base + 'school.html?postId=' + post, '工程师'), 'detail_unconfirmed')
-        data = {'postId': post, 'postName': '工程师', 'recruitType': 1}
+        data = {'postId': post, 'postName': 'Java工程师', 'recruitType': 1, 'showDeliverButton': 1}
         with patch.object(checker, 'fetch_page', return_value=(200, json.dumps({'data': data}), '')):
-            self.assertEqual(checker.check_dynamic_detail(detail, '工程师'), 'official_detail')
+            self.assertEqual(checker.check_dynamic_detail(detail, 'java工程师'), 'official_detail')
             self.assertEqual(checker.check_dynamic_detail(detail, '销售'), 'detail_mismatch')
+        for closed_flag in (0, '0', False):
+            closed = dict(data, showDeliverButton=closed_flag)
+            with patch.object(checker, 'fetch_page', return_value=(200, json.dumps({'data': closed}), '')):
+                self.assertEqual(checker.check_dynamic_detail(detail, 'Java工程师'), 'detail_unconfirmed')
+
+    def test_long_page_navbar_login_is_not_restricted_and_sdu_redirect_uses_ajax_show(self):
+        long_body = '<html><body>导航 使用微信扫码登录 其他注册方式 ' + ('某企业2027届校园招聘简章正式启动，岗位职责与投递流程说明。' * 25) + '</body></html>'
+        self.assertEqual(checker.diagnose(200, long_body), 'ok')
+        self.assertEqual(checker.diagnose(200, '<html><body>请先登录或扫码登录后查看招聘详情</body></html>'), 'restricted')
+        waf_long = '<html><body>访问受限，请完成安全验证 ' + ('填充内容' * 200) + '</body></html>'
+        self.assertEqual(checker.diagnose(200, waf_long), 'restricted')
+
+        sdu_url = 'https://jobcareer.sdu.edu.cn/f/recruitmentinfo/show?recruitmentId=NvuN5RpDpq2BRMFzpY99MZ'
+        sdu_redir = (302, '', 'https://jobcareer.sdu.edu.cn/frontpage/sdu/html/recruitmentinfoForm.html?positionDetailId=NvuN5RpDpq2BRMFzpY99MZ')
+        ok_api = (200, json.dumps({'state': 1, 'object': {'recruitmentinfo': {'title': '长江大学2026年人才招聘'}}}), '')
+        with patch.object(checker, 'fetch_page', side_effect=[sdu_redir, ok_api]):
+            self.assertEqual(checker.probe(sdu_url, '长江大学2026年人才招聘'), 'official_detail')
+        missing_api = (200, json.dumps({'state': 0, 'msg': '招聘信息不存在或审核不通过'}), '')
+        sdu_home = (302, '', 'https://jobcareer.sdu.edu.cn/')
+        with patch.object(checker, 'fetch_page', side_effect=[sdu_home, missing_api]):
+            self.assertEqual(checker.probe(sdu_url, '长江大学2026年人才招聘'), 'missing')
+        with patch.object(checker, 'fetch_page', side_effect=[sdu_home, ok_api]):
+            self.assertEqual(checker.probe(sdu_url, '长江大学2026年人才招聘'), 'redirect')
+        mismatch_api = (200, json.dumps({'state': 1, 'object': {'recruitmentinfo': {'title': '完全不同的另一条公告'}}}), '')
+        with patch.object(checker, 'fetch_page', side_effect=[sdu_redir, mismatch_api]):
+            self.assertEqual(checker.probe(sdu_url, '长江大学2026年人才招聘'), 'detail_mismatch')
 
     def test_repairs_only_the_web_address_and_keeps_spa_routes(self):
         self.assertEqual(destination('https://zhaopin.sinotruk.com:8009（电脑端'), 'https://zhaopin.sinotruk.com:8009')

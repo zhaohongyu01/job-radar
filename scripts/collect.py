@@ -1237,10 +1237,48 @@ def _persist_sdei_session(school=None, evict=False):
             pass
 
 
+_sdei_run_code_500_ids: set[str] = set()
+
+
+def sdei_position_edit_id(url):
+    match = re.search(r'/school/companyissueinfo/edit1/(\d+)(?:$|[?#])', str(url or ''))
+    return match.group(1) if match else None
+
+
+def _load_sdei_code_500_ids(session_dir):
+    if not session_dir:
+        return set()
+    path = Path(session_dir) / 'sdei_code_500.json'
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        ids = data.get('ids') if isinstance(data, dict) else []
+        return {str(v) for v in ids if isinstance(v, (str, int)) and str(v).isdigit()}
+    except Exception:
+        return set()
+
+
+def _record_sdei_code_500_id(url):
+    edit_id = sdei_position_edit_id(url)
+    if not edit_id:
+        return
+    with _sdei_session_lock:
+        _sdei_run_code_500_ids.add(edit_id)
+        if _sdei_session_dir:
+            try:
+                _sdei_session_dir.mkdir(parents=True, exist_ok=True)
+                merged = _load_sdei_code_500_ids(_sdei_session_dir) | _sdei_run_code_500_ids
+                atomic_json(_sdei_session_dir / 'sdei_code_500.json', {'ids': sorted(merged)}, pretty=False)
+            except Exception:
+                pass
+
+
 def configure_sdei_session_dir(path):
     """Enable run-scoped shared SDEI cookie & warm-school persistence across worker subprocesses."""
     global COOKIE_JAR, OPENER, _sdei_session_dir
     _sdei_sessions.clear()
+    _sdei_run_code_500_ids.clear()
     if not path:
         _sdei_session_dir = None
         COOKIE_JAR = http.cookiejar.CookieJar()
@@ -1249,6 +1287,7 @@ def configure_sdei_session_dir(path):
     session_dir = Path(path).resolve()
     session_dir.mkdir(parents=True, exist_ok=True)
     _sdei_session_dir = session_dir
+    _sdei_run_code_500_ids.update(_load_sdei_code_500_ids(session_dir))
     cookies_path = session_dir / 'cookies.txt'
     jar = http.cookiejar.MozillaCookieJar(str(cookies_path))
     if cookies_path.exists():
@@ -2607,7 +2646,11 @@ def _sdei_listing_deadline_line(structured):
 
 def sdei_code_only_role(item):
     role = str((item.get('structured') or {}).get('jobsort2') or '').strip()
-    return bool(re.fullmatch(r'[A-Za-z]\d{3}|\d{5}', role))
+    if not role:
+        title = str(item.get('title') or '').strip()
+        if ' · ' in title:
+            role = title.rsplit(' · ', 1)[-1].strip()
+    return bool(re.fullmatch(r'[A-Za-z]\d{3,4}|\d{5,6}', role))
 
 
 def parse_sdei_position_detail(html, item, source):
@@ -5249,6 +5292,8 @@ def run(args):
     sdei_session_dir = getattr(args, 'sdei_session_dir', '') or ''
     if sdei_session_dir or _sdei_session_dir is not None:
         configure_sdei_session_dir(sdei_session_dir)
+    else:
+        _sdei_run_code_500_ids.clear()
     public_dir=Path(getattr(args,'public_dir','') or (ROOT/'public')).expanduser()
     public_dir.mkdir(parents=True,exist_ok=True)
     path=data_dir/'state.json'
@@ -6205,8 +6250,20 @@ def run(args):
                         expired_pruned_urls.add(item['url'])
                     status['detail_expired'] = status.get('detail_expired', 0) + 1
                     return False
+                system_error = isinstance(error, SdeiDetailSystemError)
+                code_only_500 = system_error and source.get('adapter') == 'sdei' and sdei_code_only_role(item)
                 if not item.get('is_probe'):
-                    defer_detail(item, dt.datetime.now(TZ), error)
+                    defer_detail(item, dt.datetime.now(TZ), error, code_only=code_only_500)
+                if code_only_500 and not item.get('is_probe'):
+                    _record_sdei_code_500_id(item.get('url'))
+                    if int(item.get('detail_failures') or 0) >= 2:
+                        absent = item['url'] not in inventory_urls
+                        if absent and status['pages'] and int(item.get('detail_failures') or 0) >= 3:
+                            queued_by_url.pop(item['url'], None)
+                            if item.get('url') in prior_pending_urls:
+                                expired_pruned_urls.add(item['url'])
+                        status['unavailable_details'] = status.get('unavailable_details', 0) + 1
+                        return False
                 # A missing *known* URL invalidates the link, not the recruitment itself.
                 # Retain its facts and retry queue; transport failures do not hide it.
                 old = previous['jobs'].get(item_id(item))
@@ -6258,7 +6315,6 @@ def run(args):
                 # detail always returns code=500. Isolate those rows, but keep the
                 # circuit breaker for failures across ordinary named positions.
                 absent = item['url'] not in inventory_urls
-                system_error = isinstance(error, SdeiDetailSystemError)
                 if system_error and absent and status['pages'] and int(item.get('detail_failures') or 0) >= 3:
                     queued_by_url.pop(item['url'], None)
                     if item.get('url') in prior_pending_urls:
@@ -6359,6 +6415,36 @@ def run(args):
                                 'inventory_ids':sorted(inventory_ids),
                                 'expired_pruned_urls':sorted(expired_pruned_urls),
                                 'cache_dequeued_urls':sorted(cache_dequeued_urls)})
+                remaining = still_remaining
+
+            if (
+                source.get('adapter') == 'sdei'
+                and source.get('channel') == 'positions'
+                and _sdei_run_code_500_ids
+                and remaining
+            ):
+                still_remaining = []
+                deferred_now = dt.datetime.now(TZ)
+                for item in remaining:
+                    if (
+                        not item.get('is_probe')
+                        and sdei_code_only_role(item)
+                        and sdei_position_edit_id(item.get('url')) in _sdei_run_code_500_ids
+                    ):
+                        defer_detail(
+                            item,
+                            deferred_now,
+                            SdeiDetailSystemError('同批次已确认纯代码岗位详情返回系统错误（code=500），延后复核'),
+                            code_only=True,
+                        )
+                        if item['url'] not in inventory_urls and status['pages'] and int(item.get('detail_failures') or 0) >= 3:
+                            queued_by_url.pop(item['url'], None)
+                            if item.get('url') in prior_pending_urls:
+                                expired_pruned_urls.add(item['url'])
+                        status['unavailable_details'] = status.get('unavailable_details', 0) + 1
+                        status['detail_skipped'] = status.get('detail_skipped', 0) + 1
+                        continue
+                    still_remaining.append(item)
                 remaining = still_remaining
 
             # Keep at most two futures in flight.  Submitting all 99 detail

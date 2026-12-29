@@ -3231,5 +3231,114 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '88/89'):
                 next(pages)
 
+    def test_sdei_code_only_500_isolated_with_extended_backoff_and_shared_across_schools(self):
+        from types import SimpleNamespace
+        from collection_plan import defer_detail
+
+        self.assertTrue(c.sdei_code_only_role({'structured': {'jobsort2': '220001'}}))
+        self.assertTrue(c.sdei_code_only_role({'title': '青岛张百川智能科技有限公司 · 220001', 'structured': {}}))
+        self.assertFalse(c.sdei_code_only_role({'title': '无锡深南电路有限公司 · Java 开发工程师', 'structured': {'jobsort2': 'Java 开发工程师'}}))
+
+        now = dt.datetime(2026, 12, 29, 10, 0, tzinfo=c.TZ)
+        code_item = {'url': 'https://school.gxjy.sdei.edu.cn/ldu/school/companyissueinfo/edit1/62556'}
+        defer_detail(code_item, now, c.SdeiDetailSystemError('500'), code_only=True)
+        self.assertEqual(code_item['detail_retry_after'], (now + dt.timedelta(hours=24)).isoformat(timespec='seconds'))
+        defer_detail(code_item, now, c.SdeiDetailSystemError('500'), code_only=True)
+        self.assertEqual(code_item['detail_retry_after'], (now + dt.timedelta(hours=144)).isoformat(timespec='seconds'))
+        defer_detail(code_item, now, c.SdeiDetailSystemError('500'), code_only=True)
+        self.assertEqual(code_item['detail_retry_after'], (now + dt.timedelta(hours=168)).isoformat(timespec='seconds'))
+
+        named_item = {'url': 'https://school.gxjy.sdei.edu.cn/ldu/school/companyissueinfo/edit1/60864'}
+        defer_detail(named_item, now, c.SdeiDetailSystemError('500'), code_only=False)
+        defer_detail(named_item, now, c.SdeiDetailSystemError('500'), code_only=False)
+        self.assertEqual(named_item['detail_retry_after'], (now + dt.timedelta(hours=48)).isoformat(timespec='seconds'))
+
+        # Cross-school run sharing via sdei_session_dir: 1st school confirms code=500 once (status ok),
+        # 2nd school skips HTTP detail fetch entirely; named role 500 still marks partial.
+        with TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            session_dir = tmp_path / 'sdei_sess'
+            detail_calls = []
+
+            def fake_sdei_list(source, page, page_size=20):
+                school = source['school']
+                rows = [{
+                    'url': f'https://school.gxjy.sdei.edu.cn/{school}/school/companyissueinfo/edit1/62556',
+                    'title': '禹王投资 · B023',
+                    'published_at': '2026-12-26',
+                    'kind': '具体岗位',
+                    'structured': {'jobsort2': 'B023', 'dwmc': '禹王投资'},
+                }]
+                if school == 'qdu':
+                    rows.append({
+                        'url': f'https://school.gxjy.sdei.edu.cn/{school}/school/companyissueinfo/edit1/60864',
+                        'title': '深南电路 · Java 开发工程师',
+                        'published_at': '2026-12-26',
+                        'kind': '具体岗位',
+                        'structured': {'jobsort2': 'Java 开发工程师', 'dwmc': '深南电路'},
+                    })
+                return rows, 1
+
+            def fake_fetch(url, *args, **kwargs):
+                detail_calls.append(url)
+                return '{"msg":null,"code":500}'
+
+            def run_one(source_id):
+                d_dir = tmp_path / source_id
+                p_dir = tmp_path / (source_id + '_pub')
+                args = SimpleNamespace(
+                    data_dir=str(d_dir), public_dir=str(p_dir), sources=source_id, source_pack='',
+                    pages=1, days=60, refresh_hours=12, probe_budget=0, head_only=False,
+                    drain_queue_only=False, deep_scan=False, sdei_group=None,
+                    sdei_session_dir=str(session_dir), sdei_reuse_cache='',
+                    nankai_area='', detail_timeout=4, detail_retries=0, detail_failure_limit=6,
+                    source_budget=60, no_public=True,
+                )
+                with patch.object(c, 'sdei_list', side_effect=fake_sdei_list), \
+                     patch.object(c, 'fetch', side_effect=fake_fetch):
+                    c.run(args)
+                return json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
+
+            st1 = run_one('ldu-positions')
+            # First failure stays observable as partial while recording edit1/62556 for the run
+            self.assertEqual(st1['sources']['ldu-positions']['status'], 'partial')
+            self.assertEqual(len(st1['sources']['ldu-positions']['errors']), 1)
+            self.assertEqual(detail_calls, ['https://school.gxjy.sdei.edu.cn/ldu/school/companyissueinfo/edit1/62556'])
+
+            # Second school in the same run skips edit1/62556 with 0 HTTP calls; named role 60864 still marks partial
+            st2 = run_one('qdu-positions')
+            self.assertEqual(detail_calls, [
+                'https://school.gxjy.sdei.edu.cn/ldu/school/companyissueinfo/edit1/62556',
+                'https://school.gxjy.sdei.edu.cn/qdu/school/companyissueinfo/edit1/60864',
+            ])
+            self.assertEqual(st2['sources']['qdu-positions']['status'], 'partial')
+            self.assertEqual(len(st2['sources']['qdu-positions']['errors']), 1)
+            self.assertEqual(st2['sources']['qdu-positions']['unavailable_details'], 1)
+            self.assertGreaterEqual(st2['sources']['qdu-positions']['detail_skipped'], 1)
+
+            # Repeat failure on a fresh run (detail_failures >= 2) cools down and keeps source ok
+            ldu_state_path = tmp_path / 'ldu-positions' / 'state.json'
+            ldu_state = json.loads(ldu_state_path.read_text(encoding='utf-8'))
+            ldu_state['pending']['ldu-positions'][0]['detail_retry_after'] = '2020-01-01T00:00:00+08:00'
+            ldu_state_path.write_text(json.dumps(ldu_state, ensure_ascii=False), encoding='utf-8')
+            session_dir_2 = tmp_path / 'sdei_sess_2'
+            args_repeat = SimpleNamespace(
+                data_dir=str(tmp_path / 'ldu-positions'), public_dir=str(tmp_path / 'ldu-positions_pub'),
+                sources='ldu-positions', source_pack='', pages=1, days=60, refresh_hours=12,
+                probe_budget=0, head_only=False, drain_queue_only=False, deep_scan=False,
+                sdei_group=None, sdei_session_dir=str(session_dir_2), sdei_reuse_cache='',
+                nankai_area='', detail_timeout=4, detail_retries=0, detail_failure_limit=6,
+                source_budget=60, no_public=True,
+            )
+            with patch.object(c, 'sdei_list', side_effect=fake_sdei_list), \
+                 patch.object(c, 'fetch', side_effect=fake_fetch):
+                c.run(args_repeat)
+            st1_repeat = json.loads(ldu_state_path.read_text(encoding='utf-8'))
+            self.assertEqual(st1_repeat['sources']['ldu-positions']['status'], 'ok')
+            self.assertEqual(st1_repeat['sources']['ldu-positions']['errors'], [])
+            self.assertEqual(st1_repeat['sources']['ldu-positions']['unavailable_details'], 1)
+            self.assertEqual(st1_repeat['pending']['ldu-positions'][0]['detail_failures'], 2)
+            c.configure_sdei_session_dir(None)
+
 
 if __name__=='__main__': unittest.main()

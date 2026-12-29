@@ -34,7 +34,9 @@ def diagnose(status, body):
     text = re.sub(r'(?s)<!--.*?-->', '', body)
     text = re.sub(r'(?is)<(script|style|head)\b.*?</\1>', '', text)
     text = ' '.join(unescape(re.sub('<[^>]+>', ' ', text)).split())
-    if re.search(r'请先登录|安全验证|验证码|访问受限|access denied|sign in to continue|请完成验证|环境异常|扫码登录|请求已被阻断|请求可能存在威胁|已被拦截', text[:350], re.I):
+    if re.search(r'安全验证|验证码|访问受限|access denied|请完成验证|环境异常|请求已被阻断|请求可能存在威胁|已被拦截', text[:350], re.I):
+        return 'restricted'
+    if len(text) < 500 and re.search(r'请先登录|sign in to continue|扫码登录', text[:350], re.I):
         return 'restricted'
     if re.match(r'^(?:操作失败[!！]?\s*)?(?:该|本)?(?:信息|公告|职位|岗位|页面)已过期', text):
         return 'missing'
@@ -89,8 +91,57 @@ def fetch_page(url, *, form=None):
 _CUSTOM_ZHIYE_HOSTS = {'jobs.hisense.com', 'zhaopin.ccccltd.cn', 'zhaopin.xdf.cn'}
 
 
+def _normalize_title(text):
+    return ''.join(text.split()).casefold() if isinstance(text, str) else ''
+
+
+def _sdu_detail_target(url):
+    parsed = urlsplit(url)
+    if parsed.scheme != 'https' or parsed.hostname != 'jobcareer.sdu.edu.cn':
+        return None
+    query = parse_qs(parsed.query)
+    path = parsed.path
+    modcode = query.get('modcode', [''])[0]
+    if 'recruitmentFair' in path or 'recruitmentFairId' in query or modcode == 'jygl_xjhxxck':
+        controller, key = 'recruitmentFair', 'recruitmentFairId'
+    elif 'recruitmentinfo' in path or 'recruitmentId' in query or modcode == 'jygl_zpxxck':
+        controller, key = 'recruitmentinfo', 'recruitmentId'
+    else:
+        return None
+    rec_id = next((query[k][0] for k in (key, 'positionDetailId', 'id') if query.get(k)), '')
+    if not rec_id or not re.fullmatch(r'[A-Za-z0-9_-]{6,64}', rec_id):
+        return None
+    return controller, key, rec_id
+
+
 def check_dynamic_detail(url, title):
     parsed = urlsplit(url)
+    sdu = _sdu_detail_target(url)
+    if sdu:
+        controller, key, rec_id = sdu
+        endpoint = f'https://jobcareer.sdu.edu.cn/f/{controller}/ajax_show'
+        status, body, reason = fetch_page(endpoint, form={key: rec_id})
+        if status != 200:
+            return reason if not status else diagnose(status, body)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return 'dynamic'
+        if not isinstance(payload, dict):
+            return 'detail_unconfirmed'
+        if payload.get('state') != 1:
+            msg = str(payload.get('msg') or '')
+            return 'missing' if ('不存在' in msg or '审核不通过' in msg) else 'detail_unconfirmed'
+        detail = (payload.get('object') or {}).get(controller)
+        if not isinstance(detail, dict) or not detail.get('title'):
+            return 'detail_unconfirmed'
+        norm_detail = _normalize_title(detail.get('title'))
+        norm_title = _normalize_title(title)
+        if norm_title and norm_detail != norm_title and not (
+            len(norm_title) >= 6 and (norm_title in norm_detail or norm_detail in norm_title)
+        ):
+            return 'detail_mismatch'
+        return 'official_detail'
     if parsed.scheme == 'https' and parsed.hostname in ('goertek.hotjob.cn', 'whchem.hotjob.cn'):
         path = re.fullmatch(r'/(SU[0-9a-f]{24})/pb/posDetail\.html', parsed.path, re.I)
         query = parse_qs(parsed.query)
@@ -108,9 +159,11 @@ def check_dynamic_detail(url, title):
         detail = payload.get('data') if isinstance(payload, dict) else None
         if not isinstance(detail, dict) or not detail.get('postName') or not title:
             return 'detail_unconfirmed'
-        if detail.get('postId') != post_id or ''.join(detail['postName'].split()) != ''.join(title.split()):
+        if detail.get('postId') != post_id or _normalize_title(detail['postName']) != _normalize_title(title):
             return 'detail_mismatch'
-        if str(detail.get('recruitType')) != '1' or detail.get('showDeliverButton') is False:
+        show_deliver = detail.get('showDeliverButton')
+        deliver_disabled = show_deliver is not None and str(show_deliver).strip().lower() in ('false', '0')
+        if str(detail.get('recruitType')) != '1' or deliver_disabled:
             return 'detail_unconfirmed'
         return 'official_detail'
     # This is the public read-only request made by the Zhiye job detail page.
@@ -132,10 +185,7 @@ def check_dynamic_detail(url, title):
     if not isinstance(detail, dict) or payload.get('Code') != 200 or detail.get('Status') != 1:
         return 'detail_unconfirmed'
 
-    def normalize(text):
-        return ''.join(text.split()).casefold() if isinstance(text, str) else ''
-
-    if normalize(detail.get('Id')) != normalize(jid) or normalize(detail.get('JobAdName')) != normalize(title):
+    if _normalize_title(detail.get('Id')) != _normalize_title(jid) or _normalize_title(detail.get('JobAdName')) != _normalize_title(title):
         return 'detail_mismatch'
     return 'official_detail'
 
@@ -152,8 +202,15 @@ def probe(url, title=''):
             return 'restricted'
         if urlsplit(url).scheme == 'https' and urlsplit(target).scheme != 'https':
             return 'redirect'
-        # Only follow canonical redirects that preserve the listing path and parameters.
         original, final = urlsplit(url), urlsplit(target)
+        # SDU legacy/controller URLs redirect on-host to the static SPA form shell
+        # (or to '/' when a record has been removed or rejected).
+        if _sdu_detail_target(url):
+            if final.path in ('/frontpage/sdu/html/recruitmentinfoForm.html', '/frontpage/sdu/html/recruitmentFairForm.html'):
+                return check_dynamic_detail(url, title) or 'redirect'
+            if final.path == '/' and check_dynamic_detail(url, title) == 'missing':
+                return 'missing'
+        # Only follow canonical redirects that preserve the listing path and parameters.
         if (final.path.rstrip('/'), final.query) != (original.path.rstrip('/'), original.query):
             return 'redirect'
         status, body, reason = fetch_page(target)

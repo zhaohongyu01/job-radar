@@ -176,13 +176,20 @@ def _safe_brand_stems(names):
     return aliases
 
 
+_JOB_BOARD_BRANDS = {
+    '58', '58同城', '58集团', 'boss直聘', '智联', '智联招聘',
+    '猎聘', '前程无忧', '51job', '牛客', '牛客网',
+}
+
+
 def indirect_employer(title, names):
     """A job board, client or supplier named in a headline need not be the employer."""
-    if re.search(r'(?:58同城|BOSS直聘|智联招聘|猎聘|前程无忧|牛客)(?:上)?(?:找到|投递|应聘|找的)', title, re.I):
-        return True
     brands = _safe_brand_stems(names)
     for name in names:
         brands.extend(EXPERIENCE_ALIASES.get(name, ()))
+    board_brands = [brand for brand in brands if brand.lower() in _JOB_BOARD_BRANDS]
+    if any(re.search(re.escape(brand) + r'(?:上)?(?:找到|投递|应聘|找的)', title, re.I) for brand in board_brands):
+        return True
     return any(re.search(re.escape(brand) + r'(?:云)?(?:的)?(?:客户公司|供应商|外包公司|外包商|外包岗|外包员工|合作方)', title, re.I)
                for brand in brands)
 

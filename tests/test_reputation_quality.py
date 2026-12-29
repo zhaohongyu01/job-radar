@@ -13,6 +13,8 @@ class QualityTests(unittest.TestCase):
                             ('在大华的供应商工作体验', '大华股份')]:
             self.assertEqual(c.attribution_for(title, '我在这里工作了一年。', [name]), 'uncertain')
         self.assertEqual(c.attribution_for('58同城职场体验', '我在这里工作了一年。', ['58集团']), 'target')
+        self.assertEqual(c.attribution_for('在牛客上投递的美团实习体验', '我在美团实习了三个月。', ['美团']), 'target')
+        self.assertEqual(c.attribution_for('在58同城找到的美团实习体验', '我在美团实习了三个月。', ['美团']), 'target')
 
     def moment_document(self, **changes):
         state = c.extract_state(document())

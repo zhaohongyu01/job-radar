@@ -228,7 +228,15 @@ def probe(url, title=''):
     return result
 
 
+_TRANSIENT_REASONS = frozenset({'timeout', 'network'})
+
+
 def next_check(result, previous, now):
+    if (result in _TRANSIENT_REASONS
+            and previous.get('status') in ('ok', 'suspect', 'broken')
+            and previous.get('at')):
+        # Preserve prior conclusive verification without extending its age.
+        return dict(previous)
     status = 'ok' if result in ('ok', 'official_detail') else 'unknown'
     if result == 'source_expired':
         status = 'broken'
@@ -239,7 +247,12 @@ def next_check(result, previous, now):
     return {'status': status, 'reason': result, 'at': now.isoformat(timespec='seconds')}
 
 
-def audit(jobs, cache, now, limit):
+def _iso_day(value):
+    text = str(value or '').strip()[:10]
+    return text if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', text) else ''
+
+
+def select_targets(jobs, cache, now, limit):
     targets = {}
     today = now.date().isoformat()
     for job in jobs:
@@ -251,51 +264,142 @@ def audit(jobs, cache, now, limit):
             continue
         url = (destination(job.get('application_url')) or destination(job.get('source_url'))
                or destination(job.get('recruitment_lookup_url')))
-        if url:
-            targets.setdefault(link_key(url), (url, job['source_id'], job['id'], job.get('title')))
-    cache = {k: v for k, v in cache.items() if k in targets}
+        if not url:
+            continue
+        key = link_key(url)
+        pub_day = _iso_day(job.get('published_at'))
+        deadline_day = _iso_day(job.get('deadline'))
+        existing = targets.get(key)
+        if existing is None:
+            targets[key] = [url, job['source_id'], job['id'], job.get('title'), pub_day, deadline_day]
+        else:
+            if pub_day and (not existing[4] or pub_day > existing[4]):
+                existing[4] = pub_day
+            if deadline_day and (not existing[5] or deadline_day < existing[5]):
+                existing[5] = deadline_day
+    pruned_cache = {k: v for k, v in cache.items() if k in targets}
     due = []
     for key in targets:
-        old = cache.get(key, {})
+        old = pruned_cache.get(key, {})
         age = now - dt.datetime.fromisoformat(old['at']) if old else None
-        hours = {'suspect': 6, 'broken': 24, 'unknown': 48, 'ok': 144}.get(old.get('status'), 0)
+        if old.get('status') == 'unknown' and old.get('reason') in _TRANSIENT_REASONS:
+            hours = 2
+        else:
+            hours = {'suspect': 6, 'broken': 24, 'unknown': 48, 'ok': 144}.get(old.get('status'), 0)
         if age is None or age >= dt.timedelta(hours=hours):
             due.append(key)
-    # Recheck failures first. Reserve part of each run for older, still active listings.
-    failures = [k for k in due if cache.get(k, {}).get('status') in ('suspect', 'broken')]
-    recent = [k for k in due if k not in cache]
-    revisit = sorted((k for k in due if k in cache and cache[k]['status'] in ('unknown', 'ok')),
-                     key=lambda k: cache[k]['at'])
-    due = dict.fromkeys(failures[:max(1, limit // 4)] + revisit[:limit // 4]
-                        + recent[:limit // 2] + sorted(recent) + revisit + failures)
+
+    recent_pub_cutoff = (now.date() - dt.timedelta(days=2)).isoformat()
+    soon_deadline_cutoff = (now.date() + dt.timedelta(days=7)).isoformat()
+
+    def recent_priority(key):
+        pub_day, deadline_day = targets[key][4], targets[key][5]
+        is_new = bool(pub_day and pub_day >= recent_pub_cutoff)
+        is_urgent = bool(deadline_day and today <= deadline_day <= soon_deadline_cutoff)
+        tier = 0 if is_new else 1 if is_urgent else 2
+        pub_rank = -int(pub_day.replace('-', '')) if pub_day else 0
+        dl_rank = int(deadline_day.replace('-', '')) if deadline_day else 99999999
+        return (tier, dl_rank if tier == 1 else pub_rank, pub_rank, key)
+
+    failures = sorted((k for k in due if pruned_cache.get(k, {}).get('status') in ('suspect', 'broken')),
+                      key=lambda k: pruned_cache[k]['at'])
+    timeouts = sorted((k for k in due if pruned_cache.get(k, {}).get('status') == 'unknown'
+                       and pruned_cache.get(k, {}).get('reason') in _TRANSIENT_REASONS),
+                      key=lambda k: pruned_cache[k]['at'])
+    revisit = sorted((k for k in due if k in pruned_cache and pruned_cache[k]['status'] in ('unknown', 'ok')
+                      and not (pruned_cache[k]['status'] == 'unknown'
+                               and pruned_cache[k].get('reason') in _TRANSIENT_REASONS)),
+                     key=lambda k: pruned_cache[k]['at'])
+    recent = sorted((k for k in due if k not in pruned_cache), key=recent_priority)
+
+    # Recheck failures and prior timeouts first, then newest/soon-expiring listings and oldest revisits.
+    ordered = dict.fromkeys(
+        failures[:max(1, limit // 4)]
+        + timeouts[:max(1, limit // 2)]
+        + revisit[:max(1, limit // 4)]
+        + recent[:limit // 2]
+        + timeouts
+        + recent
+        + revisit
+        + failures
+    )
     by_host = defaultdict(list)
-    selected = 0
-    for key in due:
-        host = urlsplit(targets[key][0]).hostname
+    selected_items = []
+    for key in ordered:
+        url, source, jid, title, _, _ = targets[key]
+        host = urlsplit(url).hostname
         if len(by_host[host]) >= 8:
             continue
         by_host[host].append(key)
-        selected += 1
-        if selected >= limit:
+        selected_items.append({'key': key, 'url': url, 'source': source, 'job_id': jid, 'title': title or ''})
+        if len(selected_items) >= limit:
             break
+    return selected_items, pruned_cache, len(targets)
 
-    def check_host(keys):
+
+def run_plan(selected_items, cache, now):
+    cache = dict(cache)
+    by_host = defaultdict(list)
+    for item in selected_items:
+        by_host[urlsplit(item['url']).hostname].append(item)
+
+    def check_host(items):
         batch = []
-        for key in keys:
+        for item in items:
             if batch:
                 time.sleep(0.6)
-            url, source, jid, title = targets[key]
-            result = next_check(probe(url, title), cache.get(key, {}), now)
-            batch.append((key, result, source, jid))
+            raw_reason = probe(item['url'], item.get('title', ''))
+            previous = cache.get(item['key'], {})
+            next_entry = next_check(raw_reason, previous, now)
+            batch.append((item, raw_reason, previous, next_entry))
         return batch
 
-    report = []
+    outcomes = []
     with ThreadPoolExecutor(max_workers=6) as pool:
         for batch in pool.map(check_host, by_host.values()):
-            for key, result, source, jid in batch:
-                cache[key] = result
-                report.append(dict(result, source=source, job_id=jid))
-    return cache, report, len(targets)
+            outcomes.extend(batch)
+
+    transient_count = sum(1 for _, raw_reason, _, _ in outcomes if raw_reason in _TRANSIENT_REASONS)
+    mass_timeout = bool(outcomes) and transient_count * 2 >= len(outcomes)
+    now_iso = now.isoformat(timespec='seconds')
+    report = []
+    for item, raw_reason, previous, next_entry in outcomes:
+        key = item['key']
+        is_transient = raw_reason in _TRANSIENT_REASONS
+        preserved = (is_transient and previous.get('status') in ('ok', 'suspect', 'broken')
+                     and bool(previous.get('at')))
+        if is_transient and mass_timeout:
+            entry_for_report = {
+                'status': 'unknown',
+                'reason': raw_reason,
+                'at': now_iso,
+                'source': item['source'],
+                'job_id': item['job_id'],
+                'cache_skipped': True,
+            }
+            if preserved:
+                entry_for_report['preserved_status'] = previous['status']
+            report.append(entry_for_report)
+            continue
+        cache[key] = next_entry
+        if preserved:
+            report.append({
+                'status': 'unknown',
+                'reason': raw_reason,
+                'at': now_iso,
+                'source': item['source'],
+                'job_id': item['job_id'],
+                'preserved_status': previous['status'],
+            })
+        else:
+            report.append(dict(next_entry, source=item['source'], job_id=item['job_id']))
+    return cache, report, mass_timeout
+
+
+def audit(jobs, cache, now, limit):
+    selected_items, pruned_cache, total = select_targets(jobs, cache, now, limit)
+    updated_cache, report, _ = run_plan(selected_items, pruned_cache, now)
+    return updated_cache, report, total
 
 
 if __name__ == '__main__':
@@ -303,10 +407,31 @@ if __name__ == '__main__':
     parser.add_argument('--site', default='https://sites-project.job-radar.workers.dev')
     parser.add_argument('--cache', type=Path, default=Path('data/link-checks.json'))
     parser.add_argument('--limit', type=int, default=180)
+    parser.add_argument('--prepare-plan', type=Path, default=None)
+    parser.add_argument('--plan', type=Path, default=None)
     args = parser.parse_args()
-    snapshot = load_snapshot(args.site)
     old = json.loads(args.cache.read_text(encoding='utf8')) if args.cache.exists() else {}
-    cache, report, total = audit(snapshot['jobs'], old, dt.datetime.now(TZ), args.limit)
+    now = dt.datetime.now(TZ)
+    if args.prepare_plan:
+        snapshot = load_snapshot(args.site)
+        selected_items, pruned_cache, total = select_targets(snapshot['jobs'], old, now, args.limit)
+        args.cache.parent.mkdir(parents=True, exist_ok=True)
+        args.cache.write_text(json.dumps(pruned_cache, separators=(',', ':')), encoding='utf8')
+        args.prepare_plan.parent.mkdir(parents=True, exist_ok=True)
+        args.prepare_plan.write_text(
+            json.dumps({'total': total, 'items': selected_items}, ensure_ascii=False, separators=(',', ':')),
+            encoding='utf8',
+        )
+        print(f'Prepared {len(selected_items)} link checks from {total} deduplicated targets.')
+        raise SystemExit(0)
+    if args.plan:
+        plan_data = json.loads(args.plan.read_text(encoding='utf8'))
+        total = int(plan_data.get('total') or 0)
+        cache, report, mass_timeout = run_plan(plan_data.get('items') or [], old, now)
+    else:
+        snapshot = load_snapshot(args.site)
+        selected_items, pruned_cache, total = select_targets(snapshot['jobs'], old, now, args.limit)
+        cache, report, mass_timeout = run_plan(selected_items, pruned_cache, now)
     args.cache.parent.mkdir(parents=True, exist_ok=True)
     args.cache.write_text(json.dumps(cache, separators=(',', ':')), encoding='utf8')
     args.cache.with_name('link-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf8')
@@ -318,10 +443,14 @@ if __name__ == '__main__':
               'http_error': '服务异常', 'detail_mismatch': '岗位信息不一致', 'detail_unconfirmed': '岗位状态待核实'}
     reasons = Counter(labels.get(r['reason'], r['reason']) for r in report if r['status'] == 'unknown')
     matched = sum(r['reason'] == 'official_detail' for r in report)
+    skipped_note = ''
+    if mass_timeout:
+        transient_n = sum(r.get('reason') in _TRANSIENT_REASONS for r in report)
+        skipped_note = f'\n\n> 出口异常保护：本轮网络超时占比过高（{transient_n}/{len(report)}），已跳过写入超时缓存，正常核验与历史结论均已保留。\n'
     summary = (f"## 岗位入口抽检\n\n去重入口 {total} 个，本次检查 {len(report)} 个。页面有内容 {counts['ok'] - matched}，官网岗位编号与名称匹配 {matched}，"
                f"疑似失效 {counts['suspect']}，确认失效 {counts['broken']}，暂无法判断 {counts['unknown']}。\n\n"
                + '待确认原因 ' + ('、'.join(f'{s} {n}' for s, n in reasons.most_common()) or '无') + '\n\n'
-               + '异常来源 ' + ('、'.join(f'{s} {n}' for s, n in issues.most_common()) or '无') + '\n')
+               + '异常来源 ' + ('、'.join(f'{s} {n}' for s, n in issues.most_common()) or '无') + skipped_note + '\n')
     print(summary)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf8') as handle:

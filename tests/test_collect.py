@@ -3315,6 +3315,31 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(len(st2['sources']['qdu-positions']['errors']), 1)
             self.assertEqual(st2['sources']['qdu-positions']['unavailable_details'], 1)
             self.assertGreaterEqual(st2['sources']['qdu-positions']['detail_skipped'], 1)
+            qdu_skipped = next(i for i in st2['pending']['qdu-positions'] if i['url'].endswith('/62556'))
+            self.assertEqual(qdu_skipped.get('detail_failures', 0), 0)
+            self.assertIn('detail_retry_after', qdu_skipped)
+
+            # Repeated cross-school skips never increment detail_failures or prune an absent item
+            qdu_state_path = tmp_path / 'qdu-positions' / 'state.json'
+            for _ in range(3):
+                qdu_state = json.loads(qdu_state_path.read_text(encoding='utf-8'))
+                for pending_row in qdu_state['pending']['qdu-positions']:
+                    if pending_row['url'].endswith('/62556'):
+                        pending_row['detail_retry_after'] = '2020-01-01T00:00:00+08:00'
+                qdu_state_path.write_text(json.dumps(qdu_state, ensure_ascii=False), encoding='utf-8')
+                with patch.object(c, 'sdei_list', return_value=([], 1)), \
+                     patch.object(c, 'fetch', side_effect=fake_fetch):
+                    c.run(SimpleNamespace(
+                        data_dir=str(tmp_path / 'qdu-positions'), public_dir=str(tmp_path / 'qdu-positions_pub'),
+                        sources='qdu-positions', source_pack='', pages=1, days=60, refresh_hours=12,
+                        probe_budget=0, head_only=False, drain_queue_only=False, deep_scan=False,
+                        sdei_group=None, sdei_session_dir=str(session_dir), sdei_reuse_cache='',
+                        nankai_area='', detail_timeout=4, detail_retries=0, detail_failure_limit=6,
+                        source_budget=60, no_public=True,
+                    ))
+            st2_after = json.loads(qdu_state_path.read_text(encoding='utf-8'))
+            qdu_skipped_after = next(i for i in st2_after['pending']['qdu-positions'] if i['url'].endswith('/62556'))
+            self.assertEqual(qdu_skipped_after.get('detail_failures', 0), 0)
 
             # Repeat failure on a fresh run (detail_failures >= 2) cools down and keeps source ok
             ldu_state_path = tmp_path / 'ldu-positions' / 'state.json'

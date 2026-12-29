@@ -6431,16 +6431,9 @@ def run(args):
                         and sdei_code_only_role(item)
                         and sdei_position_edit_id(item.get('url')) in _sdei_run_code_500_ids
                     ):
-                        defer_detail(
-                            item,
-                            deferred_now,
-                            SdeiDetailSystemError('同批次已确认纯代码岗位详情返回系统错误（code=500），延后复核'),
-                            code_only=True,
-                        )
-                        if item['url'] not in inventory_urls and status['pages'] and int(item.get('detail_failures') or 0) >= 3:
-                            queued_by_url.pop(item['url'], None)
-                            if item.get('url') in prior_pending_urls:
-                                expired_pruned_urls.add(item['url'])
+                        # Cross-school skip only defers recheck; never count a
+                        # skipped item as a local failure or prune it from pending.
+                        item['detail_retry_after'] = (deferred_now + dt.timedelta(hours=24)).isoformat(timespec='seconds')
                         status['unavailable_details'] = status.get('unavailable_details', 0) + 1
                         status['detail_skipped'] = status.get('detail_skipped', 0) + 1
                         continue

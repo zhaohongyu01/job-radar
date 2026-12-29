@@ -3,6 +3,7 @@ name: Job Link Checks
 on:
   workflow_dispatch:
   schedule:
+    # 北京时间 09:37 / 21:37，与 NAS 采集（04:17 / 13:17）错峰运行
     - cron: '37 1,13 * * *'
 
 permissions:
@@ -13,9 +14,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,12 +29,73 @@ jobs:
           path: data/link-checks.json
           key: job-link-checks-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: job-link-checks-v1-
-      - run: python scripts/audit_job_links.py
-      - uses: actions/cache/save@v6
+      - name: Prepare prioritized link check plan on cloud
+        run: python scripts/audit_job_links.py --prepare-plan data/link-plan.json --cache data/link-checks.json
+      - name: Upload link check inputs for NAS
+        uses: actions/upload-artifact@v7
+        with:
+          name: link-check-input
+          path: |
+            data/link-plan.json
+            data/link-checks.json
+          retention-days: 2
+
+  check:
+    needs: [prepare]
+    runs-on: [self-hosted, linux, job-radar-nas]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download link check inputs
+        id: input_download
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@v8
+        with:
+          name: link-check-input
+          path: data
+      - name: Retry link check input download
+        if: ${{ steps.input_download.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v8
+        with:
+          name: link-check-input
+          path: data
+      - name: Probe domestic recruitment links directly on NAS
+        env:
+          NO_PROXY: '*'
+        run: |
+          export no_proxy="$NO_PROXY"
+          python3 scripts/audit_job_links.py --plan data/link-plan.json --cache data/link-checks.json
+      - name: Upload link check results for cloud cache save
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v7
+        with:
+          name: link-check-output
+          path: |
+            data/link-checks.json
+            data/link-report.json
+          retention-days: 2
+
+  save-cache:
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download link check results
+        uses: actions/download-artifact@v8
+        with:
+          name: link-check-output
+          path: data
+      - name: Save link check cache on cloud (cache.tzst compatible)
+        uses: actions/cache/save@v6
         with:
           path: data/link-checks.json
           key: job-link-checks-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-artifact@v7
+      - name: Upload link report artifact
+        uses: actions/upload-artifact@v7
         with:
           name: link-report
           path: data/link-report.json

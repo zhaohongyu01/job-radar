@@ -147,3 +147,57 @@ class JobLinkTests(unittest.TestCase):
         rows[0]['source_url'] += '/new'
         apply_checks(rows, cache, stamp)
         self.assertNotIn('link_check', rows[0])
+
+    def test_timeout_preserves_conclusive_status_and_mass_timeout_skips_cache_write(self):
+        now = dt.datetime(2026, 12, 29, 14, 0, tzinfo=checker.TZ)
+        old_at = (now - dt.timedelta(days=2)).isoformat(timespec='seconds')
+        broken_prev = {'status': 'broken', 'reason': 'source_expired', 'at': old_at}
+        ok_prev = {'status': 'ok', 'reason': 'official_detail', 'at': old_at}
+        # Single timeout must not overwrite prior conclusive status or extend its timestamp.
+        self.assertEqual(checker.next_check('timeout', broken_prev, now), broken_prev)
+        self.assertEqual(checker.next_check('network', ok_prev, now), ok_prev)
+
+        rows = [
+            {'id': 'b1', 'source_id': 'nankai', 'source_url': 'https://a.example.org/broken'},
+            {'id': 't1', 'source_id': 'sdu', 'source_url': 'https://b.example.org/new1'},
+            {'id': 't2', 'source_id': 'sdu', 'source_url': 'https://c.example.org/new2'},
+            {'id': 'ok1', 'source_id': 'goertek', 'source_url': 'https://d.example.org/good'},
+        ]
+        k_broken = links.link_key(rows[0]['source_url'])
+        k_t1 = links.link_key(rows[1]['source_url'])
+        k_t2 = links.link_key(rows[2]['source_url'])
+        k_ok = links.link_key(rows[3]['source_url'])
+        old_cache = {k_broken: dict(broken_prev)}
+
+        def fake_probe(url, title=''):
+            return 'ok' if url.endswith('/good') else 'timeout'
+
+        with patch.object(checker, 'probe', side_effect=fake_probe), patch.object(checker.time, 'sleep'):
+            plan, pruned, total = checker.select_targets(rows, old_cache, now, 10)
+            updated, report, mass_timeout = checker.run_plan(plan, pruned, now)
+        self.assertEqual(total, 4)
+        self.assertTrue(mass_timeout)
+        # Broken entry preserved untouched; new timeouts skipped from cache; ok entry saved.
+        self.assertEqual(updated[k_broken], broken_prev)
+        self.assertNotIn(k_t1, updated)
+        self.assertNotIn(k_t2, updated)
+        self.assertEqual(updated[k_ok]['status'], 'ok')
+        self.assertEqual(sum(1 for r in report if r.get('cache_skipped')), 3)
+
+    def test_priority_rechecks_recent_timeouts_and_favors_new_and_soon_deadline_jobs(self):
+        now = dt.datetime(2026, 12, 29, 14, 0, tzinfo=checker.TZ)
+        rows = [
+            {'id': 'old', 'source_id': 's', 'source_url': 'https://old.example.org/1', 'published_at': '2026-10-01'},
+            {'id': 'new', 'source_id': 's', 'source_url': 'https://new.example.org/2', 'published_at': '2026-12-29'},
+            {'id': 'soon', 'source_id': 's', 'source_url': 'https://soon.example.org/3', 'published_at': '2026-11-01', 'deadline': '2027-01-02'},
+            {'id': 'to', 'source_id': 's', 'source_url': 'https://to.example.org/4', 'published_at': '2026-11-10'},
+        ]
+        k_to = links.link_key(rows[3]['source_url'])
+        cache = {
+            k_to: {'status': 'unknown', 'reason': 'timeout', 'at': (now - dt.timedelta(hours=3)).isoformat(timespec='seconds')},
+        }
+        plan, _, _ = checker.select_targets(rows, cache, now, 3)
+        selected_ids = [item['job_id'] for item in plan]
+        # Timeout (only 3h old), today's new job, and soon-deadline job are chosen ahead of old listing.
+        self.assertEqual(set(selected_ids), {'to', 'new', 'soon'})
+        self.assertNotIn('old', selected_ids)

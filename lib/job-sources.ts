@@ -12,7 +12,19 @@ export function jobDetailUrl(snapshot: Pick<Snapshot, 'detail_shards' | 'details
   return snapshot?.details_url;
 }
 
-export function announcementAction(job: Job, channel?: JobSourceChannel | null) {
+export function isOfficialListSearchEntry(
+  url: string | null | undefined,
+  sourceId?: string | null,
+): boolean {
+  if (sourceId === 'qdccb-recruitment') return true;
+  if (!url) return false;
+  return /^https:\/\/ehr\.qdboffice\.com:7000\/TalentRecruit\/social\b/i.test(url);
+}
+
+export function announcementAction(
+  job: Job,
+  channel?: JobSourceChannel | null,
+): { url: string | undefined; label: string; listSearch?: boolean } {
   const secondary = channel && !channel.isPrimary;
   if (!secondary && job.source_unavailable) {
     return { url: job.alternate_source_url, label: job.alternate_source_url ? '查看其他来源' : '查看留存详情' };
@@ -22,12 +34,18 @@ export function announcementAction(job: Job, channel?: JobSourceChannel | null) 
   const apply = secondary ? channel.applicationUrl : job.application_url;
   const source = secondary ? channel.url : job.source_url;
   if (apply && apply !== blocked) {
+    if (isOfficialListSearchEntry(apply, secondary ? undefined : job.source_id)) {
+      return { url: apply, label: '前往官网搜索', listSearch: true };
+    }
     if (job.application_evidence && apply === job.application_url) {
       return { url: apply, label: job.application_priority === 2 ? '进入招聘官网' : '查看招聘入口' };
     }
     return { url: apply, label: '前往投递' };
   }
   if (source && source !== blocked) {
+    if (isOfficialListSearchEntry(source, secondary ? undefined : job.source_id)) {
+      return { url: source, label: '前往官网搜索', listSearch: true };
+    }
     if (source === 'https://www.whchem.com/column/307/') return { url: source, label: '查看社招渠道' };
     return { url: source, label: secondary ? '查看该源公告' : job.provenance === '第三方线索' ? '查看线索' : '查看原公告' };
   }

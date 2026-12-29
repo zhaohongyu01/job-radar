@@ -1896,6 +1896,86 @@
       "cities": ["烟台"],
       "scope": "local_official",
       "connected": true
+    },
+    {
+      "source_id": "shantui-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["济宁"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sdgold-campus",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["济南", "烟台"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sdgold-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["济南", "烟台"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sinotruk-social",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "qdccb-recruitment",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["青岛"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sdhsg-recruitment",
+      "channel": "jobs",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sdnxs-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "luxin-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sdfzjt-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "sdgzkg-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
     }
   ],
   "planned": [

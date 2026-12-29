@@ -16,7 +16,7 @@ PORTAL_SUFFIX = re.compile(
 PATH_SUFFIX = re.compile(
     r'(?<=[a-zA-Z0-9/_-])(?:进行(?:网上|岗位)?(?:报名|注册报名|投递|网申)|进入官网投递简历|投递简历|'
     r'填写(?:报名|个人)信息|查阅岗位详情|按要求如实填写|选择相应岗位|并投递《|咨询电话|以下简称|'
-    r'（[^）]*$|\([^)]*办事服务大厅|→“|,下同|(?:页面|职位列表|查看|了解)$)')
+    r'（[^）]*$|\([^)]*办事服务大厅|→“|,下同|(?:页面|职位列表|查看招聘信息|查看|了解)$)')
 JACK = {'www.offerjack.cn', 'offerjack.cn'}
 
 
@@ -177,9 +177,18 @@ def tenant_key(url):
     return (url,)
 
 
+ALLOWED_NONSTANDARD_PORTS = frozenset({
+    ('zhaopin.sinotruk.com', 8009),
+    ('ehr.qdboffice.com', 7000),
+})
+
+
 def eligible_portal(url):
     parsed = urlsplit(url)
-    if parsed.scheme != 'https' or parsed.port not in (443, None):
+    if parsed.scheme != 'https' or (
+        parsed.port not in (443, None)
+        and (parsed.hostname, parsed.port) not in ALLOWED_NONSTANDARD_PORTS
+    ):
         return False
     # A trusted hostname must not vouch for an arbitrary redirect destination.
     params = unquote(parsed.query + '&' + parsed.fragment)

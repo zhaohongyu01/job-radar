@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Bookmark,
   Check,
+  Copy,
   Share2,
   Briefcase,
   Search,
@@ -476,7 +477,9 @@ export function DetailDrawer({
                   链接检查 {formatDate(selected.link_check.at, true)} · {({
                     ok: selected.link_check.reason === 'official_detail'
                       ? '官网岗位编号和名称一致，是否仍可投递请查看官网'
-                      : '页面有内容，招聘状态以原文为准',
+                      : selected.link_check.reason === 'official_list'
+                        ? '官网在招列表已核实该岗位，进入官网后可按岗位名称搜索并登录查看详情'
+                        : '页面有内容，招聘状态以原文为准',
                     broken: selected.link_check.reason === 'source_expired'
                       ? '学校已注明这条公告过期，已隐藏原链接'
                       : '多次检查均无法打开，已隐藏失效入口',
@@ -663,6 +666,21 @@ export function DetailDrawer({
                         {activeChannel?.isPrimary && selected.provenance === '第三方线索' ? '原线索' : '原公告'}
                       </OutLink>
                     )}
+                  {action?.listSearch && action.url && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void navigator.clipboard
+                          .writeText(titleInfo.title)
+                          .then(() => setNotice('岗位名称已复制，可在官网直接搜索'))
+                          .catch(() => setNotice('复制失败，请手动复制岗位名称'))
+                      }
+                    >
+                      <Copy size={14} />
+                      复制岗位名称
+                    </Button>
+                  )}
                   <OutLink
                     primary
                     className="primary-link detail-sticky-apply"
@@ -1263,6 +1281,20 @@ export function DetailDrawer({
                 <Check size={16} />
                 {personalFor(selected, personal).applied ? '已投递' : '标记已投'}
               </Button>
+              {action?.listSearch && action.url && (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    void navigator.clipboard
+                      .writeText(titleInfo.title)
+                      .then(() => setNotice('岗位名称已复制，可在官网直接搜索'))
+                      .catch(() => setNotice('复制失败，请手动复制岗位名称'))
+                  }
+                >
+                  <Copy size={15} />
+                  复制岗位名
+                </Button>
+              )}
               <OutLink
                 primary
                 className="primary-link detail-mobile-apply"

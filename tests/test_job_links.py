@@ -201,3 +201,37 @@ class JobLinkTests(unittest.TestCase):
         # Timeout (only 3h old), today's new job, and soon-deadline job are chosen ahead of old listing.
         self.assertEqual(set(selected_ids), {'to', 'new', 'soon'})
         self.assertNotIn('old', selected_ids)
+
+    def test_allowed_nonstandard_ports_and_destination_suffix(self):
+        self.assertTrue(links.eligible_portal('https://zhaopin.sinotruk.com:8009/#/socialRecruit/item/2131199464090935298'))
+        self.assertTrue(links.eligible_portal('https://ehr.qdboffice.com:7000/TalentRecruit/social?aisiteOutPageId=abc#job=2092901228192415744'))
+        self.assertFalse(links.eligible_portal('https://example.com:8009/jobs'))
+        self.assertFalse(links.eligible_portal('https://zhaopin.sinotruk.com:7000/jobs'))
+        self.assertEqual(checker.fetch_page('https://example.com:8009/jobs'), (0, '', 'port'))
+        self.assertEqual(links.destination('https://ideal.51job.com/ftfund查看招聘信息'), 'https://ideal.51job.com/ftfund')
+
+    def test_dynamic_detail_verification_for_sdgold_sinotruk_and_qdccb(self):
+        sdgold_url = 'https://sdhjjt.zhaopin.com/zk/#/pages/position-detail/index?id=9a2bafcf23115dffa320aa5a46d4f381&prantMenuid=77df'
+        sinotruk_url = 'https://zhaopin.sinotruk.com:8009/#/socialRecruit/item/2131199464090935298'
+        qdccb_url = 'https://ehr.qdboffice.com:7000/TalentRecruit/social?aisiteOutPageId=abc#job=2092901228192415744'
+
+        def fake_fetch(url, *, form=None, json_body=None, headers=None):
+            if url in (sdgold_url, sinotruk_url, qdccb_url):
+                return 0, '', 'dynamic'
+            if 'zkapi.zhaopin.com' in url:
+                return 200, '{"code":200,"data":{"id":"9a2bafcf23115dffa320aa5a46d4f381","jobName":"电气技术员","status":1}}', ''
+            if 'selectByPublishItemId' in url:
+                return 200, '{"publishItemId":"2131199464090935298","positionName":"工艺策划岗","putStatus":"1","isDelete":0}', ''
+            if 'query-rcr-door-list' in url:
+                return 200, '{"code":"0","data":{"total":1,"records":[{"id":"2092901228192415744","plName":"数字化转型专员"}]}}', ''
+            return 404, '', ''
+
+        with patch.object(checker, 'fetch_page', side_effect=fake_fetch):
+            self.assertEqual(checker.probe(sdgold_url, '电气技术员'), 'official_detail')
+            self.assertEqual(checker.probe(sinotruk_url, '工艺策划岗'), 'official_detail')
+            self.assertEqual(checker.probe(qdccb_url, '数字化转型专员'), 'official_list')
+            self.assertEqual(checker.probe(sdgold_url, '其他岗位'), 'detail_mismatch')
+        now = dt.datetime(2026, 12, 29, 15, 0, tzinfo=checker.TZ)
+        list_entry = checker.next_check('official_list', {}, now)
+        self.assertEqual(list_entry['status'], 'ok')
+        self.assertEqual(list_entry['reason'], 'official_list')

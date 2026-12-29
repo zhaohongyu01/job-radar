@@ -3365,5 +3365,255 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(st1_repeat['pending']['ldu-positions'][0]['detail_failures'], 2)
             c.configure_sdei_session_dir(None)
 
+    def test_zk_jobs_syncs_notice_deadline_county_cities_majors_and_inline_cache(self):
+        src = next(s for s in c.SOURCES if s['id'] == 'sdgold-social')
+        notice_json = json.dumps({
+            'code': 200,
+            'data': {
+                'detail': {
+                    'title': '山东黄金集团2026年社会招聘公告',
+                    'newsTime': '2026-12-22 10:31:26',
+                    'content': (
+                        '<p>年龄、工作年限计算截止时间为<span>2026</span>年1 2月3 1日。</p>'
+                        '<p>网上报名时间自公告发布之日起至<span>2027</span>年<span>1</span>月<span>5</span>日。</p>'
+                    ),
+                }
+            },
+        })
+        list_payload = {
+            'code': 200,
+            'data': [
+                {
+                    'id': 'aaa111222333444555',
+                    'jobName': '审计专员',
+                    'enrollmentUnit': '山东黄金金创集团有限公司',
+                    'jobGroupName': '社会招聘',
+                    'status': 1,
+                    'prvCityArea': '山东省-烟台市-蓬莱区',
+                    'customkey8a061e55f933': '山东蓬莱',
+                    'customkey291b050bf7e2': '本科及以上',
+                    'customkeyd2f424be5e82': '审计学、会计学、财务管理等相关专业',
+                    'customkey629e3e2fa8f9': '负责内部审计工作',
+                    'customkeybfba4d9d7e21': '3年以上审计经验',
+                    'workYearStr': '3-5年',
+                    'enrollmentPlaces': '2',
+                    'jobSalary': '面议',
+                },
+                {
+                    'id': 'bbb111222333444555',
+                    'jobName': '地质技术员',
+                    'enrollmentUnit': '山金国际矿业有限公司',
+                    'jobGroupName': '社会招聘',
+                    'status': 1,
+                    'prvCityArea': '北京市-市辖区',
+                    'customkey8a061e55f933': '中亚',
+                    'customkey291b050bf7e2': '本科及以上',
+                    'customkeyd2f424be5e82': '地质学',
+                },
+                {
+                    'id': 'ccc111222333444555',
+                    'jobName': '校招技术员',
+                    'enrollmentUnit': '山东黄金矿业',
+                    'jobGroupName': '校园招聘',
+                    'status': 1,
+                },
+            ],
+        }
+        with patch.object(c, 'fetch_json_post', return_value=list_payload), \
+             patch.object(c, 'fetch', return_value=notice_json):
+            items, total = c.zk_jobs_list(src, 1)
+        self.assertEqual(total, 1)
+        self.assertEqual(len(items), 2)
+        job_audit = c.parse_detail(items[0]['inline_html'], items[0], src, fetched=False)
+        self.assertEqual(job_audit['deadline'][:10], '2027-01-05')
+        self.assertEqual(job_audit['cities'], ['烟台'])
+        self.assertIn('会计学', job_audit.get('majors') or [])
+        self.assertEqual(job_audit['application_url'], items[0]['url'])
+        job_overseas = c.parse_detail(items[1]['inline_html'], items[1], src, fetched=False)
+        self.assertEqual(job_overseas['cities'], [])
+        self.assertEqual(job_overseas['domestic_status'], 'overseas')
+        fp1 = c.inline_announcement_fingerprint(items[0], src)
+        self.assertTrue(fp1)
+        self.assertEqual(fp1, c.inline_announcement_fingerprint(dict(items[0], published_at='2026-12-29'), src))
+
+    def test_zk_jobs_preserves_verified_deadline_and_cache_on_notice_timeout(self):
+        notice_ok_1 = json.dumps({
+            'code': 200,
+            'data': {
+                'detail': {
+                    'title': '山东黄金集团2027秋季校园招聘公告',
+                    'newsTime': '2026-12-21 21:26:44',
+                    'content': '<p>网上报名时间自公告发布之日起至2027年1月5日。</p>',
+                }
+            },
+        })
+        notice_ok_3 = json.dumps({
+            'code': 200,
+            'data': {
+                'detail': {
+                    'title': '山东黄金集团2027秋季校园招聘公告',
+                    'newsTime': '2026-12-21 21:26:44',
+                    'content': '<p>网上报名时间自公告发布之日起至2027年1月15日。</p>',
+                }
+            },
+        })
+        list_payload = {
+            'code': 200,
+            'data': [{
+                'id': 'ddd111222333444555',
+                'jobName': '电气技术员',
+                'enrollmentUnit': '赤峰山金银铅有限公司',
+                'jobGroupName': '校园招聘',
+                'status': 1,
+                'customkey8a061e55f933': '内蒙古赤峰',
+                'customkey291b050bf7e2': '本科及以上',
+                'customkeyd2f424be5e82': '电气工程及其自动化',
+            }],
+        }
+        with TemporaryDirectory() as tmp:
+            d_dir = Path(tmp) / 'data'
+            p_dir = Path(tmp) / 'public'
+            args = SimpleNamespace(
+                data_dir=str(d_dir), public_dir=str(p_dir), sources='sdgold-campus', source_pack='',
+                pages=1, days=60, refresh_hours=24, probe_budget=0, head_only=False,
+                drain_queue_only=False, deep_scan=False, sdei_group=None,
+                sdei_session_dir='', sdei_reuse_cache='', nankai_area='',
+                detail_timeout=4, detail_retries=0, detail_failure_limit=6,
+                source_budget=60, state_only=True,
+            )
+            with patch.object(c, 'fetch_json_post', return_value=list_payload), \
+                 patch.object(c, 'fetch', return_value=notice_ok_1):
+                c.run(args)
+            st1 = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
+            job1 = next(iter(st1['jobs'].values()))
+            self.assertEqual(job1['deadline'][:10], '2027-01-05')
+            self.assertEqual(st1['sources']['sdgold-campus']['parsed'], 1)
+
+            # Round 2: notice endpoint times out -> must keep verified deadline and reuse cache (0 reparses).
+            with patch.object(c, 'fetch_json_post', return_value=list_payload), \
+                 patch.object(c, 'fetch', side_effect=TimeoutError('notice timeout')):
+                c.run(args)
+            st2 = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
+            job2 = next(iter(st2['jobs'].values()))
+            self.assertEqual(job2['deadline'][:10], '2027-01-05')
+            self.assertEqual(st2['sources']['sdgold-campus']['parsed'], 0)
+            self.assertEqual(st2['sources']['sdgold-campus']['cached'], 1)
+
+            # Round 3: notice endpoint recovers with extended deadline -> updates normally.
+            with patch.object(c, 'fetch_json_post', return_value=list_payload), \
+                 patch.object(c, 'fetch', return_value=notice_ok_3):
+                c.run(args)
+            st3 = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
+            job3 = next(iter(st3['jobs'].values()))
+            self.assertEqual(job3['deadline'][:10], '2027-01-15')
+            self.assertEqual(st3['sources']['sdgold-campus']['parsed'], 1)
+
+    def test_sinotruk_ciic_ihr_and_sdhsg_adapters(self):
+        sinotruk_src = next(s for s in c.SOURCES if s['id'] == 'sinotruk-social')
+        sinotruk_payload = {
+            'totalCount': 1,
+            'pages': 1,
+            'records': [{
+                'publishItemId': '2131199464090935298',
+                'positionName': '工艺策划岗',
+                'orgName': '汽车研究总院',
+                'deptName': '工艺部',
+                'education': '0201',
+                'salaryStandard': '18--25万元',
+                'workAddr': '山东省济南市莱芜区',
+                'duty': '负责整车工艺规划',
+                'othrerDemand': '本科及以上学历',
+                'professionExperience': '3年以上相关经验',
+                'planNum': 2,
+                'putStatus': '1',
+                'isDelete': 0,
+                'createTime': '2026-12-11T01:28:43Z',
+            }],
+        }
+        with patch.object(c, 'fetch_json_post', return_value=sinotruk_payload):
+            s_items, s_total = c.sinotruk_jobs_list(sinotruk_src, 1)
+        self.assertEqual((len(s_items), s_total), (1, 1))
+        s_job = c.parse_detail(s_items[0]['inline_html'], s_items[0], sinotruk_src, fetched=False)
+        self.assertEqual(s_job['education'], '本科及以上')
+        self.assertEqual(s_job['cities'], ['济南'])
+        self.assertIn('18-25万元', s_job['body'])
+        self.assertEqual(s_job['application_url'], 'https://zhaopin.sinotruk.com:8009/#/socialRecruit/item/2131199464090935298')
+
+        qdccb_src = next(s for s in c.SOURCES if s['id'] == 'qdccb-recruitment')
+        qdccb_payload = {
+            'code': '0',
+            'data': {
+                'total': 1,
+                'records': [{
+                    'id': '2092901228192415744',
+                    'plName': '数字化转型专员',
+                    'reqDeptIdTxt': '数字化转型办公室',
+                    'reqPosWorkPlace': '青岛',
+                    'reqPosLowestDegreeTxt': '大学本科',
+                    'reqPosDegreeIsAboveTxt': '是',
+                    'reqPosWorkExperienceTxt': '5年及以上',
+                    'reqPosRcrNums': 1,
+                    'reqPosReleaseTime': '2026-12-20 09:00:00',
+                }],
+            },
+        }
+        with patch.object(c, 'fetch_json_post', return_value=qdccb_payload):
+            q_items, q_total = c.ciic_ihr_jobs_list(qdccb_src, 1)
+        self.assertEqual((len(q_items), q_total), (1, 1))
+        q_job = c.parse_detail(q_items[0]['inline_html'], q_items[0], qdccb_src, fetched=False)
+        self.assertEqual(q_job['education'], '大学本科及以上')
+        self.assertIn('需登录青岛银行官方招聘系统', q_job['body'])
+        self.assertIn('#job=2092901228192415744', q_job['application_url'])
+
+        sdhsg_src = next(s for s in c.SOURCES if s['id'] == 'sdhsg-recruitment')
+        with patch.object(c, 'fetch', return_value='{"code":0,"page":{"currPage":1,"list":[],"pageSize":50,"totalCount":0,"totalPage":0}}'):
+            h_items, h_total = c.sdhsg_jobs_list(sdhsg_src, 1)
+        self.assertEqual((h_items, h_total), ([], 0))
+        with patch.object(c, 'fetch', return_value='{"code":500,"msg":"err"}'):
+            with self.assertRaises(ValueError):
+                c.sdhsg_jobs_list(sdhsg_src, 1)
+
+    def test_shandong_soe_and_bank_announcement_portals(self):
+        sdfzjt_src = next(s for s in c.SOURCES if s['id'] == 'sdfzjt-recruitment')
+        sdfzjt_html = '''
+        <nav><a href="/news/2.html">社会责任</a></nav>
+        <div class="cbox-1 p_loopitem">
+          <a href="/xxgkxq/2739.html">2026年山东发展投资控股集团有限公司权属企业社会招聘公告</a>
+          <p class="e_timeFormat-7 s_body">2026-08-21</p>
+        </div>
+        '''
+        items, _ = c.official_bank_list(sdfzjt_html, sdfzjt_src['url'], sdfzjt_src)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['published_at'], '2026-08-21')
+        self.assertNotIn('社会责任', items[0]['title'])
+
+        luxin_src = next(s for s in c.SOURCES if s['id'] == 'luxin-recruitment')
+        luxin_html = '''
+        <div class="item">
+          <div class="date"><p>2026-10-10</p></div>
+          <div class="title"><a href="/lucion-cms/html/1//153/62/167/4623.html"><span>泰信基金2026年社会招聘公告</span></a></div>
+        </div>
+        '''
+        l_items, _ = c.official_bank_list(luxin_html, luxin_src['url'], luxin_src)
+        self.assertEqual(len(l_items), 1)
+        self.assertEqual(l_items[0]['published_at'], '2026-10-10')
+        # Non-bank SOE official_bank portals must not be forced into the 银行 sector.
+        l_job = c.parse_detail('<div class="today-news-con">泰信基金公开招聘公告正文内容超过三十字确保解析完整。</div>', l_items[0], luxin_src)
+        self.assertIn('国企', l_job['sectors'])
+        self.assertNotIn('银行', l_job['sectors'])
+
+        sdnxs_src = next(s for s in c.SOURCES if s['id'] == 'sdnxs-recruitment')
+        sdnxs_html = '<ul><li><a href="/sdnxs/374215/374221/2026120708402813071/index.html">山东辖内农村商业银行2027年度高校毕业生招聘公告</a></li></ul>'
+        n_items, _ = c.official_bank_list(sdnxs_html, sdnxs_src['url'], sdnxs_src)
+        self.assertEqual(len(n_items), 1)
+        self.assertEqual(n_items[0]['published_at'], '2026-12-07')
+
+        sdgzkg_src = next(s for s in c.SOURCES if s['id'] == 'sdgzkg-recruitment')
+        sdgzkg_html = '<a class="talent-item" href="/js/f/view-A1006-2125417964673896448.html"><div class="talent-name">山东国投秋季集中招聘公告</div><div class="talent-date">2026-11-25</div></a>'
+        g_items, _ = c.official_bank_list(sdgzkg_html, sdgzkg_src['url'], sdgzkg_src)
+        self.assertEqual(len(g_items), 1)
+        self.assertEqual(g_items[0]['title'], '山东国投秋季集中招聘公告')
+        self.assertEqual(g_items[0]['published_at'], '2026-11-25')
+
 
 if __name__=='__main__': unittest.main()

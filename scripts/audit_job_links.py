@@ -15,7 +15,7 @@ import time
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from audit_freshness import load_snapshot, TZ
-from job_links import destination, link_key
+from job_links import ALLOWED_NONSTANDARD_PORTS, destination, link_key
 
 
 def diagnose(status, body):
@@ -58,23 +58,32 @@ def classify(status, body):
     return result if result in ('ok', 'blank', 'missing') else 'unknown'
 
 
-def fetch_page(url, *, form=None):
+def fetch_page(url, *, form=None, json_body=None, headers=None):
     """Pin each public address separately, including after a redirect."""
     parsed = urlsplit(url)
     host, port = parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
-    if port not in (80, 443):
+    if port not in (80, 443) and (host, port) not in ALLOWED_NONSTANDARD_PORTS:
         return 0, '', 'port'
-    if parsed.fragment.startswith(('/', '!')):
+    if parsed.fragment.startswith(('/', '!')) or (
+        host == 'ehr.qdboffice.com' and parsed.fragment.startswith('job=')
+    ):
         return 0, '', 'dynamic'
     try:
         addr = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
         if not ipaddress.ip_address(addr).is_global:
             return 0, '', 'restricted'
+        extra_args = []
+        for header_name, header_val in (headers or {}).items():
+            extra_args.extend(['-H', f'{header_name}: {header_val}'])
+        if form:
+            extra_args.extend(['--data', urlencode(form)])
+        elif json_body is not None:
+            extra_args.extend(['-H', 'Content-Type: application/json', '--data', json.dumps(json_body, ensure_ascii=False)])
         result = subprocess.run([
             'curl', '-q', '-s', '--noproxy', '*', '--resolve', f'{host}:{port}:{addr}',
             '--globoff', '--compressed', '--connect-timeout', '4', '--max-time', '9', '--max-filesize', '1048576',
             '-A', 'JobRadar-LinkCheck/1.0', '-w', '\n%{http_code}\n%{redirect_url}',
-            *(['--data', urlencode(form)] if form else []),
+            *extra_args,
             '--url', quote(url, safe=":/?#[]@!$&'()*+,;=%-._~"),
         ], capture_output=True, timeout=12)
         if result.returncode:
@@ -166,6 +175,86 @@ def check_dynamic_detail(url, title):
         if str(detail.get('recruitType')) != '1' or deliver_disabled:
             return 'detail_unconfirmed'
         return 'official_detail'
+    if parsed.scheme == 'https' and parsed.hostname == 'sdhjjt.zhaopin.com':
+        frag_path, _, frag_query = parsed.fragment.partition('?')
+        job_id = parse_qs(frag_query).get('id', [''])[0]
+        if frag_path != '/pages/position-detail/index' or not re.fullmatch(r'[0-9a-f]{16,64}', job_id, re.I):
+            return None
+        endpoint = f'https://zkapi.zhaopin.com/zhaokao/api/site/portal/pc/job-info/{job_id}'
+        status, body, reason = fetch_page(
+            endpoint,
+            headers={'Origin': 'https://sdhjjt.zhaopin.com', 'Referer': 'https://sdhjjt.zhaopin.com/'},
+        )
+        if status != 200:
+            return reason if not status else diagnose(status, body)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return 'dynamic'
+        if not isinstance(payload, dict) or payload.get('code') != 200:
+            return 'detail_unconfirmed'
+        detail = payload.get('data')
+        if detail is None or (isinstance(detail, dict) and str(detail.get('status')) != '1'):
+            return 'missing'
+        if not isinstance(detail, dict) or not detail.get('jobName'):
+            return 'detail_unconfirmed'
+        if str(detail.get('id')) != job_id or (title and _normalize_title(detail.get('jobName')) != _normalize_title(title)):
+            return 'detail_mismatch'
+        return 'official_detail'
+    if parsed.scheme == 'https' and parsed.hostname == 'zhaopin.sinotruk.com' and parsed.port == 8009:
+        match = re.fullmatch(r'/socialRecruit/item/(\d{6,32})', parsed.fragment)
+        if not match:
+            return None
+        pub_id = match[1]
+        endpoint = (
+            'https://zhaopin.sinotruk.com:8009/hrapi/hr.recruit/data/'
+            f'hrSrPositionPublished/selectByPublishItemId?publishItemId={pub_id}'
+        )
+        status, body, reason = fetch_page(endpoint, headers={'Referer': 'https://zhaopin.sinotruk.com:8009/'})
+        if status != 200:
+            return reason if not status else diagnose(status, body)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return 'dynamic'
+        if not isinstance(payload, dict) or not payload.get('publishItemId'):
+            return 'missing'
+        if str(payload.get('putStatus')) != '1' or payload.get('isDelete') not in (0, '0', False, None):
+            return 'missing'
+        if str(payload.get('publishItemId')) != pub_id or (title and _normalize_title(payload.get('positionName')) != _normalize_title(title)):
+            return 'detail_mismatch'
+        return 'official_detail'
+    if parsed.scheme == 'https' and parsed.hostname == 'ehr.qdboffice.com' and parsed.port == 7000:
+        match = re.fullmatch(r'job=(\d{6,32})', parsed.fragment)
+        if not match:
+            return None
+        job_id = match[1]
+        endpoint = 'https://ehr.qdboffice.com:7000/api/ciic-ihr-rcr-service/rcr-positionLibrary/query-rcr-door-list'
+        status, body, reason = fetch_page(
+            endpoint,
+            json_body={
+                'page': 1, 'limit': 20, 'total': 0, 'filters': [],
+                'condition': {'reqType': '', 'plName': title or '', 'plType': [], 'dept': [], 'workExp': []},
+            },
+            headers={'Priority-Value': 'default'},
+        )
+        if status != 200:
+            return reason if not status else diagnose(status, body)
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return 'dynamic'
+        data = payload.get('data') if isinstance(payload, dict) else None
+        records = data.get('records') if isinstance(data, dict) else None
+        if str(payload.get('code')) != '0' or not isinstance(records, list):
+            return 'detail_unconfirmed'
+        hit = next((rec for rec in records if isinstance(rec, dict) and str(rec.get('id')) == job_id), None)
+        if hit:
+            if title and _normalize_title(hit.get('plName')) != _normalize_title(title):
+                return 'detail_mismatch'
+            return 'official_list'
+        total = int(data.get('total') or 0)
+        return 'missing' if total <= len(records) else 'detail_unconfirmed'
     # This is the public read-only request made by the Zhiye job detail page.
     if parsed.scheme != 'https' or not (parsed.hostname.endswith('.zhiye.com') or parsed.hostname in _CUSTOM_ZHIYE_HOSTS):
         return None
@@ -193,6 +282,8 @@ def check_dynamic_detail(url, title):
 def probe(url, title=''):
     status, body, redirect = fetch_page(url)
     if not status:
+        if redirect == 'dynamic':
+            return check_dynamic_detail(url, title) or redirect
         return redirect
     if status in (301, 302, 303, 307, 308):
         target = destination(redirect)
@@ -237,7 +328,7 @@ def next_check(result, previous, now):
             and previous.get('at')):
         # Preserve prior conclusive verification without extending its age.
         return dict(previous)
-    status = 'ok' if result in ('ok', 'official_detail') else 'unknown'
+    status = 'ok' if result in ('ok', 'official_detail', 'official_list') else 'unknown'
     if result == 'source_expired':
         status = 'broken'
     elif result in ('blank', 'missing'):
@@ -443,11 +534,13 @@ if __name__ == '__main__':
               'http_error': '服务异常', 'detail_mismatch': '岗位信息不一致', 'detail_unconfirmed': '岗位状态待核实'}
     reasons = Counter(labels.get(r['reason'], r['reason']) for r in report if r['status'] == 'unknown')
     matched = sum(r['reason'] == 'official_detail' for r in report)
+    listed = sum(r['reason'] == 'official_list' for r in report)
+    list_note = f'，官网在招列表核实 {listed}' if listed else ''
     skipped_note = ''
     if mass_timeout:
         transient_n = sum(r.get('reason') in _TRANSIENT_REASONS for r in report)
         skipped_note = f'\n\n> 出口异常保护：本轮网络超时占比过高（{transient_n}/{len(report)}），已跳过写入超时缓存，正常核验与历史结论均已保留。\n'
-    summary = (f"## 岗位入口抽检\n\n去重入口 {total} 个，本次检查 {len(report)} 个。页面有内容 {counts['ok'] - matched}，官网岗位编号与名称匹配 {matched}，"
+    summary = (f"## 岗位入口抽检\n\n去重入口 {total} 个，本次检查 {len(report)} 个。页面有内容 {counts['ok'] - matched - listed}，官网岗位编号与名称匹配 {matched}{list_note}，"
                f"疑似失效 {counts['suspect']}，确认失效 {counts['broken']}，暂无法判断 {counts['unknown']}。\n\n"
                + '待确认原因 ' + ('、'.join(f'{s} {n}' for s, n in reasons.most_common()) or '无') + '\n\n'
                + '异常来源 ' + ('、'.join(f'{s} {n}' for s, n in issues.most_common()) or '无') + skipped_note + '\n')

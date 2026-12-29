@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   Clock3,
+  Copy,
   EyeOff,
   GraduationCap,
   Mail,
@@ -142,6 +143,7 @@ function JobCardInner({
 }: JobCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [copiedTitle, setCopiedTitle] = useState(false);
   const [hydratedDetail, setHydratedDetail] = useState<Job | null>(null);
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [channelSelection, setChannelSelection] = useState<{ jobId: string; key: string | null }>({
@@ -233,8 +235,22 @@ function JobCardInner({
   const hasMultipleSources = totalSourceCount > 1;
   const effectiveSourceName = activeChannel.sourceName || job.source_name;
   const effectiveSourceUrl = activeChannel.url || job.source_url;
-  const { url: effectiveApplyUrl, label: effectiveApplyLabel } = announcementAction(job, activeChannel);
+  const {
+    url: effectiveApplyUrl,
+    label: effectiveApplyLabel,
+    listSearch: isListSearchAction,
+  } = announcementAction(job, activeChannel);
   const unavailable = activeChannel.isPrimary && job.source_unavailable;
+  const handleCopyTitle = () => {
+    if (!navigator.clipboard) return;
+    void navigator.clipboard
+      .writeText(displayTitle)
+      .then(() => {
+        setCopiedTitle(true);
+        window.setTimeout(() => setCopiedTitle(false), 1600);
+      })
+      .catch(() => {});
+  };
 
   const handleSourcesOpenChange = (nextOpen: boolean) => {
     setSourcesOpen(nextOpen);
@@ -657,6 +673,17 @@ function JobCardInner({
           <button type="button" className={`btn btn-sm job-detail-link ${effectiveApplyUrl ? 'btn-ghost' : 'btn-tonal'}`} onClick={openDetails}>
             {effectiveApplyUrl ? '详情' : effectiveApplyLabel}
           </button>
+          {isListSearchAction && effectiveApplyUrl && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              aria-label={`复制岗位名称：${displayTitle}`}
+              onClick={handleCopyTitle}
+            >
+              {copiedTitle ? <Check size={13} /> : <Copy size={13} />}
+              <span>{copiedTitle ? '已复制' : '复制岗位名称'}</span>
+            </button>
+          )}
           <OutLink
             className={`btn btn-sm opp-apply-cta ${activeChannel.applicationUrl ? 'btn-primary' : 'btn-tonal'}`}
             url={effectiveApplyUrl}

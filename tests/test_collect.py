@@ -3489,24 +3489,59 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(job1['deadline'][:10], '2027-01-05')
             self.assertEqual(st1['sources']['sdgold-campus']['parsed'], 1)
 
-            # Round 2: notice endpoint times out -> must keep verified deadline and reuse cache (0 reparses).
-            with patch.object(c, 'fetch_json_post', return_value=list_payload), \
+            # Round 2: notice endpoint times out while a new spring job appears ->
+            # existing job keeps its verified deadline & cache hit, new job stays deadline=None.
+            list_with_new = {
+                'code': 200,
+                'data': list_payload['data'] + [{
+                    'id': 'eee111222333444555',
+                    'jobName': '春招机械技术员',
+                    'enrollmentUnit': '山东黄金矿业',
+                    'jobGroupName': '校园招聘',
+                    'status': 1,
+                    'customkey8a061e55f933': '山东莱州',
+                    'customkey291b050bf7e2': '本科及以上',
+                    'customkeyd2f424be5e82': '机械工程',
+                }],
+            }
+            with patch.object(c, 'fetch_json_post', return_value=list_with_new), \
                  patch.object(c, 'fetch', side_effect=TimeoutError('notice timeout')):
                 c.run(args)
             st2 = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
-            job2 = next(iter(st2['jobs'].values()))
-            self.assertEqual(job2['deadline'][:10], '2027-01-05')
-            self.assertEqual(st2['sources']['sdgold-campus']['parsed'], 0)
+            by_ident2 = {j['identity']: j for j in st2['jobs'].values()}
+            self.assertEqual(by_ident2['zk:sdgold-campus:ddd111222333444555']['deadline'][:10], '2027-01-05')
+            self.assertIsNone(by_ident2['zk:sdgold-campus:eee111222333444555'].get('deadline'))
+            self.assertEqual(st2['sources']['sdgold-campus']['parsed'], 1)
             self.assertEqual(st2['sources']['sdgold-campus']['cached'], 1)
 
-            # Round 3: notice endpoint recovers with extended deadline -> updates normally.
+            # Round 3: notice endpoint returns HTTP 200 with newsTime but empty content ->
+            # existing job keeps verified deadline, new job still does not borrow old deadline.
+            notice_empty_body = json.dumps({
+                'code': 200,
+                'data': {'detail': {'title': '公告', 'newsTime': '2026-12-21 21:26:44', 'content': ''}},
+            })
+            with patch.object(c, 'fetch_json_post', return_value=list_with_new), \
+                 patch.object(c, 'fetch', return_value=notice_empty_body):
+                c.run(args)
+            st3_empty = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
+            by_ident3e = {j['identity']: j for j in st3_empty['jobs'].values()}
+            self.assertEqual(by_ident3e['zk:sdgold-campus:ddd111222333444555']['deadline'][:10], '2027-01-05')
+            self.assertIsNone(by_ident3e['zk:sdgold-campus:eee111222333444555'].get('deadline'))
+
+            # Round 4: notice endpoint recovers with extended deadline -> updates normally.
             with patch.object(c, 'fetch_json_post', return_value=list_payload), \
                  patch.object(c, 'fetch', return_value=notice_ok_3):
                 c.run(args)
-            st3 = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
-            job3 = next(iter(st3['jobs'].values()))
-            self.assertEqual(job3['deadline'][:10], '2027-01-15')
-            self.assertEqual(st3['sources']['sdgold-campus']['parsed'], 1)
+            st4 = json.loads((d_dir / 'state.json').read_text(encoding='utf-8'))
+            by_ident4 = {j['identity']: j for j in st4['jobs'].values()}
+            self.assertEqual(by_ident4['zk:sdgold-campus:ddd111222333444555']['deadline'][:10], '2027-01-15')
+            self.assertEqual(st4['sources']['sdgold-campus']['parsed'], 1)
+
+    def test_luxin_owned_exclusively_by_nas_pack(self):
+        self.assertIn('luxin-recruitment', c.SOURCE_PACKS['universities-b'])
+        self.assertNotIn('luxin-recruitment', c.SOURCE_PACKS['finance'])
+        packed = [sid for pack in c.SOURCE_PACKS.values() for sid in pack]
+        self.assertEqual(len(packed), len(set(packed)))
 
     def test_sinotruk_ciic_ihr_and_sdhsg_adapters(self):
         sinotruk_src = next(s for s in c.SOURCES if s['id'] == 'sinotruk-social')

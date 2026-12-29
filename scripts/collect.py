@@ -330,7 +330,7 @@ SOURCES.extend([
     {'id': 'luxin-recruitment', 'name': '鲁信集团 · 官方招聘公告',
      'url': 'https://www.luxin.cn/lucion-cms/html/1//153/62/167/index.html', 'adapter': 'official_bank',
      'institution': '鲁信集团', 'bank_type': 'luxin',
-     'pack': 'finance', 'scope': '山东及全国',
+     'pack': 'universities-b', 'scope': '山东及全国',
      'recruitment_types': ['校招', '社招'], 'sectors': ['国企'],
      'trust': '官方原始来源', 'source_family': '省属国企官方招聘'},
     {'id': 'sdgzkg-recruitment', 'name': '山东国投 · 官方招聘公告',
@@ -807,7 +807,7 @@ SOURCE_PACKS = {
     # The three provincial feeds share the domestic SDEI network path. The
     # NAS scans them after school headlines and before historical backfill.
     'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'upc-talks-public', 'hrss',
-                                        'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
+                                        'luxin-recruitment', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
     'finance': [s['id'] for s in SOURCES if s.get('pack') == 'finance' or (s.get('adapter') == 'official_bank' and not s.get('pack'))],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     # Use spare time on this parallel worker. The portal's trust and source
@@ -821,7 +821,11 @@ if os.environ.get('CCCC_ON_NAS') == 'true':
         SOURCE_PACKS['large-enterprises'].remove(identifier)
         SOURCE_PACKS['universities-b'].append(identifier)
 _source_ids = {s['id'] for s in SOURCES}
-_packed_source_ids = {source_id for pack in SOURCE_PACKS.values() for source_id in pack}
+_packed_source_list = [source_id for pack in SOURCE_PACKS.values() for source_id in pack]
+_packed_source_ids = set(_packed_source_list)
+if len(_packed_source_list) != len(_packed_source_ids):
+    _dups = ', '.join(sorted(sid for sid, cnt in Counter(_packed_source_list).items() if cnt > 1))
+    raise RuntimeError(f'Duplicate source pack ownership: {_dups}')
 if _packed_source_ids != _source_ids:
     _missing = ', '.join(sorted(_source_ids - _packed_source_ids))
     _unknown = ', '.join(sorted(_packed_source_ids - _source_ids))
@@ -2013,14 +2017,14 @@ def _extract_zk_notice_meta(menu_id, origin):
         detail = (payload.get('data') or {}).get('detail') or {}
     except Exception:
         return '', None, False
-    if not isinstance(detail, dict) or not (detail.get('content') or detail.get('newsTime')):
+    if not isinstance(detail, dict):
         return '', None, False
     news_date = str(detail.get('newsTime') or '')[:10]
     if not re.fullmatch(r'20\d{2}-\d{2}-\d{2}', news_date):
         news_date = None
-    raw_html = str(detail.get('content') or '')
+    raw_html = str(detail.get('content') or '').strip()
     if not raw_html:
-        return '', news_date, True
+        return '', news_date, False
     # Remove inline formatting tags without introducing mid-digit whitespace.
     compact_html = re.sub(r'</?(?:span|strong|b|font|em|u|i|a)\b[^>]*>', '', raw_html, flags=re.I)
     notice_text = clean(Tree(compact_html).root.text())
@@ -2085,22 +2089,10 @@ def zk_jobs_list(source, page, page_size=500, prior_jobs=None):
     menu_id = source.get('menu_id') or ''
     batch_deadline, news_date, notice_ok = _extract_zk_notice_meta(menu_id, origin) if page == 1 else ('', None, True)
     prior_by_identity = {}
-    fallback_deadline = ''
-    fallback_published = None
     if not notice_ok and isinstance(prior_jobs, dict):
-        same_source = [
-            j for j in prior_jobs.values()
-            if isinstance(j, dict) and j.get('source_id') == source['id']
-        ]
-        same_source.sort(key=lambda j: j.get('last_verified_at') or '', reverse=True)
-        for j in same_source:
-            ident = j.get('identity')
-            if ident:
-                prior_by_identity[ident] = j
-            if not fallback_deadline and j.get('deadline'):
-                fallback_deadline = str(j['deadline'])
-            if not fallback_published and j.get('published_at'):
-                fallback_published = j['published_at']
+        for j in prior_jobs.values():
+            if isinstance(j, dict) and j.get('source_id') == source['id'] and j.get('identity'):
+                prior_by_identity[j['identity']] = j
     target_group = source.get('job_group_name') or ''
     items = []
     for row in rows:
@@ -2118,8 +2110,9 @@ def zk_jobs_list(source, page, page_size=500, prior_jobs=None):
             effective_deadline = batch_deadline
             effective_published = news_date
         else:
-            effective_deadline = str((prior_row or {}).get('deadline') or '') or fallback_deadline
-            effective_published = (prior_row or {}).get('published_at') or fallback_published
+            # Never inherit deadlines across distinct jobs when notice metadata is unavailable.
+            effective_deadline = str((prior_row or {}).get('deadline') or '')
+            effective_published = (prior_row or {}).get('published_at') or news_date
         company = clean(str(row.get('enrollmentUnit') or source['institution']))
         # Prefer explicit job work-location custom field over prvCityArea (which may default to HQ).
         work_location = _resolve_zk_work_location(

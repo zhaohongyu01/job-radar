@@ -110,7 +110,8 @@ def scan_plan(definitions, priority, freshness_first=False, backfill_priority=No
     )
     # NAS owns Nankai, SCU and SDNU Graduate (overseas cloud IPs blocked or unreachable).
     # Do not leave them behind all 72 school head scans where the shard deadline can starve them.
-    early_nas = [source for source in others if source['id'] in {'nankai', 'scu-talks', 'sdnu-graduate-talks'}]
+    # Space out UPC's two feeds on the same host without sleeping or adding retries.
+    early_nas = [source for source in others if source['id'] in {'nankai', 'scu-talks', 'sdnu-graduate-talks', 'upc-talks-public'}]
     if early_nas:
         early_ids = {source['id'] for source in early_nas}
         others = [source for source in others if source['id'] not in early_ids]

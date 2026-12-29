@@ -1043,9 +1043,12 @@ def _collect_with_session(args, sdei_session_dir):
                     was_deferred_due = prior_b_src.get('backfill_status') == 'deferred' and prior_b_due > 0
                     is_aged = q_sum['oldest_due_hours'] is not None and q_sum['oldest_due_hours'] >= small_queue_min_age_hours
                     if was_deferred_due or is_aged:
-                        small_candidates.append((q_sum['oldest_due_at'] or '9999', sid))
+                        # Don't spend all three short turns retrying opaque role codes.
+                        named = d.get('channel') == 'positions' and any(
+                            retry_due(i, bf_now) and not collector.sdei_code_only_role(i) for i in live_q)
+                        small_candidates.append((not named, q_sum['oldest_due_at'] or '9999', sid))
             small_candidates.sort()
-            small_queue_catchup_ids = {sid for _, sid in small_candidates[:small_queue_catchup_limit]}
+            small_queue_catchup_ids = {sid for _, _, sid in small_candidates[:small_queue_catchup_limit]}
             reordered_sdei = _interleave_backfill_schools(
                 sdei_tail,
                 backfill_priority,
@@ -1055,6 +1058,11 @@ def _collect_with_session(args, sdei_session_dir):
                 small_queue_ids=small_queue_catchup_ids,
                 oldest_due_by_source=oldest_due_by_source,
             )
+            # Give one due named queue a turn before the active schools use the
+            # remaining time. Keep the same total budget and the other two turns.
+            if small_candidates and not small_candidates[0][0]:
+                first = small_candidates[0][2]
+                reordered_sdei.sort(key=lambda d: d['id'] != first)
             plan = plan[:plan_idx] + other_tail + [(d, False) for d in reordered_sdei]
             definition, head_only = plan[plan_idx]
         plan_idx += 1

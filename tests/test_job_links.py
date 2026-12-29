@@ -12,6 +12,16 @@ from job_links import apply_checks, destination
 
 
 class JobLinkTests(unittest.TestCase):
+    def test_hotjob_list_is_not_a_job_detail(self):
+        base = 'https://whchem.hotjob.cn/SU6a7ad69c43154813049755d7/pb/'
+        post = '6b0d0d7758795091329884ff'
+        detail = base + 'posDetail.html?postId=' + post + '&postType=campus'
+        self.assertEqual(checker.check_dynamic_detail(base + 'school.html?postId=' + post, '工程师'), 'detail_unconfirmed')
+        data = {'postId': post, 'postName': '工程师', 'recruitType': 1}
+        with patch.object(checker, 'fetch_page', return_value=(200, json.dumps({'data': data}), '')):
+            self.assertEqual(checker.check_dynamic_detail(detail, '工程师'), 'official_detail')
+            self.assertEqual(checker.check_dynamic_detail(detail, '销售'), 'detail_mismatch')
+
     def test_repairs_only_the_web_address_and_keeps_spa_routes(self):
         self.assertEqual(destination('https://zhaopin.sinotruk.com:8009（电脑端'), 'https://zhaopin.sinotruk.com:8009')
         self.assertEqual(destination('https://job.sinopec.com进行报名'), 'https://job.sinopec.com')

@@ -176,11 +176,22 @@ def _safe_brand_stems(names):
     return aliases
 
 
+def indirect_employer(title, names):
+    """A job board, client or supplier named in a headline need not be the employer."""
+    if re.search(r'(?:58同城|BOSS直聘|智联招聘|猎聘|前程无忧|牛客)(?:上)?(?:找到|投递|应聘|找的)', title, re.I):
+        return True
+    brands = _safe_brand_stems(names)
+    for name in names:
+        brands.extend(EXPERIENCE_ALIASES.get(name, ()))
+    return any(re.search(re.escape(brand) + r'(?:云)?(?:的)?(?:客户公司|供应商|外包公司|外包商|外包岗|外包员工|合作方)', title, re.I)
+               for brand in brands)
+
+
 def attribution_for(title, text, names):
     # Only firsthand clauses explicitly naming this employer can support scores.
     # Comparisons and transitions are retained for review, never assigned by tag.
     combined = title + '。' + text
-    if shared_experience(title) or re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
+    if indirect_employer(title, names) or shared_experience(title) or re.search(r'前公司|上家公司|相比|比起|对比|跳槽|离职后|入职慢脚', combined):
         return 'uncertain'
     aliases = _safe_brand_stems(names)
     page_aliases = []
@@ -542,7 +553,7 @@ def collect(config, state, state_path, budget, limit, force=False):
                 row.update(kind='interview', attribution='target', signals=[])
             elif asks_for_experience(row['title'], row.get('excerpt', '')):
                 row.update(kind='question', signals=[])
-            elif shared_experience(row['title']):
+            elif shared_experience(row['title']) or indirect_employer(row['title'], discussion.get('names', [])):
                 row.update(attribution='uncertain', signals=[])
     state['normalizer_version'] = NORMALIZER_VERSION
     started = time.monotonic()

@@ -1692,17 +1692,7 @@ export function parseSalaryRange(job: Job): SalaryRange | null {
       }
       return parseSalaryRange({ ...job, listing_facts: undefined });
     }
-    if (
-      salary.min >= 60000 &&
-      /[万wW]/.test(salary.raw) &&
-      !/年|\/月|月薪|每月/.test(salary.raw)
-    ) {
-      return {
-        min: Math.round(salary.min / 12),
-        max: Number.isFinite(rawMax) ? Math.round(rawMax / 12) : Number.POSITIVE_INFINITY,
-        raw: salary.raw,
-      };
-    }
+    // listing_facts contains monthly RMB already, even if raw omits the pay period.
     return { ...salary, max: rawMax };
   }
   return parseSalaryFromText(job.title, job.excerpt || '').monthly;

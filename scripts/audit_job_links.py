@@ -56,7 +56,7 @@ def classify(status, body):
     return result if result in ('ok', 'blank', 'missing') else 'unknown'
 
 
-def fetch_page(url):
+def fetch_page(url, *, form=None):
     """Pin each public address separately, including after a redirect."""
     parsed = urlsplit(url)
     host, port = parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80)
@@ -72,6 +72,7 @@ def fetch_page(url):
             'curl', '-q', '-s', '--noproxy', '*', '--resolve', f'{host}:{port}:{addr}',
             '--globoff', '--compressed', '--connect-timeout', '4', '--max-time', '9', '--max-filesize', '1048576',
             '-A', 'JobRadar-LinkCheck/1.0', '-w', '\n%{http_code}\n%{redirect_url}',
+            *(['--data', urlencode(form)] if form else []),
             '--url', quote(url, safe=":/?#[]@!$&'()*+,;=%-._~"),
         ], capture_output=True, timeout=12)
         if result.returncode:
@@ -89,8 +90,30 @@ _CUSTOM_ZHIYE_HOSTS = {'jobs.hisense.com', 'zhaopin.ccccltd.cn', 'zhaopin.xdf.cn
 
 
 def check_dynamic_detail(url, title):
-    # This is the public read-only request made by the Zhiye job detail page.
     parsed = urlsplit(url)
+    if parsed.scheme == 'https' and parsed.hostname in ('goertek.hotjob.cn', 'whchem.hotjob.cn'):
+        path = re.fullmatch(r'/(SU[0-9a-f]{24})/pb/posDetail\.html', parsed.path, re.I)
+        query = parse_qs(parsed.query)
+        post_id = query.get('postId', [''])[0]
+        if not path or not re.fullmatch(r'[0-9a-f]{24}', post_id, re.I) or query.get('postType') != ['campus']:
+            return 'detail_unconfirmed'
+        endpoint = f'https://{parsed.hostname}/wecruit/positionInfo/listPositionDetail/{path[1]}'
+        status, body, reason = fetch_page(endpoint, form={'postId': post_id})
+        if status != 200:
+            return reason if not status else 'detail_unconfirmed'
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return 'dynamic'
+        detail = payload.get('data') if isinstance(payload, dict) else None
+        if not isinstance(detail, dict) or not detail.get('postName') or not title:
+            return 'detail_unconfirmed'
+        if detail.get('postId') != post_id or ''.join(detail['postName'].split()) != ''.join(title.split()):
+            return 'detail_mismatch'
+        if str(detail.get('recruitType')) != '1' or detail.get('showDeliverButton') is False:
+            return 'detail_unconfirmed'
+        return 'official_detail'
+    # This is the public read-only request made by the Zhiye job detail page.
     if parsed.scheme != 'https' or not (parsed.hostname.endswith('.zhiye.com') or parsed.hostname in _CUSTOM_ZHIYE_HOSTS):
         return None
     category = {'/social/detail': 1, '/campus/detail': 2}.get(parsed.path)

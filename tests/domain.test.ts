@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { extractSalary } from '../lib/salary-display.ts';
+import { projectBrowsingJobs } from '../lib/browse-index.ts';
 import { classifyJobMajorTier, extractProseMajorsFromText, resolveJobMajorProfile } from '../lib/job-major-matcher.ts';
 import {
   filterJobs,
@@ -1819,6 +1820,20 @@ void test('unified salary parsing suppresses ATS codes and suspect low-monthly u
   const sdei = { ...job, title: '单证员', excerpt: '薪资状况：\n6000-9000*14\n工作地点：济南' };
   assert.deepEqual(extractSalary(sdei), { cleanTitle: '单证员', salary: '6000-9000*14' });
   assert.deepEqual(parseSalaryRange(sdei), { min: 6000, max: 9000, raw: '6000-9000' });
+});
+
+void test('browsing preserves monthly pay exactly once and excludes implausible source units', () => {
+  for (const [text, min] of [['年薪120万', 100000], ['80W-150W 元/年', 66667], ['6-8万/月', 60000], ['2000-2499元/月', 2000]] as const) {
+    const source = { ...job, title: '技术岗位', excerpt: '薪资：' + text };
+    const [projected] = projectBrowsingJobs([source]).jobs;
+    assert.equal(parseSalaryRange(projected)?.min, min, text);
+    assert.deepEqual(parseSalaryRange(projected), parseSalaryRange(source));
+  }
+  for (const text of ['9000-13000k', '6000-9000K', '1W-10000W 元/年']) {
+    const source = { ...job, title: '技术岗位', excerpt: '薪资：' + text };
+    assert.equal(parseSalaryRange(source), null);
+    assert.equal(extractSalary(source).suspectRaw, text);
+  }
 });
 
 void test('major extraction and tiering preserve unlimited+preference openness and reject skill prose', () => {

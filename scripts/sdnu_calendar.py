@@ -40,7 +40,8 @@ def supplement(state, document):
     """Do not renew the NAS success timestamp or replace newer official data."""
     sid = SOURCE['id']
     status = state['sources'].get(sid, {})
-    if status.get('status') not in {'failed', 'backoff'}:
+    partial = status.get('status') == 'partial'
+    if status.get('status') not in {'failed', 'backoff', 'partial'}:
         return
     data = json.loads(document)
     observed = datetime.fromisoformat(data['observed_at']).astimezone(c.TZ)
@@ -57,6 +58,8 @@ def supplement(state, document):
         if not re.fullmatch(r'\d+', event['article']):
             continue
         url = f"http://www.yjsjy.sdnu.edu.cn/info/1031/{event['article']}.htm"
+        if partial and url not in queued:
+            continue
         item = dict(url=url, title=event['title'], kind='宣讲会', published_at=event['published'],
                     structured=dict(schoolName='山东师范大学', fairDate=event['date'],
                                     fairStartTime=event['start'], fairEndTime=event.get('end'),
@@ -80,7 +83,8 @@ def supplement(state, document):
         status['supplemented_at'] = stamp
         today = datetime.now(c.TZ).date().isoformat()
         upcoming = sum(job['talk_event']['date'] >= today for job in incoming)
-        status['coverage'] = (f"NAS 未读到列表，补录核对了 {len(incoming)} 场官网日程，"
+        prefix = 'NAS 部分详情未取得' if partial else 'NAS 未读到列表'
+        status['coverage'] = (f"{prefix}，补录核对了 {len(incoming)} 场官网日程，"
                               f"其中今天及以后 {upcoming} 场，核实时间 {stamp}")
         print(status['coverage'])
 

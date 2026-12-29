@@ -8,6 +8,12 @@ import collect_reputation as c
 from tests.test_reputation import document, AT, CONFIG, FakePublicClient
 
 class QualityTests(unittest.TestCase):
+    def test_board_and_client_are_not_automatically_the_employer(self):
+        for title, name in [('在58同城找到的美团实习体验', '58集团'), ('在阿里云客户公司的工作体验', '阿里巴巴集团'),
+                            ('在大华的供应商工作体验', '大华股份')]:
+            self.assertEqual(c.attribution_for(title, '我在这里工作了一年。', [name]), 'uncertain')
+        self.assertEqual(c.attribution_for('58同城职场体验', '我在这里工作了一年。', ['58集团']), 'target')
+
     def moment_document(self, **changes):
         state = c.extract_state(document())
         row = state['app']['random-app-key']['postList'][0]

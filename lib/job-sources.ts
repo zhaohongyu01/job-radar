@@ -28,6 +28,7 @@ export function announcementAction(job: Job, channel?: JobSourceChannel | null) 
     return { url: apply, label: '前往投递' };
   }
   if (source && source !== blocked) {
+    if (source === 'https://www.whchem.com/column/307/') return { url: source, label: '查看社招渠道' };
     return { url: source, label: secondary ? '查看该源公告' : job.provenance === '第三方线索' ? '查看线索' : '查看原公告' };
   }
   if (!secondary && job.recruitment_lookup_url && job.recruitment_lookup_url !== blocked) {

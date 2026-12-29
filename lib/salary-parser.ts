@@ -68,6 +68,11 @@ function hasLeadingZeroCode(s: string): boolean {
   return /^0\d+$/.test(s);
 }
 
+// A four-digit K amount or a four-digit 万 amount can be a repeated unit.
+function suspectUnit(amount: number, unit: string): boolean {
+  return amount >= 1000 && /^(?:[kKwW]|万)$/.test(unit);
+}
+
 function evaluateCandidate(
   expr: string,
   rawForFilter: string,
@@ -80,7 +85,7 @@ function evaluateCandidate(
   const fullContext = `${trimmed} ${context}`;
 
   // Reject calendar years like "2024-2025" or "2026-01" at title end
-  if (/^(?:19|20)\d{2}\s*[-~至–—]/.test(trimmed)) return null;
+  if (fromTitle && /^(?:19|20)\d{2}\s*[-~至–—]/.test(trimmed) && !/[元万kKwW/]/.test(trimmed)) return null;
 
   const display = compactDisplay(trimmed);
 
@@ -110,10 +115,13 @@ function evaluateCandidate(
     const unit1 = rangeMatch[2] || '';
     const rawNum2 = Number.parseFloat(rangeMatch[3]);
     const unit2 = rangeMatch[4] || '';
-    if (isLikelyCalendarYearRange(rawNum1, rawNum2, unit1, unit2)) return null;
+    if (!hasExplicitMonthly && isLikelyCalendarYearRange(rawNum1, rawNum2, unit1, unit2)) return null;
 
     const effUnit1 = unit1 || unit2;
     const effUnit2 = unit2 || unit1;
+    if (suspectUnit(rawNum1, effUnit1) || suspectUnit(rawNum2, effUnit2)) {
+      return { display: null, monthly: null, period: 'suspect', suspectRaw: display };
+    }
     let val1 = rawNum1 * salaryUnitMultiplier(effUnit1);
     let val2 = rawNum2 * salaryUnitMultiplier(effUnit2);
 
@@ -160,6 +168,7 @@ function evaluateCandidate(
     const rawNum1 = Number.parseFloat(aboveMatch[1]);
     const unit1 = aboveMatch[2] || '';
     const isWan = isWanUnit(unit1);
+    if (suspectUnit(rawNum1, unit1)) return { display: null, monthly: null, period: 'suspect', suspectRaw: display };
     let val1 = rawNum1 * salaryUnitMultiplier(unit1);
     const isAnnual = hasExplicitAnnual || (isWan && !hasExplicitMonthly && rawNum1 >= 6);
     if (isAnnual) val1 /= 12;
@@ -187,6 +196,7 @@ function evaluateCandidate(
       const rawNum = Number.parseFloat(singleMatch[1]);
       const unit = singleMatch[2] || '';
       const isWan = isWanUnit(unit);
+      if (suspectUnit(rawNum, unit)) return { display: null, monthly: null, period: 'suspect', suspectRaw: display };
       let val = rawNum * salaryUnitMultiplier(unit);
       const isAnnual = hasExplicitAnnual || (isWan && !hasExplicitMonthly && rawNum >= 6);
       if (isAnnual) val /= 12;
@@ -257,7 +267,7 @@ export function parseSalaryFromText(rawTitle: string, excerpt = ''): ParsedSalar
       unit1 || unit2 || MONTH_PERIOD_RE.test(expr) || YEAR_PERIOD_RE.test(expr) || DAY_PERIOD_RE.test(expr) || HOUR_PERIOD_RE.test(expr),
     );
     const evaluated = evaluateCandidate(expr, rawForFilter, expr, true);
-    if (evaluated && (evaluated.monthly !== null || (evaluated.display !== null && hasUnitOrPeriod))) {
+    if (evaluated && (evaluated.monthly !== null || hasUnitOrPeriod && (evaluated.display || evaluated.suspectRaw))) {
       const stripped = cleanTitle.replace(TITLE_SALARY_RANGE_RE, '').trim();
       return { cleanTitle: stripped || rawTitle, ...evaluated };
     }
@@ -271,7 +281,7 @@ export function parseSalaryFromText(rawTitle: string, excerpt = ''): ParsedSalar
     const rawForFilter =
       hasOpenParen && hasCloseParen ? `${leading.trim()}${expr.trim()}${closing.trim()}` : expr.trim();
     const evaluated = evaluateCandidate(expr, rawForFilter, expr, true);
-    if (evaluated && (evaluated.monthly !== null || evaluated.display !== null)) {
+    if (evaluated && (evaluated.monthly !== null || evaluated.display || evaluated.suspectRaw)) {
       const stripped = cleanTitle.replace(TITLE_SALARY_ABOVE_RE, '').trim();
       return { cleanTitle: stripped || rawTitle, ...evaluated };
     }

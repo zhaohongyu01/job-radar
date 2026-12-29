@@ -3190,16 +3190,46 @@ class CollectionTests(unittest.TestCase):
             'workContent': '负责声学器件研发', 'serviceCondition': '声学、电子信息相关专业',
         }})
         with patch.object(c, 'fetch', return_value=list_payload):
-            items, pages = c.hotjob_jobs_list(goer, 1)
-        self.assertEqual(pages, 2)
+            items, meta = c.hotjob_jobs_list(goer, 1)
+        self.assertEqual(meta['totalPage'], 2)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]['identity'], 'hotjob:goertek-campus:abc123')
         with patch.object(c, 'fetch', return_value=detail_payload):
             job = c.hotjob_jobs_detail(items[0], goer)
         self.assertEqual(job['kind'], '具体岗位')
+        direct = goer['url'].replace('school.html', 'posDetail.html?postId=abc123&postType=campus')
+        self.assertEqual(job['application_url'], direct)
+        old = dict(job, source_url=goer['url'] + '?postId=abc123', application_url=None)
+        published = c.public_record(old)
+        self.assertEqual((published['id'], published['source_url'], published['application_url']),
+                         (job['id'], direct, direct))
+        social = c.public_record(dict(old, source_id='whchem-social'))
+        self.assertEqual(social['source_url'], c.WHCHEM_SOCIAL_CHANNEL)
+        self.assertIsNone(social['application_url'])
         self.assertIn('青岛', job['cities'])
         self.assertIn('潍坊', job['cities'])
         self.assertIn('电子信息', job['majors'])
+
+    def test_hotjob_page_size_switch_recovers_gap_and_rejects_duplicate_inventory(self):
+        def response(page, size, ids):
+            return json.dumps({'data': {'pageForm': {
+                'currentPage': page, 'pageSize': size, 'dataCount': 89,
+                'pageData': [{'postId': str(i), 'postName': f'岗位{i}'} for i in ids],
+            }}})
+
+        source = c.HOTJOB_SOURCES['whchem-campus']
+        responses = [response(1, 15, range(15)), response(2, 50, range(50, 89)),
+                     response(1, 50, range(50))]
+        with patch.object(c, 'fetch', side_effect=responses):
+            batches = list(c.hotjob_inventory(source, {}))
+        self.assertEqual([complete for _, complete in batches], [False, False, True])
+        self.assertEqual(len({c.item_id(i) for batch, _ in batches for i in batch}), 89)
+        with patch.object(c, 'fetch', side_effect=[responses[2], response(2, 50, range(49, 88))]):
+            pages = c.hotjob_inventory(source, {})
+            self.assertFalse(next(pages)[1])
+            self.assertFalse(next(pages)[1])
+            with self.assertRaisesRegex(ValueError, '88/89'):
+                next(pages)
 
 
 if __name__=='__main__': unittest.main()

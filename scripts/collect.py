@@ -732,9 +732,7 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
 CCCC_SOURCES = ('ccccltd-campus', 'ccccltd-social')
 # Both workflows read the same repository variable when constructing their shards.
 SOURCE_PACKS = {
-    'regional-official': ['jinan', 'jinan-employment', 'gzw'] + [
-        s['id'] for s in SOURCES if s.get('pack') == 'regional-official'
-    ],
+    'regional-official': ['jinan', 'jinan-employment', 'gzw'],
     'universities-a': ['nankai-talks', 'pku-talks', 'sdu', 'sdu-talks', 'sdjzu-talks', 'sdjt-talks', 'sdjzu-jobs', 'sdjt-jobs', 'scau-talks', 'sztu-talks', 'nuist-talks', 'tongji-talks', 'hdu-talks', 'sjtu-campus-events'],
     # Same-state bounded Cloud/NAS trial: 9 vs 44 recovered Nankai details,
     # jy.scu.edu.cn blocks overseas cloud IPs with HTTP 403/483 WAF,
@@ -749,7 +747,11 @@ SOURCE_PACKS = {
                                         'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
     'finance': [s['id'] for s in SOURCES if s.get('adapter') == 'official_bank' or s.get('pack') == 'finance'],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
-    'public-leads': ['wondercv', 'offerjack'],
+    # Use spare time on this parallel worker. The portal's trust and source
+    # family stay on each definition, independent of the worker assignment.
+    'public-leads': ['wondercv', 'offerjack'] + [
+        s['id'] for s in SOURCES if s.get('pack') == 'regional-official'
+    ],
 }
 if os.environ.get('CCCC_ON_NAS') == 'true':
     for identifier in CCCC_SOURCES:
@@ -1623,6 +1625,15 @@ def inline_detail(values, sections=()):
     return '<div id="zoom">' + ''.join(parts) + '</div>'
 
 
+HOTJOB_SOURCES = {s['id']: s for s in SOURCES if s.get('adapter') == 'hotjob_jobs'}
+WHCHEM_SOCIAL_CHANNEL = 'https://www.whchem.com/column/307/'
+
+
+def hotjob_detail_url(source, post_id):
+    route = source['id'].rsplit('-', 1)[1]
+    return urllib.parse.urljoin(source['url'], f'posDetail.html?postId={post_id}&postType={route}')
+
+
 def hotjob_jobs_list(source, page, page_size=50):
     """Read public jobs from an official Hotjob/Dayee wecruit portal API."""
     origin = urllib.parse.urlunsplit((*urllib.parse.urlsplit(source['url'])[:2], '', '', ''))
@@ -1649,7 +1660,7 @@ def hotjob_jobs_list(source, page, page_size=50):
         title = clean(str(row.get('postName') or ''))
         if not post_id or not title:
             continue
-        detail_url = f"{source['url']}?postId={post_id}"
+        detail_url = hotjob_detail_url(source, post_id)
         published_raw = str(row.get('publishDate') or row.get('publishFirstDate') or '')[:10]
         published = published_raw if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', published_raw) else None
         company = clean(str(row.get('orgName') or source['institution']))
@@ -1675,10 +1686,39 @@ def hotjob_jobs_list(source, page, page_size=50):
             'kind': '具体岗位',
             'is_active_listing': True,
         })
-    total_pages = int(page_form.get('totalPage') or 0)
-    if total_pages == 0 and not rows:
-        return [], 0
-    return items, max(1, total_pages)
+    return items, page_form
+
+
+def hotjob_inventory(source, status):
+    """Request the first uncovered offset. Hotjob can switch 50/15 rows per page."""
+    size = 50
+    seen = set()
+    covered = set()
+    received = set()
+    expected = None
+    while True:
+        offset = next((i for i in range(expected or 0) if i not in covered), 0)
+        page = offset // size + 1
+        batch, meta = hotjob_jobs_list(source, page, size)
+        count = int(meta['dataCount'])
+        size = int(meta['pageSize'])
+        current = int(meta['currentPage'])
+        if size <= 0 or current != page or count < 0 or (expected is not None and count != expected):
+            raise ValueError('官网分页或职位总数变动，保留未见岗位')
+        # A repeated request can fill a gap if the server now honours pageSize.
+        if (current, size) in received:
+            raise ValueError(f'官网分页未推进（{len(seen)}/{expected}），保留未见岗位')
+        received.add((current, size))
+        expected = status['total_items'] = count
+        start = (current - 1) * size
+        covered.update(range(start, start + len(meta['pageData'])))
+        seen.update(item['identity'] for item in batch)
+        complete = len(seen) == count and len(covered) == count and all(i < count for i in covered)
+        yield batch, complete
+        if complete:
+            return
+        if not batch or len(covered) >= count:
+            raise ValueError(f'官网职位清单不完整（{len(seen)}/{count}），保留未见岗位')
 
 
 def hotjob_jobs_detail(item, source, timeout=8, retries=1):
@@ -1701,7 +1741,7 @@ def hotjob_jobs_detail(item, source, timeout=8, retries=1):
     )
     payload = json.loads(raw)
     data = payload.get('data')
-    if not isinstance(data, dict) or not data.get('postName'):
+    if not isinstance(data, dict) or not data.get('postName') or data.get('postId') != post_id:
         raise ValueError('official Hotjob detail API returned empty data')
     company = clean(str(data.get('orgName') or item.get('company') or source['institution']))
     title = clean(str(data.get('postName') or item.get('title') or ''))
@@ -3265,7 +3305,7 @@ def parse_detail(html, item, source, *, fetched=False):
                 application_url=website
         elif item.get('application_url'):
             application_url=item['application_url']
-    if source.get('adapter') in {'zhiye_jobs', 'haier_jobs', 'haier_campus'} and item.get('application_url'):
+    if source.get('adapter') in {'zhiye_jobs', 'hotjob_jobs', 'haier_jobs', 'haier_campus'} and item.get('application_url'):
         application_url=safe_url(item['application_url'],item['url'],True)
     links=[]
     attachments=[]
@@ -4463,7 +4503,7 @@ def deduplicate(jobs, checks=None):
 
     employer_hosts = {}
     for source in SOURCES:
-        if source.get('adapter') in {'official_bank', 'zhiye_jobs', 'haier_jobs', 'haier_campus'}:
+        if source.get('adapter') in {'official_bank', 'zhiye_jobs', 'hotjob_jobs', 'haier_jobs', 'haier_campus'}:
             employer = source['name'].split('·')[0].strip()
             employer_hosts.setdefault(employer, set()).add(urllib.parse.urlsplit(source['url']).hostname)
     evidence = job_links.recruitment_evidence(jobs, checks or {}, dt.datetime.now(TZ).date().isoformat())
@@ -4677,6 +4717,15 @@ def public_record(job, link_repairs=None):
     structured = row.get('structured') or {}
     if 'gonggaoContent' in structured or 'fairDetail' in structured:
         row['structured'] = {k:v for k,v in structured.items() if k not in ('gonggaoContent', 'fairDetail')}
+    # Repair cached links without changing job IDs or verification timestamps.
+    hotjob = HOTJOB_SOURCES.get(row.get('source_id'))
+    if hotjob:
+        post_id = structured.get('postId') or urllib.parse.parse_qs(
+            urllib.parse.urlsplit(row.get('source_url') or '').query).get('postId', [''])[0]
+        if row['source_id'] == 'whchem-social':
+            row.update(source_url=WHCHEM_SOCIAL_CHANNEL, application_url=None)
+        elif post_id:
+            row['source_url'] = row['application_url'] = hotjob_detail_url(hotjob, post_id)
     structured_uuid = str((row.get('structured') or {}).get('Id') or '').strip()
     if re.fullmatch(r'[0-9a-fA-F-]{36}', structured_uuid):
         for url_field in ('source_url', 'application_url'):
@@ -5446,6 +5495,8 @@ def run(args):
             deep_patrolled = False
             total = 0
             status['list_complete'] = False
+            if source.get('adapter') == 'hotjob_jobs':
+                hotjob_pages = hotjob_inventory(source, status)
             for slot in range(1,page_budget+1):
                 if head_only:
                     page = slot
@@ -5628,7 +5679,8 @@ def run(args):
                     elif source.get('adapter')=='zhiye_jobs':
                         found,total=zhiye_jobs_list(source,page)
                     elif source.get('adapter')=='hotjob_jobs':
-                        found,total=hotjob_jobs_list(source,page)
+                        found, complete = next(hotjob_pages)
+                        total = (page if complete else page + 1) if status['total_items'] else 0
                     elif source.get('adapter')=='haier_jobs':
                         found,total=haier_jobs_list(page)
                     elif source.get('adapter')=='haier_campus':
@@ -5653,13 +5705,14 @@ def run(args):
                         deep_patrolled = True
                     if '_total_items' in source:
                         status['total_items'] = source.pop('_total_items')
-                    elif total is not None and status['pages'] == 1:
+                    elif total is not None and status['pages'] == 1 and source.get('adapter') != 'hotjob_jobs':
                         status['total_items'] = total
                     if ((page_number if is_offerjack else page)==1 and not found and total!=0 and
                             not source.get('allow_empty_pages')):
                         raise ValueError('no announcement links; parser or source may have changed')
                     repeated=bool(found) and all(i.get('identity',i['url']) in known for i in found)
-                    if repeated and not is_offerjack: raise ValueError('pagination repeated; coverage incomplete')
+                    if repeated and not is_offerjack and source.get('adapter') != 'hotjob_jobs':
+                        raise ValueError('pagination repeated; coverage incomplete')
                 except Exception as exc:
                     if not items: raise
                     status['errors'].append({'url':source['url'],'reason':f'列表分页中断：{exc}'[:200]})

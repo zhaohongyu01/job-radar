@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import collect
 import datetime as dt
-from opportunity_facts import assess_opportunity_validity
+from opportunity_facts import assess_opportunity_validity, availability_evidence
 
 FIXTURE = json.loads((ROOT / 'tests/fixtures/multicity-regressions.json').read_text(encoding='utf-8'))
 
@@ -52,6 +52,49 @@ class MulticityLocationsTests(unittest.TestCase):
         evidence = collect.extract_locations_from_text([], '工作地点：北京、上海', '示例（苏州）有限公司招聘', '示例（苏州）有限公司')
         row = collect.public_record(dict(title='招聘', company='', body='', location_evidence=evidence))
         self.assertEqual(set(row['cities']), {'北京', '上海'})
+
+    def test_official_active_inventory_emits_verified_open_evidence_and_merges_cleanly(self):
+        now = dt.datetime.fromisoformat('2026-12-30T12:00:00+08:00')
+        active_official = {
+            'id': 'job-official-1',
+            'source_id': 'hisense-campus',
+            'source_name': '海信集团 · 校园招聘',
+            'source_url': 'https://hisense.zhiye.com/campus/detail?jobAdId=1',
+            'title': '软件工程师',
+            'company': '海信集团',
+            'kind': '具体岗位',
+            'body': '负责核心系统研发。',
+            'listing_status': 'active',
+            'listing_checked_at': '2026-12-30T08:00:00+08:00',
+        }
+        pub = collect.public_record(active_official)
+        self.assertIsNotNone(pub['availability_evidence'])
+        self.assertEqual(pub['availability_evidence']['kind'], 'open')
+        self.assertTrue(pub['availability_evidence']['verified'])
+        self.assertEqual(assess_opportunity_validity(pub, now), 'confirmed_open')
+
+        # Non-inventory sources (e.g., recovered university announcement) never gain active-inventory open evidence.
+        non_inv = dict(active_official, source_id='sdu', source_name='山东大学')
+        self.assertIsNone(collect.public_record(non_inv)['availability_evidence'])
+
+        # Unconfirmed / withdrawn / unavailable official listings never emit open evidence.
+        for patch_fields in (
+            {'listing_status': 'unconfirmed'},
+            {'listing_status': 'withdrawn'},
+            {'source_unavailable': True},
+            {'detail_verification': 'failed'},
+        ):
+            self.assertIsNone(availability_evidence({**active_official, **patch_fields}, official_active_source=True))
+
+        # Explicit long-term notice keeps long_term kind.
+        lt = dict(active_official, body='本岗位长期招聘，欢迎投递。', last_verified_at='2026-12-30T08:00:00+08:00')
+        self.assertEqual(collect.public_record(lt)['availability_evidence']['kind'], 'long_term')
+
+        # Merging an official active duplicate into an unverified lead promotes verified availability_evidence.
+        parent = dict(non_inv, id='job-lead-1', availability_evidence=None, duplicate_sources=[], duplicate_ids=[])
+        collect._merge_job_into_parent(parent, pub)
+        self.assertEqual(parent['availability_evidence']['kind'], 'open')
+        self.assertTrue(parent['availability_evidence']['verified'])
 
 
 if __name__ == '__main__':

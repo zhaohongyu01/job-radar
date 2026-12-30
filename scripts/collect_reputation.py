@@ -24,7 +24,7 @@ from city_registry import cities_in_text
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://www.nowcoder.com'
 CHANNELS = ('discussion', 'interview')
-NORMALIZER_VERSION = 7
+NORMALIZER_VERSION = 8
 # Only for posts on the matching company page. Never use short forms as
 # corporate identity aliases or as a reason to merge unrelated employers.
 EXPERIENCE_ALIASES = {
@@ -46,6 +46,12 @@ EXPERIENCE_ALIASES = {
     '三一重工': ('三一',),
     '58集团': ('58', '58同城'),
     '中兴通讯': ('中兴',),
+    '歌尔股份': ('歌尔',),
+    '万华化学': ('万华',),
+    '中国重汽': ('重汽',),
+    '威高集团': ('威高',),
+    '烟台杰瑞石油服务集团股份有限公司': ('杰瑞', '杰瑞集团'),
+    '北汽福田汽车股份有限公司': ('北汽福田',),
 }
 PROMO = re.compile(r'内推码|推荐码|加群|扫码|课程推广|\breferral\b|内推链接', re.I)
 FIRSTHAND = re.compile(
@@ -226,7 +232,7 @@ def attribution_for(title, text, names):
                 return 'target'
         if any(re.search(
             r'(?:在|入职|说说)?' + re.escape(name)
-            + r'(?:的工作经历|工作(?:的)?经历与感悟|之后的感受|的感受|实习(?:已经|的)?[一二三四五六七八九十两半\d]+个月|做[^\s，。！？!?]{1,10}是一种什么体验)',
+            + r'(?:的工作经历|工作(?:的)?经历与感悟|之后的感受|的感受|实习(?:已经|的)?[一二三四五六七八九十两半\d]+个月|入职(?:满|了)?[一二三四五六七八九十两半\d]+(?:个月|年)|上岸(?:满|了)?[一二三四五六七八九十两半\d]+(?:个月|年)|做[^\s，。！？!?]{1,10}是一种什么体验)',
             title,
         ) for name in aliases):
             return 'target'
@@ -246,7 +252,7 @@ def attribution_for(title, text, names):
     for name in [*aliases, *page_aliases]:
         target = re.escape(name)
         if re.search(
-            r'(?:(?:我|本人)(?:曾|之前|目前|现在)?(?:在|入职|来|来到|加入)|(?:^|[，。！？!?；;\s])(?:入职|加入|今年[一二三四五六七八九十\d]+月入职|去年入职))[“\" ]*'
+            r'(?:(?:我|本人)(?:曾|之前|目前|现在)?(?:在|入职|来|来到|加入)|(?:^|[，。！？!?；;\s])(?:来到|来[\u4e00-\u9fff]{1,6}的|入职|加入|今年[一二三四五六七八九十\d]+月入职|去年入职))[“\" ]*'
             + target
             + r'[^，。！？!?；;\n]{0,16}(?:工作|上班|实习|任职|待过|待了|呆了|干了|干过|在职|做[^\s，。！？!?]{1,8}|[一二三四五六七八九十两半\d]+\s*(?:年|个月))',
             text,
@@ -596,9 +602,9 @@ def collect(config, state, state_path, budget, limit, force=False):
         if old.get('retry_after', 0) > now:
             continue
         # Newer attribution rules only affect posts flagged by recheck_candidates.
-        # Keep unrelated v5/v6 pages on the usual rotation instead of invalidating the whole cache.
+        # Keep unrelated v5/v6/v7 pages on the usual rotation instead of invalidating the whole cache.
         current = old.get('normalizer_version') == NORMALIZER_VERSION or (
-            old.get('normalizer_version') in (5, 6) and not candidates.get(key)
+            old.get('normalizer_version') in (5, 6, 7) and not candidates.get(key)
         )
         if not force and current and old.get('status') == 'ok' and old.get('last_success_epoch', 0) + config['cache_hours'] * 3600 > now:
             report['cached'] += 1

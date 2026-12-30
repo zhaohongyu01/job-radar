@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultFilters, filterJobs, personalFor, validatePersonal, locationMatch, isExpired } from '../lib/jobs.ts';
+import { defaultFilters, filterJobs, personalFor, validatePersonal, locationMatch, isExpired, mergeDuplicateOpportunities } from '../lib/jobs.ts';
 import type { Job } from '../lib/jobs.ts';
 import validityCases from './fixtures/opportunity-validity.json' with { type: 'json' };
 import { citiesInText, ALL_CITIES, loadAllCities } from '../lib/cities.ts';
@@ -82,4 +82,67 @@ await test('duplicate IDs retain personal notes and legacy applied dates remain 
   assert.equal(personalFor(job, records).notes, '技术面材料');
   assert.equal(personalFor(job, records).applied_at, undefined);
   assert.equal(personalFor(job, records).application_stage, 'interview');
+});
+
+await test('stale no-deadline announcements show aged label while staying unconfirmed, and verified open evidence merges across duplicates', () => {
+  const staleNoDeadline = fixtureJob({
+    published_at: '2026-06-01',
+    last_verified_at: '2026-10-24T00:00:00+08:00',
+    deadline: null,
+  });
+  const staleResult = assessOpportunityValidity(staleNoDeadline, now);
+  assert.equal(staleResult.status, 'unconfirmed');
+  assert.equal(staleResult.label, '较久未核验');
+  assert.match(staleResult.reason, /90 天/);
+
+  const oldWithFutureDeadline = fixtureJob({
+    published_at: '2026-06-01',
+    last_verified_at: '2026-10-24T00:00:00+08:00',
+    deadline: '2026-12-31',
+  });
+  assert.equal(assessOpportunityValidity(oldWithFutureDeadline, now).label, '有效性待核实');
+
+  const lead = fixtureJob({
+    id: 'dup-lead-1',
+    source_id: 'wondercv',
+    source_name: '超级简历',
+    provenance: '第三方线索',
+    company: '海信集团',
+    title: '海信集团2027届秋季校园招聘',
+    kind: '招聘公告',
+    types: ['校招'],
+    graduation_years: ['2027'],
+    cities: ['青岛'],
+    first_seen_at: '2026-10-20T00:00:00+08:00',
+    availability_evidence: null,
+  });
+  const official = fixtureJob({
+    id: 'dup-official-1',
+    source_id: 'sdu',
+    source_name: '山东大学学生就业创业指导中心',
+    provenance: '公开原始来源',
+    company: '海信集团',
+    title: '海信集团2027届秋季校园招聘',
+    kind: '招聘公告',
+    types: ['校招'],
+    graduation_years: ['2027'],
+    cities: ['青岛'],
+    first_seen_at: '2026-10-21T00:00:00+08:00',
+    listing_status: 'active',
+    listing_checked_at: '2026-10-24T08:00:00+08:00',
+    availability_evidence: {
+      kind: 'open',
+      text: '招聘状态：在招',
+      checked_at: '2026-10-24T08:00:00+08:00',
+      verified: true,
+    },
+  });
+  const mergedList = mergeDuplicateOpportunities([lead, official]);
+  assert.equal(mergedList.length, 1);
+  assert.equal(assessOpportunityValidity(mergedList[0], now).status, 'confirmed_open');
+
+  const withdrawnDup = { ...official, id: 'dup-withdrawn-1', listing_status: 'withdrawn' as const };
+  const [mergedWithWithdrawn] = mergeDuplicateOpportunities([lead, withdrawnDup]);
+  assert.equal(mergedWithWithdrawn.availability_evidence, null);
+  assert.equal(assessOpportunityValidity(mergedWithWithdrawn, now).status, 'closed');
 });

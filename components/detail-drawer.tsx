@@ -51,6 +51,7 @@ import {
 } from '@/lib/jobs';
 import type { Filters, Job, Personal, PersonalRecord } from '@/lib/jobs';
 import { announcementAction, applyActiveChannel } from '@/lib/job-sources';
+import { assessOpportunityValidity } from '@/lib/opportunity-validity';
 import { buildGroupRoleItems } from '@/lib/grouping';
 import type { GroupRoleItem } from '@/lib/grouping';
 import { positionMatches } from '@/lib/eligibility';
@@ -218,6 +219,11 @@ export function DetailDrawer({
   const locationInfo = useMemo(
     () => (selected ? buildLocationPresentation(selected, preferredCities) : null),
     [selected, preferredCities],
+  );
+
+  const validity = useMemo(
+    () => (selected ? assessOpportunityValidity(selected, now) : null),
+    [selected, now],
   );
 
   const structuredBody = useMemo(
@@ -490,6 +496,20 @@ export function DetailDrawer({
                   })[selected.link_check.status]}
                 </p>
               )}
+              {!unavailable &&
+                activeChannel?.isPrimary &&
+                selected.kind !== '宣讲会' &&
+                validity &&
+                (validity.status === 'confirmed_open' ||
+                  validity.status === 'long_term' ||
+                  validity.label === '较久未核验') && (
+                  <p className="detail-foot-note">
+                    招聘状态：{validity.label} · {validity.reason}
+                    {validity.status === 'confirmed_open' && validity.checkedAt
+                      ? `（核验于 ${formatDate(validity.checkedAt, true)}）`
+                      : ''}
+                  </p>
+                )}
               {!unavailable && activeChannel?.isPrimary && selected.application_evidence && action?.url === selected.application_url && (
                 <p className="detail-foot-note">{selected.application_evidence}。请在招聘页核对岗位、城市和批次。</p>
               )}

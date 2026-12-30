@@ -27,5 +27,16 @@ export function assessOpportunityValidity(job: Job, now: number) {
   }
   if (evidence?.verified && evidence.kind === 'long_term') return { status: 'long_term' as ValidityStatus, label: '原文长期招聘', reason: '具体岗位仍请核对原公告', checkedAt };
   if (evidence?.verified && evidence.kind === 'open' && age >= 0 && age <= policy.recent_evidence_days * 86400000) return { status: 'confirmed_open' as ValidityStatus, label: '近期核验在招', reason: evidence.text, checkedAt };
-  return { status: 'unconfirmed' as ValidityStatus, label: age > policy.stale_evidence_days * 86400000 ? '较久未核验' : '有效性待核实', reason: '缺少近期仍开放的明确证据；无截止日不代表已关闭', checkedAt };
+  const publishedAt = job.published_at ? Date.parse(job.published_at) : Number.NaN;
+  const publishedAge = Number.isFinite(publishedAt) ? now - publishedAt : Number.NEGATIVE_INFINITY;
+  const staleMs = policy.stale_evidence_days * 86400000;
+  const staleByPublish = !job.deadline && publishedAge > staleMs;
+  return {
+    status: 'unconfirmed' as ValidityStatus,
+    label: age > staleMs || staleByPublish ? '较久未核验' : '有效性待核实',
+    reason: staleByPublish
+      ? `发布已超 ${policy.stale_evidence_days} 天且无明确截止日，请核实是否仍在招`
+      : '缺少近期仍开放的明确证据；无截止日不代表已关闭',
+    checkedAt,
+  };
 }

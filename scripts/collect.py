@@ -788,6 +788,9 @@ _ACTIVE_LISTING_ADAPTERS = {
     'zhiye_jobs', 'hotjob_jobs', 'haier_jobs', 'haier_campus',
     'zk_jobs', 'sinotruk_jobs', 'ciic_ihr_jobs', 'sdhsg_jobs',
 }
+_ACTIVE_LISTING_SOURCES = {
+    s['id'] for s in SOURCES if s.get('adapter') in _ACTIVE_LISTING_ADAPTERS
+}
 _OFFICIAL_DIRECT_POSITION_SOURCES = {
     s['id'] for s in SOURCES
     if s.get('adapter') in (_ACTIVE_LISTING_ADAPTERS | {'official_bank'})
@@ -4943,6 +4946,24 @@ def _merge_job_into_parent(parent, job):
     if (not job.get('source_unavailable') and not parent.get('source_unavailable')
             and (job.get('listing_checked_at') or '') > (parent.get('listing_checked_at') or '')):
         parent.update({field: job.get(field) for field in LISTING_FIELDS})
+    if (
+        not job.get('source_unavailable')
+        and job.get('listing_status') != 'withdrawn'
+        and isinstance(job.get('availability_evidence'), dict)
+        and job['availability_evidence'].get('verified')
+    ):
+        cur_ev = parent.get('availability_evidence')
+        cand_ev = job['availability_evidence']
+        if (
+            not isinstance(cur_ev, dict)
+            or not cur_ev.get('verified')
+            or (cand_ev.get('kind') == 'long_term' and cur_ev.get('kind') != 'long_term')
+            or (
+                cur_ev.get('kind') == cand_ev.get('kind')
+                and (cand_ev.get('checked_at') or '') > (cur_ev.get('checked_at') or '')
+            )
+        ):
+            parent['availability_evidence'] = cand_ev
     job_url = job.get('source_url', '')
     if not job_url or job_url not in existing_urls or job['id'] not in existing_ids:
         parent['duplicate_sources'].append({
@@ -5502,7 +5523,10 @@ def public_record(job, link_repairs=None):
     if row.get('kind') != '宣讲会':
         row = refine_facts(row)
         row['employment_type'] = employment_type((row.get('title') or '') + '\n' + (row.get('body') or ''))
-        row['availability_evidence'] = availability_evidence(row)
+        row['availability_evidence'] = availability_evidence(
+            row,
+            official_active_source=row.get('source_id') in _ACTIVE_LISTING_SOURCES,
+        )
     if row.get('source_id', '').endswith('-talks'):
         # Older retained state predates the dedicated event field. Rebuild it
         # from structured list data and the event lines already in the body.

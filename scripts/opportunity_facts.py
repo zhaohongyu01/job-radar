@@ -42,7 +42,7 @@ def employment_type(text):
     return 'unknown'
 
 
-def availability_evidence(job):
+def availability_evidence(job, *, official_active_source=False):
     text = job.get('body') or ''
     patterns = [('long_term', r'(?:招聘期限|招聘时间|本岗位|本次招聘)[：:\s]*(?:长期|常年)(?:招聘)?'),
                 ('open', r'(?:岗位状态|招聘状态)[：:\s]*(?:招聘中|开放|在招)')]
@@ -52,4 +52,17 @@ def availability_evidence(job):
             return {'kind': kind, 'text': match[0],
                     'checked_at': job.get('detail_verified_at') or job.get('last_verified_at'),
                     'url': job.get('source_url'), 'verified': job.get('detail_verification') != 'failed'}
+    if (
+        official_active_source
+        and job.get('listing_status') == 'active'
+        and job.get('listing_checked_at')
+        and not job.get('source_unavailable')
+        and job.get('detail_verification') != 'failed'
+    ):
+        return {
+            'kind': 'open',
+            'text': '官网在招列表已核实仍在架',
+            'checked_at': job['listing_checked_at'],
+            'verified': True,
+        }
     return None

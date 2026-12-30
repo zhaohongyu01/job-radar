@@ -1222,6 +1222,21 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
     existing.listing_status = job.listing_status;
     existing.listing_checked_at = job.listing_checked_at;
   }
+  if (
+    !job.source_unavailable &&
+    job.listing_status !== 'withdrawn' &&
+    job.availability_evidence?.verified
+  ) {
+    const curEv = existing.availability_evidence;
+    const candEv = job.availability_evidence;
+    if (
+      !curEv?.verified ||
+      (candEv.kind === 'long_term' && curEv.kind !== 'long_term') ||
+      (curEv.kind === candEv.kind && (candEv.checked_at ?? '') > (curEv.checked_at ?? ''))
+    ) {
+      existing.availability_evidence = candEv;
+    }
+  }
   if (!existing.lifecycle_stage && job.lifecycle_stage) {
     existing.lifecycle_stage = job.lifecycle_stage;
   }

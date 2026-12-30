@@ -256,4 +256,18 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(c.attribution_for('避雷理想汽车', '听说加班很多。', ['理想汽车']), 'uncertain')
         self.assertEqual(c.attribution_for('满帮与孩子王工作体验分享', '先说说满帮吧，我在那儿干了两年。', ['满帮集团']), 'uncertain')
 
+    def test_v8_firsthand_duration_and_arrival_attribution_keeps_negatives_uncertain(self):
+        self.assertEqual(c.attribution_for('万兴科技入职三个月', '三个月已经能够把公司的架构了解清楚了。', ['万兴科技集团股份有限公司', '万兴科技']), 'target')
+        self.assertEqual(c.attribution_for('国家电网上岸一年了，说点小道消息', '入职电网行业已经满一年了。', ['中国电力科学研究院有限公司', '国家电网']), 'target')
+        self.assertEqual(c.attribution_for('B站，夯到爆的实习体验', '来到b站实习，到目前还是感觉很幸福。', ['上海宽娱数码科技有限公司', '哔哩哔哩']), 'target')
+        self.assertEqual(c.attribution_for('联影医疗工作讲究效率，讨论很有氛围', '来心心念念的联影医疗实习了。', ['上海联影医疗科技股份有限公司', '联影医疗']), 'target')
+        for title, text, names in [
+            ('想入职万兴科技三个月吗？', '准备入职万兴科技。', ['万兴科技']),
+            ('对比万兴科技和腾讯入职三个月', '我在万兴科技工作了三个月。', ['万兴科技']),
+            ('老铁的待遇确实不错', '从前公司离职后，顺利入职慢脚了。', ['小米', '小米集团']),
+            ('打工人保险行业工作体验|职场体验', '保险公司内勤还算比较容易进去。', ['中国人寿保险股份有限公司', '中国人寿']),
+            ('如果来到b站实习怎么样？', '听说来到b站实习不错。', ['哔哩哔哩']),
+        ]:
+            self.assertEqual(c.attribution_for(title, text, names), 'uncertain', title)
+
 if __name__=='__main__': unittest.main()

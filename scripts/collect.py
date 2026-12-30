@@ -792,6 +792,22 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
     s['id'] for s in SOURCES
     if s.get('adapter') in (_ACTIVE_LISTING_ADAPTERS | {'official_bank'})
 }
+_SOURCE_INSTITUTIONS = {s['id']: s['institution'] for s in SOURCES if s.get('institution')}
+_PLACEHOLDER_COMPANY_RE = re.compile(
+    r'^(?:默认部门|本部|集团本部|集团总部|通用部门|测试部门|集团发布职位.*|测试专业公司.*)$'
+)
+
+
+def _is_placeholder_company(name):
+    return bool(name and _PLACEHOLDER_COMPANY_RE.fullmatch(clean(str(name))))
+
+
+def _resolve_official_company(candidates, source_id, fallback=''):
+    for candidate in candidates:
+        cleaned = clean(str(candidate or ''))
+        if cleaned and not _is_placeholder_company(cleaned):
+            return cleaned
+    return clean(str(fallback or _SOURCE_INSTITUTIONS.get(source_id) or ''))
 CCCC_SOURCES = ('ccccltd-campus', 'ccccltd-social')
 # Both workflows read the same repository variable when constructing their shards.
 SOURCE_PACKS = {
@@ -1964,7 +1980,11 @@ def zhiye_jobs_list(source, page, page_size=None):
         published = str(row.get('PostDate') or row.get('ChangeDate') or '')[:10]
         if not re.fullmatch(r'20\d{2}-\d{2}-\d{2}', published):
             published = None
-        company = clean(str(row.get('Org') or row.get('ClassificationTwo') or source['institution']))
+        company = _resolve_official_company(
+            (row.get('Org'), row.get('ClassificationTwo')),
+            source['id'],
+            source['institution'],
+        )
         structured = dict(row)
         structured['companyName'] = company
         detail_address = clean(str(row.get('DetailAddress') or ''))
@@ -3580,6 +3600,149 @@ def try_reuse_sdei_position(item, source, reuse_cache, now, cutoff='', listing_s
     return apply_sdei_reuse_donor(item, source, best_donor, now, listing_signature_fn=listing_signature_fn)
 
 
+_EDU_REQ_HEADING_RE = re.compile(
+    r'(?:^|\n)\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?[【\[]?(?:任职要求|岗位要求|任职资格|应聘条件|资格条件|岗位条件|招聘要求|招聘条件|基本要求|基本条件|岗位资格)[】\]]?\s*[：:]?'
+)
+_EDU_NEXT_SECTION_RE = re.compile(
+    r'\n\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?[【\[]?(?:岗位职责|工作职责|工作内容|职位描述|工作地点|工作地址|薪资福利|福利待遇|薪酬福利|报名方式|投递方式|应聘方式|联系我们|联系方式|公司简介|企业简介|单位介绍|关于我们)[】\]]?\s*[：:]?'
+)
+_EDU_NOISE_SENTENCE_RE = re.compile(
+    r'占比|比例|工作站|流动站|师资|学位点|学科点|校友|拥有[^，,。；;]{0,12}(?:博士|硕士)|现有[^，,。；;]{0,12}(?:博士|硕士)|团队[^，,。；;]{0,12}(?:博士|硕士)'
+)
+_EDU_TEACHING_TARGET_RE = re.compile(
+    r'(?:高中|初中|小学|大专|专科|本科|硕士|博士|研究生)(?:生)?(?:课程|教学|授课|辅导|学员|学生|阶段|留学|申请|备考|教研|教材|题库|班级|项目|升学|规划|顾问|咨询|考试|培训|英语|数学|语文|物理|化学|生物|地理|历史|政治|学科)'
+)
+_EDU_PRIORITY_ONLY_RE = re.compile(
+    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|985|211|双一流|海外|有|具备|持有|具有|或|及)?'
+    r'(?:(?:大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生|硕博|本硕)(?:及以上|以上|或以上)?(?:生|学历|学位|学历学位|毕业)?(?:者)?)'
+    r'(?:[^，,。；;\n]{0,8}?(?:优先|加分|更佳|为佳|尤佳))'
+)
+_EDU_ABOVE_RE = re.compile(
+    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|第一学历(?:为)?|学历(?:要求)?[：:\s]*)?'
+    r'(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生)'
+    r'(?:生|学历|学位|学历学位|毕业)?\s*(?:及以上|以上|或以上|起)'
+)
+_EDU_PAIR_RE = re.compile(
+    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|学历(?:要求)?[：:\s]*)?'
+    r'(?:(大专|专科)\s*[、/及或与]\s*(本科)|(本科)\s*[、/及或与]\s*(硕士(?:研究生)?)|(硕士(?:研究生)?)\s*[、/及或与]\s*(博士(?:研究生)?)|(本硕博)|(本硕)|(硕博))'
+    r'(?:及以上|以上|或以上)?'
+)
+_EDU_EXACT_RE = re.compile(
+    r'(?:(?:全日制|统招|普通高校|国家承认|国内外|第一学历(?:为)?)\s*(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生)(?:生|学历|学位|毕业|应届)?|'
+    r'(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生)(?:生)?(?:学历|学位|毕业|应届)|'
+    r'学历(?:要求)?[：:\s]*(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生|高中|中专))'
+)
+_EDU_RANK_MAP = {
+    '高中': (0, '高中'),
+    '中专': (0, '中专'),
+    '大专': (1, '大专'),
+    '专科': (1, '大专'),
+    '高职': (1, '大专'),
+    '本科': (2, '本科'),
+    '学士': (2, '本科'),
+    '硕士': (3, '硕士'),
+    '硕士研究生': (3, '硕士'),
+    '研究生': (3, '硕士'),
+    '博士': (4, '博士'),
+    '博士研究生': (4, '博士'),
+}
+
+
+def extract_education_from_requirements(text):
+    """Conservatively infer a specific position's education threshold from its requirements text."""
+    if not text or not re.search(r'学历|本科|硕士|博士|大专|专科|研究生|本硕|硕博', text):
+        return ''
+    # Prefer explicit requirement sections to avoid company-intro or duty noise.
+    sections = []
+    for match in _EDU_REQ_HEADING_RE.finditer(text):
+        tail = text[match.end():]
+        end_m = _EDU_NEXT_SECTION_RE.search(tail)
+        sections.append(tail[:end_m.start()] if end_m else tail)
+    target_text = '\n'.join(sections) if sections else text
+    if not sections:
+        # Strip obvious company-intro and duty blocks when no requirement heading exists.
+        cleaned_lines = []
+        skip = False
+        for line in target_text.splitlines():
+            stripped = line.strip()
+            if re.match(r'^(?:[一二三四五六七八九十\d]+[、.．]\s*)?[【\[]?(?:公司简介|企业简介|单位介绍|关于我们|岗位职责|工作职责|工作内容)[】\]]?[：:\s]*$', stripped):
+                skip = True
+                continue
+            if re.match(r'^(?:[一二三四五六七八九十\d]+[、.．]\s*)?[【\[]?(?:任职要求|岗位要求|任职资格|应聘条件|资格条件|薪资|工作地点)[】\]]?[：:\s]*', stripped):
+                skip = False
+            if not skip and not re.match(r'^(?:岗位职责|工作职责|公司简介|单位介绍)[：:]', stripped):
+                cleaned_lines.append(line)
+        target_text = '\n'.join(cleaned_lines)
+
+    candidates = []  # (min_rank, is_above, label)
+    unlimited = False
+    for sentence in re.split(r'[\n。；;！!]+', target_text):
+        sent = sentence.strip()
+        if not sent or not re.search(r'学历|本科|硕士|博士|大专|专科|研究生|本硕|硕博|高中|中专', sent):
+            continue
+        if _EDU_NOISE_SENTENCE_RE.search(sent):
+            continue
+        # Remove teaching/tutoring audience mentions and preference-only ("硕士优先") clauses.
+        cleaned = _EDU_TEACHING_TARGET_RE.sub(' ', sent)
+        cleaned = _EDU_PRIORITY_ONLY_RE.sub(' ', cleaned)
+        if re.search(r'学历不限|不限学历|学历(?:要求)?[：:\s]*不限', cleaned):
+            unlimited = True
+            continue
+        matched_spans = []
+        for m in _EDU_PAIR_RE.finditer(cleaned):
+            full = m.group(0)
+            has_above = bool(re.search(r'及以上|以上|或以上', full))
+            if m.group(1):
+                candidates.append((1, has_above, '大专及以上' if has_above else '大专、本科'))
+            elif m.group(3) or m.group(8):
+                candidates.append((2, has_above, '本科及以上' if has_above else '本科、硕士'))
+            elif m.group(5) or m.group(9):
+                candidates.append((3, True, '硕士及以上'))
+            elif m.group(7):
+                candidates.append((2, True, '本科及以上'))
+            matched_spans.append((m.start(), m.end()))
+        for m in _EDU_ABOVE_RE.finditer(cleaned):
+            rank, norm = _EDU_RANK_MAP[m.group(1)]
+            label = '博士' if rank == 4 else f'{norm}及以上'
+            candidates.append((rank, True, label))
+            matched_spans.append((m.start(), m.end()))
+        for m in _EDU_EXACT_RE.finditer(cleaned):
+            if any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans):
+                continue
+            token = m.group(1) or m.group(2) or m.group(3)
+            if not token or token not in _EDU_RANK_MAP:
+                continue
+            # Avoid matching "非全日制硕士" or "本科生" in non-requirement phrases like "与本科生合作".
+            start = max(0, m.start() - 3)
+            if re.search(r'非|面向|协助|指导|带领|配合|服务', cleaned[start:m.start()]):
+                continue
+            rank, norm = _EDU_RANK_MAP[token]
+            candidates.append((rank, False, norm))
+
+    if candidates:
+        min_rank = min(c[0] for c in candidates)
+        max_rank = max(c[0] for c in candidates)
+        any_above = any(c[1] for c in candidates)
+        lowest = [c for c in candidates if c[0] == min_rank]
+        # Prefer explicit "及以上" over bare single label at the same minimum rank.
+        lowest.sort(key=lambda c: (not c[1], len(c[2])))
+        best = lowest[0]
+        if any_above and not best[1] and min_rank < 4:
+            # e.g. "全日制本科及以上，特别优秀者可放宽至大专" -> "大专及以上" so bachelor/master applicants match too.
+            norm_min = next((v[1] for v in _EDU_RANK_MAP.values() if v[0] == min_rank), '')
+            if norm_min:
+                return f'{norm_min}及以上'
+        if not any_above and max_rank > min_rank:
+            # Distinct non-above ranks such as "本科学历，有经验可放宽至大专" -> "大专、本科".
+            rank_labels = {1: '大专', 2: '本科', 3: '硕士', 4: '博士'}
+            if min_rank in rank_labels and max_rank in rank_labels:
+                return '、'.join(rank_labels[r] for r in range(min_rank, max_rank + 1))
+        return best[2]
+    if unlimited:
+        return '不限'
+    return ''
+
+
 def extract_job_sectors(title, company, text, fields=None, structured=None, source=None, kind='招聘公告'):
     """Derive employer sector tags from employer identity and structured nature, never duty/benefit prose."""
     fields = fields or {}
@@ -3930,7 +4093,10 @@ def parse_detail(html, item, source, *, fetched=False):
     raw_edu = fields.get('学历要求') or structured.get('degreereq') or structured.get('graduationYear') or structured.get('Degree') or structured.get('education_required_label') or ''
     cleaned_edu = re.sub(r'(?:20)?\d{2}\s*届(?:[\s,/、，|-]*(?:20)?\d{2}\s*届)*', '', str(raw_edu))
     cleaned_edu = re.sub(r'\s+', ' ', cleaned_edu)
-    cleaned_edu = re.sub(r'^[\s,/、，|-]+|[\s,/、，|-]+$', '', cleaned_edu).strip() or '未明确 / 见原公告'
+    cleaned_edu = re.sub(r'^[\s,/、，|-]+|[\s,/、，|-]+$', '', cleaned_edu).strip()
+    if not cleaned_edu and item.get('kind') == '具体岗位':
+        cleaned_edu = extract_education_from_requirements(text)
+    cleaned_edu = cleaned_edu or '未明确 / 见原公告'
     raw_job=refine_facts({'id': item.get('target_id') or hashlib.sha256(item.get('identity',item['url']).encode()).hexdigest()[:20],
             'identity': item.get('identity', item['url']),
             'title':title,'company':company,
@@ -5320,6 +5486,11 @@ def public_record(job, link_repairs=None):
     if (row.get('source_id') in _OFFICIAL_DIRECT_POSITION_SOURCES and row.get('kind') == '具体岗位'
             and _is_downgraded_same_host_home_url(row.get('source_url'), row.get('application_url'))):
         row['application_url'] = row['source_url']
+    if row.get('source_id') in _OFFICIAL_DIRECT_POSITION_SOURCES and _is_placeholder_company(row.get('company')):
+        resolved_company = _SOURCE_INSTITUTIONS.get(row['source_id'])
+        if resolved_company:
+            row.setdefault('company_original', row.get('company'))
+            row['company'] = resolved_company
     row.update(employer_identity(row))
     if row.get('event_verification') == 'official_list' and row.get('detail_verification') == 'failed':
         event_only = calendar_record({'url': row['source_url'], 'title': row['title'],
@@ -5417,6 +5588,10 @@ def public_record(job, link_repairs=None):
         edu_clean = re.sub(r'\s+', ' ', edu_clean)
         edu_clean = re.sub(r'^[\s,/、，|-]+|[\s,/、，|-]+$', '', edu_clean).strip()
         row['education'] = edu_clean or '未明确 / 见原公告'
+    if row.get('kind') == '具体岗位' and (not row.get('education') or row.get('education') == '未明确 / 见原公告'):
+        inferred_edu = extract_education_from_requirements(row.get('body') or '')
+        if inferred_edu:
+            row['education'] = inferred_edu
     if row.get('source_id')=='wondercv':
         row['types']=list(dict.fromkeys(row['types']+['校招']))
         combined=row['title']+'\n'+row.get('body','')

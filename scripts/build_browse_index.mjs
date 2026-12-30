@@ -29,10 +29,30 @@ export function splitRows(rows, firstBudget = DEFAULT_SHARD_BUDGET) {
   return batches;
 }
 
-function stableMonthKey(job) {
+function recentMonthCutoff(snapshotNow, keepMonths = 12) {
+  const d = new Date(snapshotNow + 8 * 3600000);
+  let year = d.getUTCFullYear();
+  let month = d.getUTCMonth() + 1 - (keepMonths - 1);
+  while (month <= 0) {
+    month += 12;
+    year -= 1;
+  }
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function stableMonthKey(job, archiveBeforeMonth = '') {
   const raw = String(job.published_at || job.first_seen_at || job.updated_at || '').trim();
   const match = raw.match(/^(\d{4}-\d{2})/);
-  return match ? match[1] : 'undated';
+  if (!match) return 'archive';
+  if (archiveBeforeMonth && match[1] < archiveBeforeMonth) return 'archive';
+  return match[1];
+}
+
+function compareBucketKeysDesc(a, b) {
+  if (a === b) return 0;
+  if (a === 'archive') return 1;
+  if (b === 'archive') return -1;
+  return b.localeCompare(a);
 }
 
 function stableHashSlot(id, bucketCount) {
@@ -53,12 +73,13 @@ function stableHashSlot(id, bucketCount) {
 export function partitionStableBrowseBatches(orderedJobs, snapshotNow) {
   if (!orderedJobs.length) return [];
   const currentMonth = new Date(snapshotNow + 8 * 3600000).toISOString().slice(0, 7);
+  const archiveBeforeMonth = recentMonthCutoff(snapshotNow, 12);
   const hotBatch = [];
   let hotBytes = 32;
   const bucketMap = new Map();
 
   for (const job of orderedJobs) {
-    const month = stableMonthKey(job);
+    const month = stableMonthKey(job, archiveBeforeMonth);
     const rowBytes = Buffer.byteLength(JSON.stringify(job)) + 1;
     // Only pull hot-shard rows from the active month so newly added jobs never push
     // older historical-month rows across bucket boundaries.
@@ -76,8 +97,8 @@ export function partitionStableBrowseBatches(orderedJobs, snapshotNow) {
   }
 
   // Fallback if the active month has no rows (e.g. archived test fixtures): keep a small
-  // first preview shard from the newest month only.
-  const monthsDesc = [...bucketMap.keys()].sort((a, b) => b.localeCompare(a));
+  // first preview shard from the newest bucket only.
+  const monthsDesc = [...bucketMap.keys()].sort(compareBucketKeysDesc);
   if (!hotBatch.length && monthsDesc.length) {
     const newestMonth = monthsDesc[0];
     const newestRows = bucketMap.get(newestMonth);
@@ -98,7 +119,7 @@ export function partitionStableBrowseBatches(orderedJobs, snapshotNow) {
   const batches = [];
   if (hotBatch.length) batches.push(hotBatch);
 
-  for (const month of [...bucketMap.keys()].sort((a, b) => b.localeCompare(a))) {
+  for (const month of [...bucketMap.keys()].sort(compareBucketKeysDesc)) {
     const rows = bucketMap.get(month);
     // Sort deterministically by ID within each stable historical bucket so bucket hashes
     // never depend on volatile upstream ordering.

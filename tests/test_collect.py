@@ -3543,6 +3543,62 @@ class CollectionTests(unittest.TestCase):
         packed = [sid for pack in c.SOURCE_PACKS.values() for sid in pack]
         self.assertEqual(len(packed), len(set(packed)))
 
+    def test_extract_education_from_requirements_and_placeholder_company_cleanup(self):
+        self.assertEqual(
+            c.extract_education_from_requirements('岗位职责：负责研发。\n任职要求：1.本科学历及以上；2.硕士优先。'),
+            '本科及以上',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1.全日制本科及以上学历，特别优秀者可放宽至大专学历。'),
+            '大专及以上',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1.全日制本科学历，如有3年以上经验可放宽至大专学历。'),
+            '大专、本科',
+        )
+        # Teaching audience and company-profile degree statistics must never be mistaken for applicant education.
+        self.assertEqual(
+            c.extract_education_from_requirements('公司简介：师资团队硕士及以上学历占比30%，建有博士后工作站。\n任职要求：热爱教育事业，沟通能力强。'),
+            '',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1.负责高中物理课程教学及本科留学规划辅导；2.表达能力强。'),
+            '',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1.有海外硕士学历者优先，3年以上工作经验。'),
+            '',
+        )
+        # public_record backfills missing education on specific positions and cleans placeholder company names.
+        raw_pos = {
+            'id': 'edu-test-1',
+            'source_id': 'sugon-social',
+            'source_name': '中科曙光 · 社会招聘',
+            'source_url': 'https://sugon.zhiye.com/social/detail?jobAdId=11111111-1111-1111-1111-111111111111',
+            'application_url': 'https://sugon.zhiye.com/social/detail?jobAdId=11111111-1111-1111-1111-111111111111',
+            'kind': '具体岗位',
+            'title': '系统研发工程师',
+            'company': '默认部门',
+            'education': '未明确 / 见原公告',
+            'body': '岗位职责：负责核心系统开发。\n任职要求：1.计算机相关专业，统招全日制本科及以上学历。',
+            'excerpt': '岗位职责：负责核心系统开发。',
+            'cities': ['济南'],
+            'location_evidence': ['工作地点：济南'],
+            'types': ['社招'],
+            'sectors': ['企业 / 其他'],
+            'first_seen_at': '2026-12-28T08:00:00+08:00',
+            'updated_at': '2026-12-28T08:00:00+08:00',
+            'last_verified_at': '2026-12-28T08:00:00+08:00',
+            'revision': 1,
+        }
+        projected = c.public_record(raw_pos)
+        self.assertEqual(projected['education'], '本科及以上')
+        self.assertEqual(projected['company'], '中科曙光')
+        self.assertEqual(projected['company_original'], '默认部门')
+        # General recruitment announcements keep 未明确 rather than guessing one degree across many roles.
+        raw_ann = dict(raw_pos, id='edu-test-2', kind='招聘公告', source_id='sdu', company='某集团')
+        self.assertEqual(c.public_record(raw_ann)['education'], '未明确 / 见原公告')
+
     def test_sinotruk_ciic_ihr_and_sdhsg_adapters(self):
         sinotruk_src = next(s for s in c.SOURCES if s['id'] == 'sinotruk-social')
         sinotruk_payload = {

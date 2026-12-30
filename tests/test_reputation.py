@@ -279,6 +279,40 @@ class PublicQueueInputTests(unittest.TestCase):
         with patch.object(queue_input.urllib.request, 'urlopen', side_effect=fetch), self.assertRaisesRegex(ValueError, 'checksum'):
             queue_input.download('https://example.test')
 
+    def test_queue_input_accepts_large_browse_index_above_128_shards(self):
+        shard_raws = {}
+        shard_paths = []
+        for idx in range(135):
+            raw = json.dumps(dict(jobs=[dict(id=f'job-{idx}', company='示例有限公司', cities=[])]), separators=(',', ':')).encode()
+            path = '/job-assets/index-' + hashlib.sha256(raw).hexdigest()[:20] + '.json'
+            shard_raws[path] = raw
+            shard_paths.append(path)
+        snapshot = dict(
+            generated_at=AT,
+            jobs=[],
+            browse_index=dict(version=2, count=135, shards=shard_paths),
+        )
+
+        class Response:
+            def __init__(self, url, content):
+                self.url, self.content = url, content
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return False
+            def read(self, _):
+                return self.content
+
+        def fetch(request, timeout):
+            if request.full_url.endswith('/jobs.json'):
+                return Response(request.full_url, json.dumps(snapshot).encode())
+            rel = request.full_url.replace('https://example.test', '')
+            return Response(request.full_url, shard_raws[rel])
+
+        with patch.object(queue_input.urllib.request, 'urlopen', side_effect=fetch):
+            result = queue_input.download('https://example.test')
+        self.assertEqual(len(result['jobs']), 135)
+
 
 if __name__ == '__main__':
     unittest.main()

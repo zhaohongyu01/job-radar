@@ -295,6 +295,32 @@ await test('stable browse buckets keep historical shards hash-identical across d
     assert.ok(reusedAfterHistEdit.length >= 6);
     const updatedShardRows = JSON.parse(readFileSync(join(root, changedAfterHistEdit[0]), 'utf8')).jobs as Job[];
     assert.equal(updatedShardRows.find((j) => j.id === targetId)?.deadline, '2027-09-30');
+
+    // Round 4: rows spanning 36 legacy months older than 12 months consolidate into stable archive shard(s) placed after recent months.
+    const legacyJobs: Job[] = [];
+    for (let y = 2022; y <= 2024; y++) {
+      for (let m = 1; m <= 12; m++) {
+        const ym = `${y}-${String(m).padStart(2, '0')}`;
+        legacyJobs.push(fixtureJob({
+          id: sha(`legacy-${ym}`).slice(0, 20),
+          title: `${ym} 历史岗位`,
+          company: `历史企业-${ym}`,
+          cities: ['烟台'],
+          published_at: `${ym}-15`,
+          updated_at: `${ym}-15T08:00:00+08:00`,
+          deadline: `${ym}-28`,
+        }));
+      }
+    }
+    writeCanonical([...round3Jobs, ...legacyJobs], '2026-12-08T12:00:00+08:00');
+    buildBrowseIndex(root);
+    const snap4 = JSON.parse(readFileSync(join(root, 'jobs.json'), 'utf8')) as Snapshot;
+    const shards4 = snap4.browse_index!.shards;
+    // 7 recent months + 1 archive bucket (NOT 7 + 36 separate legacy shards!)
+    assert.ok(shards4.length <= 10, `expected legacy months archived into <= 10 total shards, got ${shards4.length}`);
+    // Recent hot/month shards come first; archive shard is placed last.
+    const lastShardRows = JSON.parse(readFileSync(join(root, shards4[shards4.length - 1]), 'utf8')).jobs as Job[];
+    assert.equal(lastShardRows.length, 36);
   } finally {
     cleanup(root);
   }

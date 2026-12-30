@@ -38,7 +38,7 @@ def download(site, budget=40):
     paths = browse.get('shards') if browse.get('version') in (1, 2) else snapshot.get('index_shards')
     expected = browse.get('count') if browse.get('version') in (1, 2) else snapshot.get('index_count')
     if paths:
-        if not isinstance(expected, int) or not 1 <= expected <= 200000 or len(paths) > 128:
+        if not isinstance(expected, int) or not 1 <= expected <= 200000 or len(paths) > 256:
             raise ValueError('Invalid public index declaration')
 
         def part(path):

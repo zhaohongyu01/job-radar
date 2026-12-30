@@ -2787,7 +2787,7 @@ _LABELLED_VALUE_RE = re.compile(
     r'\s*20\d{2}[年./-]|https?://|[A-Za-z0-9._%+-]+@)'
 )
 _DEADLINE_DATE_RE = re.compile(
-    r'(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?'
+    r'(20\d{2})[年./-](\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时点](\d{1,2})?分?)?'
 )
 _DEADLINE_ENDPOINT_RE = re.compile(r'(?:截止(?:时间|日期)?[：:\s]*(?:至|于|为)?|截至|至|到|[—－～~-])\s*$')
 
@@ -2832,9 +2832,27 @@ def deadline_candidates(text):
     candidates = []
     for line in labelled_lines(text):
         snippet = line[:360]
-        if '截止时间' in snippet:
-            snippet = re.sub(r'(?:年龄|工龄|工作经历|工作年限|工作经验年限|服务期)(?:及各项资格)?的?(?:计算[，,]?\s*)?的?截止时间[^，,；;。]*', '', snippet)
-        if not re.search(r'报名时间|报名截止|报名有效期|投递时间|网申时间|投递截止|网申截止|报名日期|招聘截止日期|截止时间', snippet):
+        if '截止时间' in snippet or '截止' in snippet:
+            snippet = re.sub(
+                r'(?:年龄|工龄|工作经历|工作年限|工作经验年限|服务期|初选|线上笔试(?:申请)?|笔试(?:申请)?|面试(?:确认)?|测评|体检)(?:及各项资格)?的?(?:计算[，,]?\s*)?的?截止时间[^，,；;。]*',
+                '',
+                snippet,
+            )
+        has_explicit_label = bool(re.search(
+            r'报名时间|报名截止|报名有效期|公告有效期|投递时间|网申时间|投递截止|网申截止|'
+            r'报名日期|招聘截止日期|截止时间|网申投递|简历接收|简历通道[^，,；;。]{0,8}关闭时间|'
+            r'(?:^|[，,；;。、\s])(?:在线)?简历投递(?:时间|日期|截止)?(?:[：:]|\s+(?:即日起|自|20\d{2}))|'
+            r'招聘时间|截止简历投递|截止报名',
+            snippet,
+        ))
+        has_standalone_cutoff = bool(
+            not has_explicit_label
+            and re.search(r'20\d{2}[年./-]\d{1,2}[月./-]\d{1,2}日?(?:\s*\d{1,2}[:：时点](?:\d{1,2})?分?)?\s*截止(?:[，,。；;\s]|$|报名|投递|网申|简历)', snippet)
+            and not re.search(r'年龄|工龄|工作经历|工作年限|资产|营收|交付|专利|持股|毕业|学历|学位|资格证|证书|合同|试用期|服务期|统计|计算|笔试|面试|测评|体检|初选|确认', snippet)
+        )
+        if not (has_explicit_label or has_standalone_cutoff):
+            continue
+        if re.search(r'资格证|取得(?:学历|学位|毕业证|证书)', snippet) and not re.search(r'报名截止|网申截止|投递截止|简历投递|报名时间', snippet):
             continue
         exam_cut = re.search(r'[，,；;。]\s*(?:笔试|面试|资格(?:初审|审查|复审)|体检|考察|录用)(?:时间|日期|安排)', snippet)
         if exam_cut:
@@ -2850,7 +2868,7 @@ def deadline_candidates(text):
         # Support abbreviated range end without repeated year, e.g. "2026年12月1日至12月27日24:00"
         tail = snippet[m.end():]
         range_end = re.match(
-            r'\s*(?:起\s*)?(?:至|到|—|－|-|~|～)\s*(\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时](\d{1,2})?分?)?',
+            r'\s*(?:起\s*)?(?:至|到|—|－|-|~|～)\s*(\d{1,2})[月./-](\d{1,2})日?(?:\s*(\d{1,2})[:：时点](\d{1,2})?分?)?',
             tail,
         )
         if range_end:
@@ -2862,7 +2880,7 @@ def deadline_candidates(text):
             # A trailing "起至招满" describes a start, not the end of the window.
             if re.match(r'\s*(?:起|开始|开启|开通)', tail):
                 continue
-            if not (endpoints or re.search(r'截止|截至', snippet[:m.start()])
+            if not (endpoints or re.search(r'截止|截至|关闭时间', snippet[:m.start()])
                     or re.match(r'\s*(?:之前|以前|前|止|截止)', tail)):
                 continue
         try:
@@ -2899,8 +2917,16 @@ def extract_graduation_years(text):
 
 
 def deadline(text):
-    unique={v[0]:v for v in deadline_candidates(text)}
-    return next(iter(unique.values())) if len(unique)==1 else (None,None,None)
+    unique = {v[0]: v for v in deadline_candidates(text)}
+    if len(unique) == 1:
+        return next(iter(unique.values()))
+    if len(unique) > 1:
+        days = {k[:10] for k in unique}
+        if len(days) == 1:
+            minute_cands = [v for v in unique.values() if v[2] == 'minute']
+            if len(minute_cands) == 1:
+                return minute_cands[0]
+    return (None, None, None)
 
 
 AGENCY_COMPANY_PAT = re.compile(r'网聘|高层次人才网|千才汇|高博中进|月生信息|南方国际人力资源|前程无忧|智联招聘|猎聘|考仕网|高校人才网|神州硕博|高才信息|海天创高')
@@ -3610,30 +3636,35 @@ _EDU_NEXT_SECTION_RE = re.compile(
     r'\n\s*(?:[一二三四五六七八九十\d]+[、.．]\s*)?[【\[]?(?:岗位职责|工作职责|工作内容|职位描述|工作地点|工作地址|薪资福利|福利待遇|薪酬福利|报名方式|投递方式|应聘方式|联系我们|联系方式|公司简介|企业简介|单位介绍|关于我们)[】\]]?\s*[：:]?'
 )
 _EDU_NOISE_SENTENCE_RE = re.compile(
-    r'占比|比例|工作站|流动站|师资|学位点|学科点|校友|拥有[^，,。；;]{0,12}(?:博士|硕士)|现有[^，,。；;]{0,12}(?:博士|硕士)|团队[^，,。；;]{0,12}(?:博士|硕士)'
+    r'占比|比例|工作站|流动站|创新实践基地|(?<!教)师资|学位点|学科点|校友|'
+    r'补贴|津贴|安家费|购房补贴|(?:年薪|月薪|起薪)\s*[:：]?\s*\d|(?:本科|硕士|博士)\s*[:：]?\s*(?:年薪|月薪)?\s*\d+(?:-\d+)?\s*[万千kKwW元]|'
+    r'拥有[^，,。；;]{0,12}(?:博士|硕士)|现有[^，,。；;]{0,12}(?:博士|硕士)|团队[^，,。；;]{0,12}(?:博士|硕士)'
+)
+_EDU_HEADER_LINE_RE = re.compile(
+    r'(?:^|\n)\s*(?:学历要求|教育水平|教育背景|最低学历|学历)[：:]\s*([^\n]+)'
 )
 _EDU_TEACHING_TARGET_RE = re.compile(
     r'(?:高中|初中|小学|大专|专科|本科|硕士|博士|研究生)(?:生)?(?:课程|教学|授课|辅导|学员|学生|阶段|留学|申请|备考|教研|教材|题库|班级|项目|升学|规划|顾问|咨询|考试|培训|英语|数学|语文|物理|化学|生物|地理|历史|政治|学科)'
 )
 _EDU_PRIORITY_ONLY_RE = re.compile(
     r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|985|211|双一流|海外|有|具备|持有|具有|或|及)?'
-    r'(?:(?:大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生|硕博|本硕)(?:及以上|以上|或以上)?(?:生|学历|学位|学历学位|毕业)?(?:者)?)'
+    r'(?:(?:大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生|硕博|本硕)(?:及以上|以及以上|以上|或以上|或者以上)?(?:生|学历|学位|学历学位|毕业)?(?:者)?)'
     r'(?:[^，,。；;\n]{0,8}?(?:优先|加分|更佳|为佳|尤佳))'
 )
 _EDU_ABOVE_RE = re.compile(
-    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|第一学历(?:为)?|学历(?:要求)?[：:\s]*)?'
+    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|第一学历(?:为)?|(?:学历|教育水平|教育背景)(?:要求)?[：:\s]*)?'
     r'(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生)'
-    r'(?:生|学历|学位|学历学位|毕业)?\s*(?:及以上|以上|或以上|起)'
+    r'(?:[（(][^）)\n]{1,10}[）)]|(?:211|985|双一流)?院校|生|学历|学位|学历学位|毕业)?\s*(?:及以上|以及以上|以上|或以上|或者以上|起)'
 )
 _EDU_PAIR_RE = re.compile(
-    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|学历(?:要求)?[：:\s]*)?'
+    r'(?:全日制|统招|国家承认|国内外|普通高校|重点高校|高校|大学|(?:学历|教育水平|教育背景)(?:要求)?[：:\s]*)?'
     r'(?:(大专|专科)\s*[、/及或与]\s*(本科)|(本科)\s*[、/及或与]\s*(硕士(?:研究生)?)|(硕士(?:研究生)?)\s*[、/及或与]\s*(博士(?:研究生)?)|(本硕博)|(本硕)|(硕博))'
-    r'(?:及以上|以上|或以上)?'
+    r'(?:及以上|以及以上|以上|或以上|或者以上)?'
 )
 _EDU_EXACT_RE = re.compile(
     r'(?:(?:全日制|统招|普通高校|国家承认|国内外|第一学历(?:为)?)\s*(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生)(?:生|学历|学位|毕业|应届)?|'
     r'(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生)(?:生)?(?:学历|学位|毕业|应届)|'
-    r'学历(?:要求)?[：:\s]*(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生|高中|中专))'
+    r'(?:学历|教育水平|教育背景)(?:要求)?[：:\s]*(大专|专科|高职|本科|学士|硕士研究生|硕士|博士研究生|博士|研究生|高中|中专))'
 )
 _EDU_RANK_MAP = {
     '高中': (0, '高中'),
@@ -3655,8 +3686,10 @@ def extract_education_from_requirements(text):
     """Conservatively infer a specific position's education threshold from its requirements text."""
     if not text or not re.search(r'学历|本科|硕士|博士|大专|专科|研究生|本硕|硕博', text):
         return ''
-    # Prefer explicit requirement sections to avoid company-intro or duty noise.
+    # Prefer explicit requirement sections and header education lines to avoid company-intro or duty noise.
     sections = []
+    for hm in _EDU_HEADER_LINE_RE.finditer(text):
+        sections.append(hm.group(0).strip())
     for match in _EDU_REQ_HEADING_RE.finditer(text):
         tail = text[match.end():]
         end_m = _EDU_NEXT_SECTION_RE.search(tail)
@@ -3694,7 +3727,7 @@ def extract_education_from_requirements(text):
         matched_spans = []
         for m in _EDU_PAIR_RE.finditer(cleaned):
             full = m.group(0)
-            has_above = bool(re.search(r'及以上|以上|或以上', full))
+            has_above = bool(re.search(r'及以上|以及以上|以上|或以上|或者以上', full))
             if m.group(1):
                 candidates.append((1, has_above, '大专及以上' if has_above else '大专、本科'))
             elif m.group(3) or m.group(8):
@@ -3743,6 +3776,8 @@ def extract_education_from_requirements(text):
         return best[2]
     if unlimited:
         return '不限'
+    if re.search(r'(?:^|\n)\s*招聘项目[：:\s]*博士(?:登陆|人才|专项|计划|校园)', text):
+        return '博士'
     return ''
 
 
@@ -5612,9 +5647,13 @@ def public_record(job, link_repairs=None):
         edu_clean = re.sub(r'\s+', ' ', edu_clean)
         edu_clean = re.sub(r'^[\s,/、，|-]+|[\s,/、，|-]+$', '', edu_clean).strip()
         row['education'] = edu_clean or '未明确 / 见原公告'
-    if row.get('kind') == '具体岗位' and (not row.get('education') or row.get('education') == '未明确 / 见原公告'):
+    if row.get('kind') == '具体岗位' and (
+        not row.get('education')
+        or row.get('education') == '未明确 / 见原公告'
+        or (row.get('education') == '不限' and re.search(r'-(?:positions|jobs)$', row.get('source_id') or ''))
+    ):
         inferred_edu = extract_education_from_requirements(row.get('body') or '')
-        if inferred_edu:
+        if inferred_edu and (row.get('education') != '不限' or inferred_edu != '不限'):
             row['education'] = inferred_edu
     if row.get('source_id')=='wondercv':
         row['types']=list(dict.fromkeys(row['types']+['校招']))

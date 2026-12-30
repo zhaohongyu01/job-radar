@@ -3706,5 +3706,80 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(g_items[0]['title'], '山东国投秋季集中招聘公告')
         self.assertEqual(g_items[0]['published_at'], '2026-11-25')
 
+    def test_batch_c_education_and_deadline_precision_improvements(self):
+        # 1. 教师资格证 must NOT trigger 师资 noise guard; top-level 学历要求 header must survive later 任职要求.
+        self.assertEqual(
+            c.extract_education_from_requirements('岗位职责：负责授课。\n任职要求：1. 本科及以上学历，英语类相关专业，持有教师资格证；'),
+            '本科及以上',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('学历要求：本科及以上\n岗位职责：负责项目管理。\n任职要求：1. 熟练使用办公软件。'),
+            '本科及以上',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1. 要求专科或者以上学历；2. 教育背景：本科以及以上。'),
+            '大专及以上',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1. 27届本科211院校及以上学历；\n教育水平：本科（统招）及以上学历'),
+            '本科及以上',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('招聘项目：博士登陆计划（2027届）\n岗位职责：前沿算法预研。'),
+            '博士',
+        )
+        # Salary/subsidy lines and company 师资力量 stats remain strictly ignored, while HR 薪酬 roles still parse education.
+        self.assertEqual(
+            c.extract_education_from_requirements('公司简介：师资力量雄厚，博士硕士占比60%。\n薪酬福利：本科2000元/月补贴，硕士4000元/月。'),
+            '',
+        )
+        self.assertEqual(
+            c.extract_education_from_requirements('任职要求：1.本科及以上学历，熟悉薪酬绩效管理体系。'),
+            '本科及以上',
+        )
+        # SDEI default 不限 is upgraded when requirements specify a concrete degree threshold, kept when genuinely unlimited.
+        sdei_pos = {
+            'id': 'sdei-edu-1',
+            'source_id': 'jobsdufe-positions',
+            'source_name': '山东财经大学 · 具体岗位',
+            'source_url': 'https://school.gxjy.sdei.edu.cn/jobsdufe/school/companyissueinfo/edit1/1',
+            'kind': '具体岗位',
+            'title': '会计助理',
+            'company': '示例企业有限公司',
+            'education': '不限',
+            'body': '任职要求：1.专科及以上学历，会计相关专业。',
+            'cities': ['济南'],
+            'location_evidence': ['工作地点：济南'],
+            'types': ['校招'],
+        }
+        self.assertEqual(c.public_record(sdei_pos)['education'], '大专及以上')
+        sdei_open = dict(sdei_pos, id='sdei-edu-2', body='任职要求：学历不限，有经验即可。')
+        self.assertEqual(c.public_record(sdei_open)['education'], '不限')
+
+        # 2. Same-day day vs minute deadline reconciles to minute precision; different days still stay None (conflict).
+        same_day = '招聘截止日期：2026-10-10\n5.简历投递截止时间：2026年10月10日17:30；'
+        self.assertEqual(c.deadline(same_day)[0], '2026-10-10T17:30:00+08:00')
+        self.assertEqual(c.deadline(same_day)[2], 'minute')
+        self.assertIsNone(c.deadline('招聘截止日期：2026-09-10\n报名截止：2026-10-01')[0])
+
+        # 3. Unambiguous missed recruitment deadlines (24点, 简历投递, 公告有效期, 简历通道关闭时间, YYYY年M月D日截止).
+        self.assertEqual(c.deadline('报名截止时间：2026年9月24日24点')[0], '2026-09-24T23:59:59+08:00')
+        self.assertEqual(c.deadline('简历投递 即日起至2026年10月8日18:00')[0], '2026-10-08T18:00:00+08:00')
+        self.assertEqual(c.deadline('本招聘公告有效期自发布之日起至2026年9月10日17:00。')[0], '2026-09-10T17:00:00+08:00')
+        self.assertEqual(c.deadline('（一）在线简历投递：简历通道整体关闭时间为2027年4月25日；')[0], '2027-04-25T23:59:59+08:00')
+        self.assertEqual(c.deadline('2026年10月10日截止')[0], '2026-10-10T23:59:59+08:00')
+        self.assertEqual(c.deadline('1、网申投递简历、测评：2026年8月10日-11月6日')[0], '2026-11-06T23:59:59+08:00')
+        # Non-deadline dates (company stats, certificate deadlines, exam/screening cutoffs, batch descriptions) stay excluded.
+        self.assertIsNone(c.deadline('截至2026年3月31日，公司资产管理总规模超1.2万亿。')[0])
+        self.assertIsNone(c.deadline('须取得教师资格证，延至2027年8月31日前取得，到期未取得者取消聘用资格。')[0])
+        self.assertEqual(
+            c.deadline('1.报名截止时间：2026年4月20日12点。\n2.初选截止时间：2026年4月20日17点。\n线上笔试申请截止时间：2026年4月20日12点。')[0],
+            '2026-04-20T12:00:00+08:00',
+        )
+        self.assertEqual(
+            c.deadline('招聘截止日期：2027-03-14\n第一批次（面向2026年10月11日前完成简历投递的同学）：')[0],
+            '2027-03-14T23:59:59+08:00',
+        )
+
 
 if __name__=='__main__': unittest.main()

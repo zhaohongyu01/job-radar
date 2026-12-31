@@ -2,6 +2,25 @@ import type { Job } from './jobs.ts';
 import policy from '../config/opportunity-policy.json' with { type: 'json' };
 
 export type ValidityStatus = 'closed' | 'confirmed_open' | 'long_term' | 'unconfirmed';
+
+/**
+ * Stable reference timestamp for snapshot-wide validity & expiration scans.
+ * Using China midnight (`today`) alone treats same-day verifications (e.g. 09:50)
+ * as future timestamps (`age < 0`). Clamping `snapshotGeneratedAt` against `now`
+ * keeps same-day verifications valid without re-triggering full scans every minute.
+ */
+export function validityReferenceTime(
+  today: number,
+  now: number,
+  snapshotGeneratedAt?: string | null,
+): number {
+  const snapshotMs = snapshotGeneratedAt ? Date.parse(snapshotGeneratedAt) : Number.NaN;
+  if (Number.isFinite(snapshotMs)) {
+    if (!now || snapshotMs <= now) return Math.max(today, snapshotMs);
+    return Math.max(today, now);
+  }
+  return now || today;
+}
 export function deadlineTime(value: string | null | undefined): number {
   if (!value) return Number.NaN;
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {

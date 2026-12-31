@@ -30,7 +30,7 @@ import {
   salaryThreshold,
   UNKNOWN_SECTOR,
 } from '@/lib/jobs';
-import { assessOpportunityValidity } from '@/lib/opportunity-validity';
+import { assessOpportunityValidity, validityReferenceTime } from '@/lib/opportunity-validity';
 import { classifyJobMajorTier, jobMatchesMajor } from '@/lib/job-major-matcher';
 import { matchesEducationRequirement, positionMatches } from '@/lib/eligibility';
 import type { Job, Filters, Snapshot } from '@/lib/jobs';
@@ -694,14 +694,15 @@ function HomeContent() {
   // Snapshot-wide facts used to hide filters that currently cannot match and
   // to explain filters that only apply to explicitly stated values.
   // Keep reputation.index out of the 38k-job scan so async reputation arrival never rescans allJobs.
+  const factsClock = validityReferenceTime(today, now, data?.generated_at);
   const { baseFilterFacts, cityCounts } = useMemo(() => {
     let verified = 0, salaryKnown = 0;
     const cCounts: Record<string, number> = {};
     for (const job of allJobs) {
-      const status = assessOpportunityValidity(job, today).status;
+      const status = assessOpportunityValidity(job, factsClock).status;
       if (status === 'confirmed_open' || status === 'long_term') verified++;
       if (parseSalaryRange(job)) salaryKnown++;
-      if (!isExpired(job, today)) {
+      if (!isExpired(job, factsClock)) {
         for (const c of job.cities || []) {
           if (c) cCounts[c] = (cCounts[c] || 0) + 1;
         }
@@ -715,7 +716,7 @@ function HomeContent() {
       },
       cityCounts: !data && serverFacets ? serverFacets.cities : cCounts,
     };
-  }, [allJobs, data, serverFacets, today]);
+  }, [allJobs, data, serverFacets, factsClock]);
 
   const hasReputationScores = useMemo(
     () => !!reputation.index?.entities.some((item) => item.score !== null && Date.parse(item.valid_until) > today),
@@ -933,7 +934,7 @@ function HomeContent() {
           >
             <LazyEmployerDirectory
               jobs={allJobs}
-              now={today || now}
+              now={factsClock || now}
               loading={loading}
               hasData={Boolean(data)}
               workCities={workCities}

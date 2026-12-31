@@ -6,7 +6,7 @@ import validityCases from './fixtures/opportunity-validity.json' with { type: 'j
 import { citiesInText, ALL_CITIES, loadAllCities } from '../lib/cities.ts';
 import { restoreBrowsing } from '../lib/browsing.ts';
 import { fixtureJob } from './fixtures/job.ts';
-import { assessOpportunityValidity } from '../lib/opportunity-validity.ts';
+import { assessOpportunityValidity, validityReferenceTime } from '../lib/opportunity-validity.ts';
 import { agendaEntries, defaultAgenda, eventChanged, restoreAgenda } from '../lib/agenda.ts';
 
 const now = Date.parse('2026-10-25T11:52:51.364+08:00');
@@ -145,4 +145,46 @@ await test('stale no-deadline announcements show aged label while staying unconf
   const [mergedWithWithdrawn] = mergeDuplicateOpportunities([lead, withdrawnDup]);
   assert.equal(mergedWithWithdrawn.availability_evidence, null);
   assert.equal(assessOpportunityValidity(mergedWithWithdrawn, now).status, 'closed');
+});
+
+await test('validityReferenceTime keeps same-day verifications active without accepting future clocks or ticking every minute', () => {
+  const dayStart = Date.parse('2026-12-31T00:00:00+08:00');
+  const snapGen = '2026-12-31T09:55:21+08:00';
+  const noon = Date.parse('2026-12-31T12:40:00+08:00');
+  const noonPlus1 = Date.parse('2026-12-31T12:41:00+08:00');
+  const ref1 = validityReferenceTime(dayStart, noon, snapGen);
+  const ref2 = validityReferenceTime(dayStart, noonPlus1, snapGen);
+  assert.equal(ref1, Date.parse(snapGen));
+  assert.equal(ref1, ref2);
+
+  const sameDayJob = fixtureJob({
+    listing_status: 'active',
+    availability_evidence: {
+      kind: 'open',
+      text: '官网在招列表已核实仍在架',
+      checked_at: '2026-12-31T09:50:11+08:00',
+      verified: true,
+    },
+  });
+  // Passing midnight alone treated same-day checks as future; validityReferenceTime resolves confirmed_open.
+  assert.equal(assessOpportunityValidity(sameDayJob, dayStart).status, 'unconfirmed');
+  assert.equal(assessOpportunityValidity(sameDayJob, ref1).status, 'confirmed_open');
+
+  // Forged future snapshot generated_at is clamped to real client clock `now` so future evidence stays rejected.
+  const futureRef = validityReferenceTime(dayStart, noon, '2027-05-01T00:00:00+08:00');
+  assert.equal(futureRef, noon);
+  const futureEvidenceJob = fixtureJob({
+    availability_evidence: {
+      kind: 'open',
+      text: '官网在招列表已核实仍在架',
+      checked_at: '2027-04-30T00:00:00+08:00',
+      verified: true,
+    },
+  });
+  assert.equal(assessOpportunityValidity(futureEvidenceJob, futureRef).status, 'unconfirmed');
+
+  // Next day before morning publish advances cleanly to next day's China midnight.
+  const nextDayStart = Date.parse('2027-01-01T00:00:00+08:00');
+  const nextDayEarly = Date.parse('2027-01-01T01:30:00+08:00');
+  assert.equal(validityReferenceTime(nextDayStart, nextDayEarly, snapGen), nextDayStart);
 });

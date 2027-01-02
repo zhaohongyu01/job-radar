@@ -3041,6 +3041,79 @@ class ExamParserTests(unittest.TestCase):
             self.assertIn("岗位及报名条件详见附件", ex2["body"])
             self.assertEqual([a["url"] for a in ex2["attachments"]], [att_url])
 
+    def test_schedule_parses_2030_cross_decade_and_rejects_impossible_calendar_date(self):
+        cross_decade = extract_exam_schedule(
+            "报名时间：2029年12月28日9:00—1月5日16:00。笔试时间：1月18日。",
+            published_at="2029-12-27",
+        )
+        self.assertEqual(cross_decade["reg_start"], "2029-12-28")
+        self.assertEqual(cross_decade["reg_end"], "2030-01-05")
+        self.assertEqual(cross_decade["written_exam_date"], "2030-01-18")
+
+        in_2030 = extract_exam_schedule(
+            "报名时间：2030年6月15日9:00—6月20日16:00。",
+            published_at="2030-06-14",
+        )
+        self.assertEqual(in_2030["reg_start"], "2030-06-15")
+        self.assertEqual(in_2030["reg_end"], "2030-06-20")
+
+        impossible = extract_exam_schedule(
+            "报名时间：2027年2月28日9:00—2月30日16:00。",
+            published_at="2027-02-27",
+        )
+        self.assertEqual(impossible["reg_start"], "2027-02-28")
+        self.assertIsNone(impossible["reg_end"])
+
+    def test_schedule_rejects_out_of_range_years_without_fabricating_current_year_deadline(self):
+        for text in (
+            "说明：报名时间沿用2008年5月1日至5月10日旧规。",
+            "报名时间：2099年5月1日至5月10日。",
+        ):
+            with self.subTest(text=text):
+                parsed = extract_exam_schedule(text, published_at="2027-01-02")
+                self.assertIsNone(parsed["reg_start"])
+                self.assertIsNone(parsed["reg_end"])
+
+        # Out-of-range published_at must not poison default_year for omitted-year milestones.
+        today_cst_year = dt.datetime.now(TZ).year
+        omitted = extract_exam_schedule(
+            "报名时间：3月10日至3月15日。",
+            published_at="2008-01-01",
+        )
+        self.assertEqual(omitted["reg_start"], f"{today_cst_year}-03-10")
+        self.assertEqual(omitted["reg_end"], f"{today_cst_year}-03-15")
+
+    def test_gov_portal_and_dtdjzx_date_extraction_rejects_numeric_ids_and_invalid_dates(self):
+        from scripts.collect_exams import crawl_generic_gov_portal, parse_dtdjzx_basic_lines
+
+        html = """
+        <ul>
+          <li><a href="/art/999999.html">2027年烟台市事业单位公开招聘工作人员简章</a> <span>备案2005-01-02 截止2099-12-31 发布2027-01-02</span></li>
+          <li><a href="/col/col20110506/art/2027/01/02/art_1234.html">2027年济南市市属事业单位公开招聘工作人员简章</a> <span>2027-01-02</span></li>
+          <li><a href="/art/120080901.html">2027年青岛市市属事业单位公开招聘工作人员公告</a> <span>2027-01-02</span></li>
+          <li><a href="/art/2030/6/15/art_8888.html">2030年威海市市属事业单位公开招聘工作人员简章</a></li>
+        </ul>
+        """
+        src = {"id": "jinan-hrss-exam", "name": "test", "url": "https://hrss.jinan.gov.cn/", "city": "济南"}
+        with patch("scripts.collect_exams.fetch_html_quick", return_value=html):
+            items = crawl_generic_gov_portal(src)
+        by_url = {it["source_url"]: it["published_at"] for it in items}
+        self.assertEqual(by_url["https://hrss.jinan.gov.cn/art/999999.html"], "2027-01-02")
+        self.assertEqual(by_url["https://hrss.jinan.gov.cn/col/col20110506/art/2027/01/02/art_1234.html"], "2027-01-02")
+        self.assertEqual(by_url["https://hrss.jinan.gov.cn/art/120080901.html"], "2027-01-02")
+        self.assertEqual(by_url["https://hrss.jinan.gov.cn/art/2030/6/15/art_8888.html"], "2030-06-15")
+
+        dtdjzx_html = """
+        <basic-line title="2027年无效日期公告" url="/a.html" time="2027-02-30"></basic-line>
+        <basic-line title="2005年历史归档" url="/b.html" time="2005-01-01"></basic-line>
+        <basic-line title="2030年公务员招录公告" url="/c.html" time="2030-06-15"></basic-line>
+        """
+        entries = parse_dtdjzx_basic_lines(dtdjzx_html, "https://www.dtdjzx.gov.cn/")
+        by_title = {e["title"]: e["published_at"] for e in entries}
+        self.assertEqual(by_title["2027年无效日期公告"], "")
+        self.assertEqual(by_title["2005年历史归档"], "")
+        self.assertEqual(by_title["2030年公务员招录公告"], "2030-06-15")
+
 
 if __name__ == "__main__":
     unittest.main()

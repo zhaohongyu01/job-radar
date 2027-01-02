@@ -59,10 +59,11 @@ except ImportError:
     )
 
 SHANDONG_CITIES = list(PROVINCE_CITIES.get('山东', []))
+TZ = dt.timezone(dt.timedelta(hours=8))
 
 RANGE_SEP = r'(?:至|到|－|—|–|-|~|～|〜|起至)'
 ROLLING_RE = re.compile(r'长期招聘|招满即止|招满为止|长期有效|常年招聘|常年有效|随到随审')
-UNTIL_RE = re.compile(r'(?:有效期(?:至|截至|到)|自发布公告(?:之)?日起至)\s*(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日')
+UNTIL_RE = re.compile(r'(?:有效期(?:至|截至|到)|自发布公告(?:之)?日起至)\s*(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日')
 
 # Exam-specific composite column header patterns
 COL_DEPARTMENT = re.compile(r'(?:主管部门|主管机关|主办单位|所属部门|上级主管部门|招录机关)', re.I)
@@ -193,7 +194,7 @@ def extract_exam_organizer(title: str, raw_company: str = '', body: str = '', so
 
     # 2. Extract explicit organization from title
     stripped = re.sub(
-        r'^(?:【[^】]+】\s*)?(?:重磅[！!]?\s*|正在报名中[！!]?\s*)?(?:共?\d+人[！!]*\s*|快来报名[！!]?\s*|不要错过[！!]?\s*)?(?:202\d年(?:度|下半年|上半年)?\s*)?',
+        r'^(?:【[^】]+】\s*)?(?:重磅[！!]?\s*|正在报名中[！!]?\s*)?(?:共?\d+人[！!]*\s*|快来报名[！!]?\s*|不要错过[！!]?\s*)?(?:20\d{2}年(?:度|下半年|上半年)?\s*)?',
         '',
         cleaned_title,
     ).strip()
@@ -219,21 +220,21 @@ def extract_exam_organizer(title: str, raw_company: str = '', body: str = '', so
 
     # County/Municipal system patterns in title (e.g. 2026年阳谷县事业单位..., 2026年邹平市教育系统..., 2026年寿光市卫健系统...)
     sys_edu = re.search(
-        r'(?:202\d年[度]?)?(?:山东省)?([\u4e00-\u9fa5]{2,14}?(?:市|县|区|高新区|起步区|开发区))(?:市属|市直|区属|县属)?(?:教育系统|教育体育系统|教育类|公开招聘教师)',
+        r'(?:20\d{2}年[度]?)?(?:山东省)?([\u4e00-\u9fa5]{2,14}?(?:市|县|区|高新区|起步区|开发区))(?:市属|市直|区属|县属)?(?:教育系统|教育体育系统|教育类|公开招聘教师)',
         cleaned_title,
     )
     if sys_edu:
         return f'{sys_edu.group(1)}教育和体育局'
 
     sys_med = re.search(
-        r'(?:202\d年[度]?)?(?:山东省)?([\u4e00-\u9fa5]{2,14}?(?:市|县|区|高新区|起步区|开发区))(?:市属|市直|区属|县属)?(?:卫生健康系统|卫健系统|医疗卫生|卫生类|卫生事业单位)',
+        r'(?:20\d{2}年[度]?)?(?:山东省)?([\u4e00-\u9fa5]{2,14}?(?:市|县|区|高新区|起步区|开发区))(?:市属|市直|区属|县属)?(?:卫生健康系统|卫健系统|医疗卫生|卫生类|卫生事业单位)',
         cleaned_title,
     )
     if sys_med:
         return f'{sys_med.group(1)}卫生健康局'
 
     sys_sydw = re.search(
-        r'(?:202\d年[度]?)?(?:山东省)?([\u4e00-\u9fa5]{2,14}?(?:市|县|区|高新区|起步区|开发区))(?:市属|市直|区属|县属|部分)?事业单位',
+        r'(?:20\d{2}年[度]?)?(?:山东省)?([\u4e00-\u9fa5]{2,14}?(?:市|县|区|高新区|起步区|开发区))(?:市属|市直|区属|县属|部分)?事业单位',
         cleaned_title,
     )
     if sys_sydw and not any(w in sys_sydw.group(1) for w in ('这家', '这些', '这个', '省属')):
@@ -248,14 +249,14 @@ def extract_exam_organizer(title: str, raw_company: str = '', body: str = '', so
         intro_patterns = [
             r'(?:招聘单位简介|单位简介|学校简介|学院简介|医院简介|简介)\s*([\u4e00-\u9fa5（）()]{2,28}?(?:(?:大学|学院)(?:[\u4e00-\u9fa5]{0,4}?附属[\u4e00-\u9fa5]{2,12}?(?:医院|小学|中学|学校))?|技师学院|医院|研究院|研究所|科学院|精神卫生中心|公共卫生临床中心|开发局|广播电视台|学校|小学|中学|保健院))',
             r'一、([\u4e00-\u9fa5]{2,20}?(?:大学|学院|医院|研究院|科学院|广播电视台|中心|局))简介',
-            r'(?:现将|根据)\s*([\u4e00-\u9fa5（）()]{2,24}?(?:大学|学院|医院|研究院|研究所|科学院|交流服务中心|公共卫生临床中心|保健院|卫生健康委员会|卫生健康局|教育和体育局|教育局|管委会))(?:所属[\u4e00-\u9fa5（）()]{1,10})?\s*(?:公开招聘|人员空缺|202\d)',
-            r'^\s*(?:202\d年[度]?)?\s*([\u4e00-\u9fa5（）()]{2,24}?(?:(?:大学|学院)(?:[\u4e00-\u9fa5]{0,4}?附属[\u4e00-\u9fa5]{2,12}?(?:医院|小学|中学|学校))?|技师学院|医院|妇幼保健院|公共卫生临床中心|精神卫生中心|广播电视台|教育和体育局|教育局|卫生健康委员会|卫生健康局|管委会|教育系统|卫健系统|学校|中心))\s*(?:是|为|坐落|位于|创建于|始建于|成立于|202\d年|所属|第二次|教育系统|卫健系统|公开招聘|本次计划|拟公开)',
+            r'(?:现将|根据)\s*([\u4e00-\u9fa5（）()]{2,24}?(?:大学|学院|医院|研究院|研究所|科学院|交流服务中心|公共卫生临床中心|保健院|卫生健康委员会|卫生健康局|教育和体育局|教育局|管委会))(?:所属[\u4e00-\u9fa5（）()]{1,10})?\s*(?:公开招聘|人员空缺|20\d{2})',
+            r'^\s*(?:20\d{2}年[度]?)?\s*([\u4e00-\u9fa5（）()]{2,24}?(?:(?:大学|学院)(?:[\u4e00-\u9fa5]{0,4}?附属[\u4e00-\u9fa5]{2,12}?(?:医院|小学|中学|学校))?|技师学院|医院|妇幼保健院|公共卫生临床中心|精神卫生中心|广播电视台|教育和体育局|教育局|卫生健康委员会|卫生健康局|管委会|教育系统|卫健系统|学校|中心))\s*(?:是|为|坐落|位于|创建于|始建于|成立于|20\d{2}年|所属|第二次|教育系统|卫健系统|公开招聘|本次计划|拟公开)',
         ]
         for pat in intro_patterns:
             m = re.search(pat, head_text)
             if m:
                 cand = m.group(1).strip()
-                cand = re.sub(r'^(?:根据|现将|202\d年[度]?)', '', cand).strip()
+                cand = re.sub(r'^(?:根据|现将|20\d{2}年[度]?)', '', cand).strip()
                 if cand.endswith('教育系统'):
                     cand = cand[:-4] + '教育和体育局'
                 elif cand.endswith('卫健系统'):
@@ -351,13 +352,18 @@ def infer_notice_role(title: str) -> str:
     return '招考简章'
 
 
+def _exam_max_year() -> int:
+    return max(2030, dt.datetime.now(TZ).year + 5)
+
+
 def _normalize_cn_date(year_str: str, month_str: str, day_str: str) -> Optional[str]:
     try:
         y = int(year_str)
         m = int(month_str)
         d = int(day_str)
-        if 2024 <= y <= 2030 and 1 <= m <= 12 and 1 <= d <= 31:
-            return f'{y:04d}-{m:02d}-{d:02d}'
+        max_year = _exam_max_year()
+        if 2024 <= y <= max_year and 1 <= m <= 12 and 1 <= d <= 31:
+            return dt.date(y, m, d).isoformat()
     except Exception:
         pass
     return None
@@ -365,9 +371,12 @@ def _normalize_cn_date(year_str: str, month_str: str, day_str: str) -> Optional[
 
 def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict[str, Any]:
     """Extract the registration window and dated exam milestones."""
-    default_year = (published_at or '')[:4]
-    if not re.fullmatch(r'202\d', default_year):
-        default_year = str(dt.datetime.now().year)
+    max_year = _exam_max_year()
+    raw_pub = (published_at or '').strip()
+    pub_year = raw_pub[:4]
+    valid_pub_year = pub_year if (re.fullmatch(r'20\d{2}', pub_year) and 2024 <= int(pub_year) <= max_year) else ''
+    valid_published = raw_pub if (valid_pub_year and re.match(r'^20\d{2}-\d\d-', raw_pub)) else ''
+    default_year = valid_pub_year or str(dt.datetime.now(TZ).year)
 
     schedule: Dict[str, Any] = {
         'reg_start': None,
@@ -385,8 +394,8 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
 
     def milestone(year, month, day):
         # A January milestone in a year-end notice often omits the new year.
-        anchor = schedule['reg_start'] or schedule['reg_end'] or published_at or ''
-        if not year and re.match(r'^202\d-\d\d-', anchor):
+        anchor = schedule['reg_start'] or schedule['reg_end'] or valid_published
+        if not year and re.match(r'^20\d{2}-\d\d-', anchor):
             year = anchor[:4]
             if int(anchor[5:7]) >= 10 and int(month) <= 3:
                 year = str(int(year) + 1)
@@ -406,21 +415,37 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
         # 1. Registration window: e.g. 报名时间：2026年3月18日9:00—3月22日16:00 or 提交报名申请...2026年11月6日9︰00至11月9日16︰00
         if not schedule['reg_end'] and re.search(r'报名(?:时间|截止|起止|期限|方式及时间)|网上报名|提交报名(?:申请|信息)', line):
             range_m = re.search(
-                rf'(?:(202\d)\s*年\s*)?(\d{{1,2}})\s*月\s*(\d{{1,2}})\s*日(?:\s*\d{{1,2}}[：:︰时]\d{{0,2}}分?)?\s*{RANGE_SEP}\s*(?:(202\d)\s*年\s*)?(?:(\d{{1,2}})\s*月\s*)?(\d{{1,2}})\s*日',
+                rf'(?:(20\d{{2}})\s*年\s*)?(\d{{1,2}})\s*月\s*(\d{{1,2}})\s*日(?:\s*\d{{1,2}}[：:︰时]\d{{0,2}}分?)?\s*{RANGE_SEP}\s*(?:(20\d{{2}})\s*年\s*)?(?:(\d{{1,2}})\s*月\s*)?(\d{{1,2}})\s*日',
                 line,
             )
             if range_m:
+                y1_explicit = range_m.group(1)
                 m1 = range_m.group(2)
                 d1 = range_m.group(3)
+                y2_explicit = range_m.group(4)
                 m2 = range_m.group(5) or m1
                 d2 = range_m.group(6)
-                schedule['reg_start'] = milestone(range_m.group(1), m1, d1)
-                y1 = (schedule['reg_start'] or default_year)[:4]
-                y2 = range_m.group(4) or str(int(y1) + (int(m2) < int(m1)))
-                schedule['reg_end'] = _normalize_cn_date(y2, m2, d2)
-                explicit_reg_range = True
+                start_date = milestone(y1_explicit, m1, d1)
+                if y1_explicit:
+                    y1_int = int(y1_explicit)
+                    if not (2024 <= y1_int <= max_year):
+                        # Out-of-range explicit start year (e.g. historical 2008 or sentinel 2099):
+                        # never fall back to default_year and fabricate a current-year deadline.
+                        end_date = _normalize_cn_date(y2_explicit, m2, d2) if y2_explicit else None
+                    else:
+                        y2 = y2_explicit or str(y1_int + (int(m2) < int(m1)))
+                        end_date = _normalize_cn_date(y2, m2, d2)
+                else:
+                    y1 = (start_date or default_year)[:4]
+                    y2 = y2_explicit or str(int(y1) + (int(m2) < int(m1)))
+                    end_date = _normalize_cn_date(y2, m2, d2)
+                if start_date:
+                    schedule['reg_start'] = start_date
+                if end_date:
+                    schedule['reg_end'] = end_date
+                    explicit_reg_range = True
             else:
-                iso_m = re.findall(r'(202\d)[-.](\d{1,2})[-.](\d{1,2})', line)
+                iso_m = re.findall(r'(20\d{2})[-.](\d{1,2})[-.](\d{1,2})', line)
                 if len(iso_m) >= 2:
                     schedule['reg_start'] = _normalize_cn_date(*iso_m[0])
                     schedule['reg_end'] = _normalize_cn_date(*iso_m[1])
@@ -428,40 +453,40 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
                 elif len(iso_m) == 1 and re.search(r'截止|截至|前', line):
                     schedule['reg_end'] = _normalize_cn_date(*iso_m[0])
                 else:
-                    single_cn = re.search(r'(?:截止|截至)[^0-9]{0,8}?(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
+                    single_cn = re.search(r'(?:截止|截至)[^0-9]{0,8}?(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
                     if single_cn:
                         schedule['reg_end'] = milestone(*single_cn.groups())
 
         # 2. Audit window
         if not schedule['audit_end'] and re.search(r'查询时间|资格初审|初审时间', line):
-            dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
+            dates = re.findall(r'(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 last = dates[-1]
                 schedule['audit_end'] = milestone(*last)
 
         # 3. Payment window
         if not schedule['payment_end'] and re.search(r'缴费时间|网上缴费|报名确认|缴费确认|缴纳.*费|缴费截止', line):
-            dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
+            dates = re.findall(r'(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 last = dates[-1]
                 schedule['payment_end'] = milestone(*last)
 
         # 4. Admit card printing
         if not schedule['admit_card_start'] and re.search(r'准考证.*打印|打印准考证|领取准考证', line):
-            dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
+            dates = re.findall(r'(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 first = dates[0]
                 schedule['admit_card_start'] = milestone(*first)
 
         # 5. Written exam date
         if not schedule['written_exam_date'] and re.search(r'笔试时间|笔试定于|统一笔试', line):
-            dates = re.findall(r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
+            dates = re.findall(r'(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
             if dates:
                 first = dates[0]
                 schedule['written_exam_date'] = milestone(*first)
 
         if not schedule['interview_date']:
-            day = r'(?:(202\d)\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日'
+            day = r'(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日'
             planned = re.search(rf'定于\s*{day}[^，,]{{0,24}}(?:进行|组织|举行|开展)面试', line)
             labelled = re.search(rf'面试(?:时间|日期|定于)[：:\s为]*{day}', line)
             match = planned or labelled
@@ -1074,7 +1099,7 @@ INVALID_EXAM_POS_NAME_RE = re.compile(
     r'面试分数|综合成绩|总成绩|姓名|准考证号|排名|名次|合计|总计|小计)$'
 )
 ANNOUNCEMENT_TITLE_POS_RE = re.compile(
-    r'(?:(?:202\d年|公开招聘|公开招考|公开选聘|公开遴选|考试录用|人才引进|选调生|事业单位).*'
+    r'(?:(?:20\d{2}年|公开招聘|公开招考|公开选聘|公开遴选|考试录用|人才引进|选调生|事业单位).*'
     r'(?:公告|简章|通知|启事|汇总表|一览表|计划表|岗位表|职位表)$|'
     r'^(?:附件\d*[：:、.\s]*)?.*(?:岗位汇总表|职位汇总表|岗位一览表|职位一览表|岗位计划表|职位计划表|'
     r'招聘岗位表|招录职位表|岗位统计表|职位统计表)$)'
@@ -1096,7 +1121,7 @@ def is_valid_exam_position_name(name: str) -> bool:
         return False
     if ANNOUNCEMENT_TITLE_POS_RE.search(compact):
         return False
-    if re.search(r'^202\d年.*(?:公开招聘|公开招考|公开选聘|公开遴选|考试录用|人才引进)', compact):
+    if re.search(r'^20\d{2}年.*(?:公开招聘|公开招考|公开选聘|公开遴选|考试录用|人才引进)', compact):
         return False
     if re.fullmatch(r'[\d\W_]+', compact):
         return False
@@ -1539,7 +1564,7 @@ def enrich_exam_record(
     today_str: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Convert a raw announcement or job record into a comprehensive ExamAnnouncement object."""
-    today = today_str or dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m-%d')
+    today = today_str or dt.datetime.now(TZ).strftime('%Y-%m-%d')
     title = clean_exam_title(raw_item.get('title') or '')
     body = (raw_item.get('body') or raw_item.get('excerpt') or '').strip()
     published_at = raw_item.get('published_at')
@@ -1570,7 +1595,7 @@ def enrich_exam_record(
     schedule = extract_exam_schedule(combined, published_at)
     if schedule.get('reg_mode') != 'rolling' and not schedule.get('reg_end') and raw_item.get('deadline'):
         dl = str(raw_item['deadline'])[:10]
-        if re.fullmatch(r'202\d-\d{2}-\d{2}', dl):
+        if re.fullmatch(r'20\d{2}-\d{2}-\d{2}', dl):
             m_int = int(dl[5:7])
             d_int = int(dl[8:10])
             date_tokens = (dl, f'{m_int}月{d_int}日', f'{m_int:02d}月{d_int:02d}日')
@@ -1619,7 +1644,7 @@ def enrich_exam_record(
     region_level = '市级'
     if re.search(r'中央机关|国家公务员|全军|北部战区|南部战区|西部战区|东部战区|中部战区|陆军|海军|空军|火箭军|武警|联勤保障|军事科学院|国防科技大学|出入境边防检查|水利部|中国科学院|中国水产科学研究院', f'{title} {organizer}'):
         region_level = '国家级'
-    elif re.search(r'山东省属|山东省省属|省级机关|山东省202\d|省直|驻济省属|省属驻济|山东省高校毕业生', title):
+    elif re.search(r'山东省属|山东省省属|省级机关|山东省20\d{2}|省直|驻济省属|省属驻济|山东省高校毕业生', title):
         region_level = '省级'
     elif re.search(r'大学|学院|医院|研究院|中心|学校|保健院', f'{title} {organizer}') and not re.search(r'市属|区属|县属', title):
         region_level = '高校/医院单招'
@@ -1738,7 +1763,7 @@ def enrich_exam_record(
         hukou_summary = '不限户籍'
 
     fresh_grad_summary = ''
-    if re.search(r'专项招聘.*高校毕业生|仅限.*应届|面向202\d届|202\d届.*公费师范', combined):
+    if re.search(r'专项招聘.*高校毕业生|仅限.*应届|面向20\d{2}届|20\d{2}届.*公费师范', combined):
         fresh_grad_summary = '主要面向应届高校毕业生（含择业期）'
     elif re.search(r'选调', title):
         fresh_grad_summary = '限应届优秀高校毕业生'

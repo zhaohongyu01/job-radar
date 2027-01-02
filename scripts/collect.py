@@ -6020,7 +6020,7 @@ def export_snapshot(state, public_dir, days=180, changes=None):
     search_shards = [write_asset('search', encode_ordered({'jobs': dict(batch)})) for batch in search_chunks]
     search_url = search_shards[0] if search_shards else asset('search', {'jobs': {}})
     snapshot={'schema_version':2,'generated_at':state['last_run_at'],
-              'last_success_at':max((j['last_verified_at'] for j in jobs.values()),default=None),
+              'last_success_at':max((j['last_verified_at'] for j in jobs.values() if j.get('last_verified_at')),default=None),
               'schedule_enabled':schedule_enabled(),'raw_records':len(eligible),
               'withheld_records':len(jobs)-len(eligible),
               'duplicates_merged':len(eligible)-len(public_jobs),'coverage_days':days,'cities':CITIES,

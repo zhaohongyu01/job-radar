@@ -106,7 +106,7 @@ NATIONAL_OR_CROSS_EXAM_RE = re.compile(
 )
 
 SHANDONG_KEYWORD_RE = re.compile(
-    r'山东|鲁南|鲁北|鲁中|齐鲁|胶东|(?:^|202\d年[度]?|驻济|山东省?)(?:省属|省直)|驻济|康复大学|泰山学院|莱芜|'
+    r'山东|鲁南|鲁北|鲁中|齐鲁|胶东|(?:^|20\d{2}年[度]?|驻济|山东省?)(?:省属|省直)|驻济|康复大学|泰山学院|莱芜|'
     + '|'.join(SHANDONG_CITIES),
     re.I,
 )
@@ -781,6 +781,33 @@ def crawl_jinan_cms_exam(
     return discovered
 
 
+def _parse_plausible_exam_date(
+    year_str: str,
+    month_str: str,
+    day_str: str,
+    *,
+    max_future_years: int = 2,
+) -> Optional[str]:
+    """Validate calendar correctness and plausible recruitment year bounds."""
+    try:
+        y = int(year_str)
+        m = int(month_str)
+        d = int(day_str)
+        max_year = max(2030, dt.datetime.now(TZ).year + max_future_years)
+        if 2020 <= y <= max_year:
+            return dt.date(y, m, d).isoformat()
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _validate_iso_exam_date(raw: str, *, max_future_years: int = 2) -> str:
+    m = re.fullmatch(r'(20\d{2})-(\d{2})-(\d{2})', (raw or '').strip())
+    if not m:
+        return ''
+    return _parse_plausible_exam_date(*m.groups(), max_future_years=max_future_years) or ''
+
+
 def crawl_generic_gov_portal(source: Dict[str, Any], raise_on_error: bool = False) -> List[Dict[str, Any]]:
     """Crawl provincial/municipal HRSS or military exam pages (static HTML + Hanweb JPAAS API + XML datastore)."""
     url = source['url']
@@ -832,7 +859,7 @@ def crawl_generic_gov_portal(source: Dict[str, Any], raise_on_error: bool = Fals
         raw_inner = m.group(2)
         title_attr = re.search(r'title=["\']([^"\']+)["\']', m.group(0), re.I)
         title = c.clean(title_attr.group(1) if title_attr else re.sub(r'<[^>]+>|<!\[CDATA\[|\]\]>|&middot;|&nbsp;', ' ', raw_inner))
-        title = re.sub(r'\s*202\d[-./年]\d{1,2}[-./月]\d{1,2}(?:日|\s+\d{1,2}:\d{2}(?::\d{2})?)?$', '', title).strip()
+        title = re.sub(r'\s*20\d{2}[-./年]\d{1,2}[-./月]\d{1,2}(?:日|\s+\d{1,2}:\d{2}(?::\d{2})?)?$', '', title).strip()
         half = len(title) // 2
         if half >= 8 and title[:half].strip() == title[half:].strip():
             title = title[:half].strip()
@@ -847,7 +874,7 @@ def crawl_generic_gov_portal(source: Dict[str, Any], raise_on_error: bool = Fals
             continue
         # Ensure it's an article link, not a generic nav link
         if not re.search(
-            r'(?:202\d|art_|/info/|t202\d|/(?:notice|examNotice|performance|gwytg)/\d+\.html|'
+            r'(?:(?<!\d)20[2-9]\d(?!\d)|art_|/info/|t20[2-9]\d|/(?:notice|examNotice|performance|gwytg)/\d+\.html|'
             r'/article/.*id/\d+|/articles\?id=\d+|News-[0-9a-f]{16,}\.html|/contents/\d+/\d+\.html|/c\d+/content\.html|'
             r'\d{4,}\.(?:htm|html|shtml))',
             full_url,
@@ -856,22 +883,23 @@ def crawl_generic_gov_portal(source: Dict[str, Any], raise_on_error: bool = Fals
             continue
         seen_urls.add(full_url)
 
-        # Extract date from URL or surrounding text
+        # Extract date from URL or surrounding text (bounded + plausible year range to ignore numeric IDs)
         pub_date = None
-        url_date = re.search(r'(202\d)[/-]?(\d{2})[/-]?(\d{2})', full_url)
-        if url_date:
-            try:
-                pub_date = dt.date(int(url_date.group(1)), int(url_date.group(2)), int(url_date.group(3))).isoformat()
-            except ValueError:
-                pass
+        for url_date in re.finditer(r'(?<!\d)(20\d{2})(?:([/-])(\d{1,2})\2(\d{1,2})|(\d{2})(\d{2}))(?!\d)', full_url):
+            y_s = url_date.group(1)
+            m_s = url_date.group(3) or url_date.group(5)
+            d_s = url_date.group(4) or url_date.group(6)
+            parsed_url_date = _parse_plausible_exam_date(y_s, m_s, d_s)
+            if parsed_url_date:
+                pub_date = parsed_url_date
+                break
         if not pub_date:
             ctx = combined_html[max(0, m.start() - 120) : min(len(combined_html), m.end() + 200)]
-            dm = re.search(r'(202\d)[-.年/](\d{1,2})[-.月/](\d{1,2})', ctx)
-            if dm:
-                try:
-                    pub_date = dt.date(int(dm.group(1)), int(dm.group(2)), int(dm.group(3))).isoformat()
-                except ValueError:
-                    pass
+            for dm in re.finditer(r'(?<!\d)(20\d{2})[-.年/](\d{1,2})[-.月/](\d{1,2})(?!\d)', ctx):
+                parsed_ctx_date = _parse_plausible_exam_date(dm.group(1), dm.group(2), dm.group(3))
+                if parsed_ctx_date:
+                    pub_date = parsed_ctx_date
+                    break
 
         src_city = source.get('city', '')
         if src_city in ('省属/全省', '全国', '山东及全国'):
@@ -906,9 +934,7 @@ def parse_dtdjzx_basic_lines(html: str, base_url: str) -> List[Dict[str, str]]:
         if not full_url or not title or full_url in seen:
             continue
         seen.add(full_url)
-        pub_date = attrs.get('time', '')[:10]
-        if not re.fullmatch(r'202\d-\d{2}-\d{2}', pub_date):
-            pub_date = ''
+        pub_date = _validate_iso_exam_date(attrs.get('time', '')[:10])
         entries.append({
             'title': title,
             'url': full_url,
@@ -929,9 +955,7 @@ def parse_dtdjzx_basic_lines(html: str, base_url: str) -> List[Dict[str, str]]:
         if not full_url or not title or full_url in seen:
             continue
         seen.add(full_url)
-        pub_date = (fields.get('time') or '')[:10]
-        if not re.fullmatch(r'202\d-\d{2}-\d{2}', pub_date):
-            pub_date = ''
+        pub_date = _validate_iso_exam_date((fields.get('time') or '')[:10])
         entries.append({
             'title': title,
             'url': full_url,
@@ -1738,8 +1762,8 @@ def _is_active_recruitment_for_recheck(item: Dict[str, Any], today_str: str) -> 
     if stage in ('registering', 'closing_soon', 'upcoming', 'rolling'):
         return True
 
-    deadline = str(item.get('deadline') or '')[:10]
-    if re.fullmatch(r'202\d-\d{2}-\d{2}', deadline):
+    deadline = _validate_iso_exam_date(str(item.get('deadline') or '')[:10], max_future_years=5)
+    if deadline:
         return deadline >= today_str
 
     pub_date = str(item.get('published_at') or '')[:10]

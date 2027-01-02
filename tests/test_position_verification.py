@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 from pathlib import Path
 import sys
@@ -51,13 +52,26 @@ class PositionVerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.parse_sdei_position_detail(body, self.item, self.source)
 
+    def _active_item(self, **overrides):
+        today = dt.datetime.now(c.TZ).date()
+        base = {
+            **self.item,
+            'published_at': (today - dt.timedelta(days=2)).isoformat(),
+            'structured': {
+                **self.item['structured'],
+                'endtime': (today + dt.timedelta(days=30)).isoformat(),
+            },
+        }
+        base.update(overrides)
+        return base
+
     def test_inline_list_never_bypasses_verification_and_failure_hides_old_job(self):
         with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             args = SimpleNamespace(data_dir=tmp, public_dir=tmp, sources=self.source['id'],
                 pages=1, days=180, refresh_hours=0, nankai_area=0, target_city='', offerjack_pages=1,
                 detail_timeout=1, detail_retries=0, detail_failure_limit=3, deep_scan=False,
                 force_positions=False, sdei_group=None)
-            item = dict(self.item, inline_html='<div id="zoom">列表不是详情</div>')
+            item = self._active_item(inline_html='<div id="zoom">列表不是详情</div>')
             for response, visible in [(self.html, 1), ('{"code":500}', 0), (self.html, 1)]:
                 with patch.object(c, 'sdei_list', return_value=([item],1)), patch.object(c, 'fetch', return_value=response) as fetch:
                     c.run(args)
@@ -69,10 +83,25 @@ class PositionVerificationTests(unittest.TestCase):
                 if not visible:
                     self.assertTrue(state['pending'][self.source['id']])
 
+    def test_expired_listing_endtime_skips_detail_fetch_while_same_day_and_future_verify(self):
+        today = dt.datetime.now(c.TZ).date()
+        for offset_days, should_fetch in [(-1, False), (0, True), (1, True)]:
+            with self.subTest(offset_days=offset_days), TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+                args = SimpleNamespace(data_dir=tmp, public_dir=tmp, sources=self.source['id'],
+                    pages=1, days=180, refresh_hours=0, nankai_area=0, target_city='', offerjack_pages=1,
+                    detail_timeout=1, detail_retries=0, detail_failure_limit=3, deep_scan=False,
+                    force_positions=False, sdei_group=None)
+                item = self._active_item(
+                    structured={'specialty': '错误旧专业', 'endtime': (today + dt.timedelta(days=offset_days)).isoformat()}
+                )
+                with patch.object(c, 'sdei_list', return_value=([item], 1)), patch.object(c, 'fetch', return_value=self.html) as fetch:
+                    c.run(args)
+                self.assertEqual(fetch.called, should_fetch)
+
     def test_broken_occupation_code_does_not_block_next_named_position(self):
-        broken = dict(self.item, url=self.item['url'] + '0', title='示例公司 · B023',
+        broken = self._active_item(url=self.item['url'] + '0', title='示例公司 · B023',
                       structured={'jobsort2': 'B023'})
-        good = dict(self.item, structured={'jobsort2': '生产管培生'})
+        good = self._active_item(structured={'jobsort2': '生产管培生'})
         with TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             args = SimpleNamespace(data_dir=tmp, public_dir=tmp, sources=self.source['id'],
                 pages=1, days=180, refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1,

@@ -78,8 +78,9 @@ class DateFailureRegressions(unittest.TestCase):
 
     def test_transport_failures_preserve_verified_job_but_invalid_detail_hides_it(self):
         url = 'https://school.gxjy.sdei.edu.cn/lcu/school/companyissueinfo/edit1/21597'
+        recent_day = (c.dt.datetime.now(c.TZ).date() - c.dt.timedelta(days=2)).isoformat()
         item = {'url': url, 'title': '测试公司 · 财务', 'kind': '具体岗位',
-                'published_at': '2026-09-18', 'structured': {}}
+                'published_at': recent_day, 'structured': {}}
         html = '<h1>职位详情</h1>' + ''.join(
             f'<div class="info-item"><strong>{k}：</strong><span>{v}</span></div>'
             for k, v in [('单位名称', '测试公司'), ('工作地点', '济南市'),

@@ -20,6 +20,10 @@ c=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 
 class CollectionTests(unittest.TestCase):
+    @staticmethod
+    def _recent_day(days_ago=2):
+        return (dt.datetime.now(c.TZ).date() - dt.timedelta(days=days_ago)).isoformat()
+
     def test_sdei_employer_uses_same_fields_in_title_and_record(self):
         source=next(s for s in c.SOURCES if s['id']=='jobsdufe-positions')
         for company_fields, expected in [({'companyName':'  ', 'unitName':'测试招聘单位'}, '测试招聘单位'),
@@ -175,7 +179,7 @@ class CollectionTests(unittest.TestCase):
     def test_later_page_failure_retains_discoveries_and_export_is_consistent(self):
         source=next(s for s in c.SOURCES if s['id']=='jobsdufe-positions')
         item={'url':'https://example.com/retained','title':'甲企业财务招聘',
-              'published_at':'2026-09-10','inline_html':'<div id="zoom">工作地点：济南<br>税收学专业</div>'}
+              'published_at':self._recent_day(),'inline_html':'<div id="zoom">工作地点：济南<br>税收学专业</div>'}
         with TemporaryDirectory() as temp:
             args=SimpleNamespace(data_dir=temp,public_dir=temp,sources=source['id'],pages=2,days=180,
                                  refresh_hours=0,nankai_area=0,target_city='',offerjack_pages=1)
@@ -196,10 +200,11 @@ class CollectionTests(unittest.TestCase):
 
     def test_detail_circuit_breaker_skips_blocked_source_without_losing_list_items(self):
         source=next(s for s in c.SOURCES if s['id']=='jobsdufe-positions')
+        recent_day=self._recent_day()
         items=[{
             'url':f'https://example.com/detail/{idx}',
             'title':f'示例企业{idx} 财务招聘',
-            'published_at':'2026-09-10',
+            'published_at':recent_day,
         } for idx in range(8)]
         with TemporaryDirectory() as temp:
             args=SimpleNamespace(data_dir=temp,public_dir=temp,sources=source['id'],pages=1,days=180,
@@ -218,10 +223,11 @@ class CollectionTests(unittest.TestCase):
 
     def test_detail_circuit_breaker_stops_repeated_new_page_404s(self):
         source=next(s for s in c.SOURCES if s['id']=='jobsdufe-positions')
+        recent_day=self._recent_day()
         items=[{
             'url':f'https://example.com/detail/{idx}',
             'title':f'示例企业{idx} 财务招聘',
-            'published_at':'2026-09-10',
+            'published_at':recent_day,
         } for idx in range(8)]
         with TemporaryDirectory() as temp:
             args=SimpleNamespace(data_dir=temp,public_dir=temp,sources=source['id'],pages=1,days=180,
@@ -845,6 +851,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_offerjack_run_rotates_public_city_queries_after_auth_limit(self):
         calls=[]
+        recent_day=self._recent_day()
         def fake_list(page, city=''):
             calls.append((page,city))
             if page > 1:
@@ -854,10 +861,10 @@ class CollectionTests(unittest.TestCase):
                  'position':'财务管理','enterpriseNature':'民营企业','industry':'金融',
                  'announcementLink':'https://source.example/'+(city or 'all'),
                  'deliveryAddress':'https://apply.example/'+(city or 'all'),
-                 'deadline':'尽快投递','updateTime':'2026-09-10'}
+                 'deadline':'尽快投递','updateTime':recent_day}
             values=''.join('<p>工作地点：'+row['workLocation']+'</p><p>招聘岗位：财务管理</p>')
             return [{'identity':'offerjack:'+row['id'],'url':row['announcementLink'],
-                     'title':row['enterpriseName']+' · 秋招招聘','published_at':'2026-09-10',
+                     'title':row['enterpriseName']+' · 秋招招聘','published_at':recent_day,
                      'inline_html':'<div id="zoom">'+values+'</div>','structured':row}],2
         with TemporaryDirectory() as temp:
             args=SimpleNamespace(data_dir=temp,public_dir=temp,sources='offerjack',pages=1,days=180,
@@ -1567,7 +1574,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_safe_early_exit_on_chronological_feed(self):
         source = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item = {
             'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001',
             'title': '测试公告已在库中',
@@ -1632,7 +1639,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_resumable_feed_continues_when_history_incomplete(self):
         source = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item = {
             'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001',
             'title': '测试公告已在库中',
@@ -1660,7 +1667,7 @@ class CollectionTests(unittest.TestCase):
                         'resume_page': 2,
                     }
                 },
-                'last_run_at': '2026-09-10T12:00:00+08:00',
+                'last_run_at': f'{stamp}T12:00:00+08:00',
                 'pending': {}
             }
             state_path = Path(temp) / 'state.json'
@@ -1694,7 +1701,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_safe_early_exit_bypassed_when_total_increased(self):
         source = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item1 = {
             'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001',
             'title': '测试公告已在库中',
@@ -1720,7 +1727,7 @@ class CollectionTests(unittest.TestCase):
                         'list_complete': True,
                     }
                 },
-                'last_run_at': '2026-09-10T12:00:00+08:00',
+                'last_run_at': f'{stamp}T12:00:00+08:00',
                 'pending': {}
             }
             state_path = Path(temp) / 'state.json'
@@ -1757,7 +1764,7 @@ class CollectionTests(unittest.TestCase):
     def test_sdei_positions_checked_when_announcements_have_no_new_items(self):
         source_ann = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
         source_pos = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-positions')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item = {
             'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001',
             'title': '测试公告已在库中',
@@ -1813,7 +1820,7 @@ class CollectionTests(unittest.TestCase):
     def test_sdei_positions_runs_when_stale_even_if_announcements_unchanged(self):
         source_ann = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
         source_pos = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-positions')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item = {
             'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001',
             'title': '测试公告已在库中',
@@ -1876,7 +1883,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_early_exit_prohibited_when_previous_run_partial(self):
         source = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item1 = {'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001', 'title': '公告1',
                  'published_at': stamp, 'inline_html': '<div id="zoom">内容1</div>'}
         item2 = {'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1002', 'title': '公告2',
@@ -1891,7 +1898,7 @@ class CollectionTests(unittest.TestCase):
                     # Previous status was partial!
                     source['id']: {'id': source['id'], 'status': 'partial', 'total_items': 2}
                 },
-                'last_run_at': '2026-09-10T12:00:00+08:00',
+                'last_run_at': f'{stamp}T12:00:00+08:00',
                 'pending': {}
             }
             state_path = Path(temp) / 'state.json'
@@ -1953,7 +1960,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_early_exit_prohibited_when_previous_run_incomplete_due_to_page_budget(self):
         source = next(s for s in c.SOURCES if s['id'] == 'jobsdufe-announcements')
-        stamp = '2026-09-10'
+        stamp = self._recent_day()
         item1 = {'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1001', 'title': '公告1',
                  'published_at': stamp, 'inline_html': '<div id="zoom">内容1</div>'}
         item2 = {'url': 'https://school.gxjy.sdei.edu.cn/front/news/detail/1002', 'title': '公告2',
@@ -1968,7 +1975,7 @@ class CollectionTests(unittest.TestCase):
                     # Previous status was ok, but list_complete was False (budget stopped early)!
                     source['id']: {'id': source['id'], 'status': 'ok', 'total_items': 2, 'list_complete': False}
                 },
-                'last_run_at': '2026-09-10T12:00:00+08:00',
+                'last_run_at': f'{stamp}T12:00:00+08:00',
                 'pending': {}
             }
             state_path = Path(temp) / 'state.json'
@@ -2060,7 +2067,7 @@ class CollectionTests(unittest.TestCase):
             test_item = {
                 'url': 'https://school.gxjy.sdei.edu.cn/school/companyissueinfo/edit1/1',
                 'title': '测试岗位',
-                'published_at': '2026-09-10',
+                'published_at': self._recent_day(),
                 'inline_html': '<div id="zoom">测试岗位内容</div>',
             }
             positions_called = []
@@ -3260,12 +3267,14 @@ class CollectionTests(unittest.TestCase):
             session_dir = tmp_path / 'sdei_sess'
             detail_calls = []
 
+            recent_day = self._recent_day()
+
             def fake_sdei_list(source, page, page_size=20):
                 school = source['school']
                 rows = [{
                     'url': f'https://school.gxjy.sdei.edu.cn/{school}/school/companyissueinfo/edit1/62556',
                     'title': '禹王投资 · B023',
-                    'published_at': '2026-12-26',
+                    'published_at': recent_day,
                     'kind': '具体岗位',
                     'structured': {'jobsort2': 'B023', 'dwmc': '禹王投资'},
                 }]
@@ -3273,7 +3282,7 @@ class CollectionTests(unittest.TestCase):
                     rows.append({
                         'url': f'https://school.gxjy.sdei.edu.cn/{school}/school/companyissueinfo/edit1/60864',
                         'title': '深南电路 · Java 开发工程师',
-                        'published_at': '2026-12-26',
+                        'published_at': recent_day,
                         'kind': '具体岗位',
                         'structured': {'jobsort2': 'Java 开发工程师', 'dwmc': '深南电路'},
                     })
@@ -3780,6 +3789,24 @@ class CollectionTests(unittest.TestCase):
             c.deadline('招聘截止日期：2027-03-14\n第一批次（面向2026年10月11日前完成简历投递的同学）：')[0],
             '2027-03-14T23:59:59+08:00',
         )
+
+    def test_export_snapshot_tolerates_state_jobs_missing_last_verified_at(self):
+        with TemporaryDirectory() as tmp:
+            state = {
+                'jobs': {
+                    'missing-ts': {
+                        'id': 'missing-ts',
+                        'source_id': 'jobsdufe-announcements',
+                        'title': '最小历史记录',
+                        'published_at': '2026-09-10',
+                        'url': 'https://example.com/1',
+                    }
+                },
+                'sources': {},
+                'last_run_at': '2027-01-02T10:00:00+08:00',
+            }
+            snapshot = c.export_snapshot(state, Path(tmp))
+            self.assertIsNone(snapshot['last_success_at'])
 
 
 if __name__=='__main__': unittest.main()

@@ -27,17 +27,18 @@ class SourceExpiryTests(unittest.TestCase):
             self.assertNotIsInstance(error.exception, c.SourceDetailExpired)
 
     def test_official_expiry_keeps_history_and_removes_pending_without_false_parse_success(self):
+        recent_item = dict(ITEM, published_at=(c.dt.datetime.now(c.TZ).date() - c.dt.timedelta(days=2)).isoformat())
         with TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
             args = SimpleNamespace(data_dir=directory, public_dir=directory, sources='nankai', pages=1, days=180,
                 refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1, probe_budget=0, state_only=True)
-            with patch.object(c, 'fetch', return_value=NOTICE), patch.object(c, 'nankai_list', return_value=([ITEM], 1)):
+            with patch.object(c, 'fetch', return_value=NOTICE), patch.object(c, 'nankai_list', return_value=([recent_item], 1)):
                 c.run(args)
             state = json.loads((Path(directory) / 'state.json').read_text(encoding='utf-8'))
             self.assertEqual(state['pending']['nankai'], [])
             self.assertEqual(state['sources']['nankai']['parsed'], 0)
             self.assertEqual(state['sources']['nankai']['detail_expired'], 2)  # includes the fixed discovery seed
             self.assertTrue(all(j['listing_status'] == 'withdrawn' for j in state['jobs'].values()))
-            with patch.object(c, 'fetch', return_value=NOTICE), patch.object(c, 'nankai_list', return_value=([ITEM], 1)):
+            with patch.object(c, 'fetch', return_value=NOTICE), patch.object(c, 'nankai_list', return_value=([recent_item], 1)):
                 c.run(args)
             refreshed = json.loads((Path(directory) / 'state.json').read_text(encoding='utf-8'))
             self.assertEqual(refreshed['sources']['nankai']['cached'], 2)

@@ -42,7 +42,7 @@ def diagnose(status, body):
         return 'missing'
     if re.search(r'enable JavaScript to run|请(?:先)?启用\s*JavaScript', text[:120], re.I):
         return 'dynamic'
-    if re.match(r'(Unexpected Application Error! )?404\b|^(该|本)?(公告|职位|岗位|页面)(已被删除|已撤回|不存在|已下线)', text, re.I):
+    if re.match(r'(Unexpected Application Error! )?404\b|^(?:操作失败[!！]?\s*)?(?:该|本)?(?:招聘)?(?:信息|公告|职位|岗位|页面)(?:已被删除|已撤回|不存在|已下线|未审核通过)', text, re.I):
         return 'missing'
     if len(text) < 240 and re.search(r'未找到相关职位|暂无(?:在招)?职位|没有更多了', text):
         return 'empty_list'
@@ -315,7 +315,7 @@ def probe(url, title=''):
     # notice. It invalidates this link only, not other copies of the job.
     if (status == 200 and urlsplit(url).hostname == 'career.nankai.edu.cn'
             and re.search(r'<title>\s*跳转提示\s*</title>', body)
-            and re.search(r'<p class="error">\s*该信息已过期[！!]?\s*</p>', body)):
+            and re.search(r'<p class="error">\s*(?:该信息已过期|该招聘信息未审核通过|该信息不存在)[！!]?\s*</p>', body)):
         return 'source_expired'
     result = diagnose(status, body)
     if result in ('ok', 'dynamic', 'short'):
@@ -324,6 +324,7 @@ def probe(url, title=''):
 
 
 _TRANSIENT_REASONS = frozenset({'timeout', 'network'})
+_STRUCTURAL_UNKNOWN_REASONS = frozenset({'restricted', 'port'})
 
 
 def next_check(result, previous, now):
@@ -379,6 +380,8 @@ def select_targets(jobs, cache, now, limit):
         age = now - dt.datetime.fromisoformat(old['at']) if old else None
         if old.get('status') == 'unknown' and old.get('reason') in _TRANSIENT_REASONS:
             hours = 2
+        elif old.get('status') == 'unknown' and old.get('reason') in _STRUCTURAL_UNKNOWN_REASONS:
+            hours = 168
         else:
             hours = {'suspect': 6, 'broken': 24, 'unknown': 48, 'ok': 144}.get(old.get('status'), 0)
         if age is None or age >= dt.timedelta(hours=hours):
@@ -404,7 +407,11 @@ def select_targets(jobs, cache, now, limit):
     revisit = sorted((k for k in due if k in pruned_cache and pruned_cache[k]['status'] in ('unknown', 'ok')
                       and not (pruned_cache[k]['status'] == 'unknown'
                                and pruned_cache[k].get('reason') in _TRANSIENT_REASONS)),
-                     key=lambda k: pruned_cache[k]['at'])
+                     key=lambda k: (
+                         1 if pruned_cache[k].get('reason') in _STRUCTURAL_UNKNOWN_REASONS else 0,
+                         0 if pruned_cache[k]['status'] == 'unknown' else 1,
+                         pruned_cache[k]['at'],
+                     ))
     recent = sorted((k for k in due if k not in pruned_cache), key=recent_priority)
 
     # Recheck failures and prior timeouts first, then newest/soon-expiring listings and oldest revisits.

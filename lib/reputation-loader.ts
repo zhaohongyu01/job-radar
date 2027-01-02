@@ -20,6 +20,18 @@ export function shouldRefreshReputationRemote(
   return nowMs - generatedMs > REPUTATION_STATIC_FRESH_MS;
 }
 
+/**
+ * Only request the static CDN asset when its content-addressed filename appeared
+ * in the loaded static index; entities updated on the independent reputation
+ * branch skip the guaranteed static 404 and read directly from `/api/reputation`.
+ */
+export function shouldTryStaticReputationEntity(
+  file: string,
+  staticFiles: ReadonlySet<string>,
+): boolean {
+  return staticFiles.has(file);
+}
+
 export async function loadReputationFile(file: string, remote: boolean, signal?: AbortSignal): Promise<ReputationIndex | ReputationEntity> {
   if (!validReputationFile(file)) throw Error('口碑数据地址不正确');
   const response = await fetch(remote ? `/api/reputation?file=${encodeURIComponent(file)}` : `/reputation/${file}`,

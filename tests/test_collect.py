@@ -3909,5 +3909,34 @@ class CollectionTests(unittest.TestCase):
         self.assertIn('jngdjt-recruitment', c.SOURCE_PACKS['universities-b'])
         self.assertNotIn('jngdjt-recruitment', c.SOURCE_PACKS['finance'])
 
+    def test_upc_bare_domain_dwwz_does_not_corrupt_application_url(self):
+        upc_src = next(s for s in c.SOURCES if s['id'] == 'upc')
+        base_url = 'https://career.upc.edu.cn/career/zpxx/view/zpxx/274209252204220416'
+        item_corp = {
+            'url': base_url,
+            'title': '美丽中国2027年校招',
+            'published_at': '2026-10-10',
+            'structured': {'dwmc': '美丽中国', 'dwwz': 'www.meilizhongguo.org'},
+        }
+        parsed_corp = c.parse_detail('<div id="zoom"><p>招聘单位：美丽中国</p></div>', item_corp, upc_src, fetched=True)
+        self.assertIsNone(parsed_corp['application_url'])
+        item_recruit = {
+            'url': base_url,
+            'title': '某企业2027年校招',
+            'published_at': '2026-10-10',
+            'structured': {'dwmc': '某科技公司', 'dwwz': 'zhaopin.example.com/campus'},
+        }
+        parsed_recruit = c.parse_detail('<div id="zoom"><p>招聘单位：某科技公司</p></div>', item_recruit, upc_src, fetched=True)
+        self.assertEqual(parsed_recruit['application_url'], 'https://zhaopin.example.com/campus')
+        repaired = c.refine_facts({
+            'id': 'upc-bad-1',
+            'source_id': 'upc',
+            'source_url': base_url,
+            'application_url': 'https://career.upc.edu.cn/career/zpxx/view/zpxx/www.meilizhongguo.org',
+            'title': '美丽中国招聘',
+            'body': '招聘单位：美丽中国',
+        })
+        self.assertIsNone(repaired['application_url'])
+
 
 if __name__=='__main__': unittest.main()

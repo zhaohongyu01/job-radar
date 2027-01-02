@@ -256,3 +256,31 @@ class JobLinkTests(unittest.TestCase):
             self.assertEqual(checker.probe(bloomage_wrong_type, '医学经理(002057)'), 'detail_unconfirmed')
             self.assertEqual(checker.probe(whchem_social_url, '万华社招测试岗'), 'detail_unconfirmed')
             self.assertEqual(checker.probe(joyoung_url, '【2027秋招】品牌营销岗(J11769)'), 'official_detail')
+
+    def test_nankai_rejected_bysjy_expired_and_structural_unknown_pacing(self):
+        # 1. Nankai rejected/missing notice is confirmed source_expired (broken immediately).
+        nk_url = 'https://career.nankai.edu.cn/correcruit/content/id/121063.html'
+        nk_html = '<head><title>跳转提示</title></head><h1>操作失败！</h1><p class="error">该招聘信息未审核通过！</p>'
+        with patch.object(checker, 'fetch_page', return_value=(200, nk_html, '')):
+            self.assertEqual(checker.probe(nk_url), 'source_expired')
+        # 2. BYSJY expired/missing short notice is diagnosed as missing, not short.
+        self.assertEqual(checker.diagnose(200, '该信息不存在或已过期，即将跳回首页，请浏览其他信息'), 'missing')
+        # 3. Structural restricted/port unknowns wait 7 days and yield queue slots to verifiable unknowns.
+        now = dt.datetime(2027, 1, 2, 16, 0, tzinfo=checker.TZ)
+        rows = [
+            {'id': 'wx', 'source_id': 'offerjack', 'source_url': 'https://mp.weixin.qq.com/s/abc'},
+            {'id': 'sdu', 'source_id': 'sdu', 'source_url': 'https://jobcareer.sdu.edu.cn/f/recruitmentinfo/show?recruitmentId=123456'},
+            {'id': 'wx_old', 'source_id': 'offerjack', 'source_url': 'https://mp.weixin.qq.com/s/old'},
+        ]
+        k_wx = links.link_key(rows[0]['source_url'])
+        k_sdu = links.link_key(rows[1]['source_url'])
+        k_wx_old = links.link_key(rows[2]['source_url'])
+        cache = {
+            k_wx: {'status': 'unknown', 'reason': 'restricted', 'at': (now - dt.timedelta(days=3)).isoformat(timespec='seconds')},
+            k_sdu: {'status': 'unknown', 'reason': 'redirect', 'at': (now - dt.timedelta(days=3)).isoformat(timespec='seconds')},
+            k_wx_old: {'status': 'unknown', 'reason': 'restricted', 'at': (now - dt.timedelta(days=8)).isoformat(timespec='seconds')},
+        }
+        plan, _, _ = checker.select_targets(rows, cache, now, 2)
+        selected_ids = [item['job_id'] for item in plan]
+        self.assertEqual(selected_ids, ['sdu', 'wx_old'])
+        self.assertNotIn('wx', selected_ids)

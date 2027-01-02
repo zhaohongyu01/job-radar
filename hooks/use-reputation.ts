@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { loadReputationFile, shouldRefreshReputationRemote } from '@/lib/reputation-loader';
+import { loadReputationFile, shouldRefreshReputationRemote, shouldTryStaticReputationEntity } from '@/lib/reputation-loader';
 import { mergeReputationIndexes } from '@/lib/reputation';
 import type { ReputationEntity, ReputationIndex } from '@/lib/reputation';
 
@@ -10,6 +10,7 @@ export function useReputation() {
   const [index, setIndex] = useState<ReputationIndex | null>(null), [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0), [loading, setLoading] = useState(false);
   const current = useRef<ReputationIndex | null>(null);
+  const staticFiles = useRef(new Set<string>());
   const cache = useRef(new Map<string, Promise<ReputationEntity>>());
   const enable = useCallback(() => setEnabled(true), []);
   const retry = useCallback(() => { setEnabled(true); setAttempt(value => value + 1); }, []);
@@ -33,9 +34,11 @@ export function useReputation() {
         let staticIndex: ReputationIndex | null = null;
         try {
           staticIndex = await loadReputationFile('index.json', false, controller.signal) as ReputationIndex;
+          staticFiles.current = new Set(staticIndex.entities.map(item => item.file));
           accept(staticIndex);
         } catch {
           staticIndex = null;
+          staticFiles.current = new Set();
         }
         if (controller.signal.aborted) return;
 
@@ -64,10 +67,14 @@ export function useReputation() {
   }, [enabled, attempt]);
   const details = useCallback(async (file: string): Promise<ReputationEntity> => {
     if (!cache.current.has(file)) {
-      // Content-addressed files are immutable: try static CDN first, fall back to Worker only on miss.
-      const pending = loadReputationFile(file, false)
-        .catch(() => loadReputationFile(file, true))
-        .then(value => value as ReputationEntity);
+      // Content-addressed files are immutable: try static CDN only when the
+      // static index actually contains this hash, avoiding noisy 404 probes for
+      // entities published on the independent reputation branch.
+      const pending = (
+        shouldTryStaticReputationEntity(file, staticFiles.current)
+          ? loadReputationFile(file, false).catch(() => loadReputationFile(file, true))
+          : loadReputationFile(file, true)
+      ).then(value => value as ReputationEntity);
       cache.current.set(file, pending);
       void pending.catch(() => cache.current.delete(file));
     }

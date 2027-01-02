@@ -3229,6 +3229,12 @@ def refine_facts(job, *, fresh_detail=False):
         ]
     if min_cohort is not None and row.get('application_url') and _is_past_cohort_recruitment_url(row['application_url'], row.get('title'), min_cohort):
         row['application_url'] = None
+    if row.get('application_url') and re.match(
+        r'^https?://career\.upc\.edu\.cn/career/zpxx/view/zpxx/(?:www\.|[a-z0-9-]+\.(?:com|cn|org|net|edu|gov))',
+        str(row['application_url']),
+        re.I,
+    ):
+        row['application_url'] = None
     # Several distinct application paths require the original announcement to disambiguate.
     # An explicit current notice can replace a stale probe URL, but offline
     # reprojection must not overwrite a retained application link by guessing,
@@ -4185,9 +4191,18 @@ def parse_detail(html, item, source, *, fetched=False):
         if delivery and delivery!=item['url']: application_url=delivery
     if source.get('adapter')=='upc':
         if structured.get('dwwz'):
-            website=safe_url(structured['dwwz'],item['url'],True)
-            if website and website!=item['url'] and re.search(r'job|career|campus|apply|hr|zhaopin|hire|recruit|zp', website, re.I):
-                application_url=website
+            raw_dwwz = clean(str(structured['dwwz']))
+            if not re.match(r'^https?://', raw_dwwz, re.I):
+                raw_dwwz = (
+                    'https://' + raw_dwwz
+                    if re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>，。；）]*)?', raw_dwwz, re.I)
+                    else ''
+                )
+            website = safe_url(raw_dwwz, item['url'], True) if raw_dwwz else None
+            if (website and website != item['url']
+                    and (urllib.parse.urlsplit(website).hostname or '').lower() != 'career.upc.edu.cn'
+                    and re.search(r'job|career|campus|apply|hr|zhaopin|hire|recruit|zp', website, re.I)):
+                application_url = website
         elif item.get('application_url'):
             application_url=item['application_url']
     if source.get('adapter') in _ACTIVE_LISTING_ADAPTERS and item.get('application_url'):

@@ -8,7 +8,7 @@ import { formatUrlQuery, parseUrlState, restoreBrowsing } from '../lib/browsing.
 import { currentReputationScore, dedupeEvidence, filterByReputation, matchReputation, mergeReputationIndexes,
   publicReputationUrl, summarizeReputation, summarizeReputationEntity, validateReputationEntity, validateReputationIndex } from '../lib/reputation.ts';
 import type { Dimension, Evidence, ReputationEntity, ReputationIndex } from '../lib/reputation.ts';
-import { loadReputationFile, REPUTATION_STATIC_FRESH_MS, shouldRefreshReputationRemote } from '../lib/reputation-loader.ts';
+import { loadReputationFile, REPUTATION_STATIC_FRESH_MS, shouldRefreshReputationRemote, shouldTryStaticReputationEntity } from '../lib/reputation-loader.ts';
 import { GET } from '../app/api/reputation/route.ts';
 import { mergeReputationHistory } from '../lib/reputation-history.ts';
 
@@ -244,4 +244,7 @@ await test('static-first reputation refresh skips remote API when static index i
   assert.equal(shouldRefreshReputationRemote(freshIndex, now, true), true);
   assert.equal(shouldRefreshReputationRemote(staleIndex, now, false), true);
   assert.equal(shouldRefreshReputationRemote(null, now, false), true);
+  const staticSet = new Set(['entity-1-aaaaaaaaaaaaaaaaaaaa.json']);
+  assert.equal(shouldTryStaticReputationEntity('entity-1-aaaaaaaaaaaaaaaaaaaa.json', staticSet), true);
+  assert.equal(shouldTryStaticReputationEntity('entity-14531-45a7c1e42cb065901b3e.json', staticSet), false);
 });

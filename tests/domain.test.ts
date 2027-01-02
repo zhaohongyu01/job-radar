@@ -1883,3 +1883,41 @@ void test('major extraction and tiering preserve unlimited+preference openness a
   assert.equal(classifyJobMajorTier(openWithPref, '汉语言'), 'unlimited');
   assert.ok(hanProfile.active);
 });
+
+void test('dedup collapses campaign-suffix accounting firm reposts and drops false SOE sector on partnerships', () => {
+  const older: Job = {
+    ...job,
+    id: 'tj-old',
+    source_id: 'offerjack',
+    source_name: 'Jacky学长校招',
+    source_url: 'https://www.offerjack.cn/1',
+    company: '天健-研后专场',
+    title: '天健-研后专场 · 秋招补录招聘',
+    kind: '招聘公告',
+    types: ['校招'],
+    graduation_years: ['2027'],
+    sectors: ['国企'],
+    published_at: '2026-12-22',
+    application_url: null,
+  };
+  const newer: Job = {
+    ...job,
+    id: 'tj-new',
+    source_id: 'offerjack',
+    source_name: 'Jacky学长校招',
+    source_url: 'https://www.offerjack.cn/2',
+    company: '天健会计师事务所',
+    title: '天健会计师事务所 · 秋招补录招聘',
+    kind: '招聘公告',
+    types: ['校招'],
+    graduation_years: ['2027'],
+    sectors: ['国企'],
+    published_at: '2026-12-27',
+    application_url: 'https://zhaopin.pccpa.cn/hr/recruit/school',
+  };
+  const merged = mergeDuplicateOpportunities([older, newer]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].company, '天健会计师事务所');
+  assert.equal(merged[0].application_url, 'https://zhaopin.pccpa.cn/hr/recruit/school');
+  assert.deepEqual(effectiveJobSectors(merged[0]), ['企业 / 其他']);
+});

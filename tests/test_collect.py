@@ -3955,6 +3955,24 @@ class CollectionTests(unittest.TestCase):
             'body': '岗位职责：研发',
         })
         self.assertEqual(cleaned_uih['company'], '联影医疗')
+        self.assertEqual(c.normalize_company('天健会计师事务所'), '天健')
+        self.assertEqual(c.normalize_company('天健-研后专场'), '天健')
+        tj_sectors = c.extract_job_sectors(
+            '天健会计师事务所 · 秋招补录招聘',
+            '天健会计师事务所',
+            '涵盖岗位：财务审计、金融审计、港股审计、央国企审计等6个岗位',
+        )
+        self.assertNotIn('国企', tj_sectors)
+        tj_repaired = c.refine_facts({
+            'id': 'tj-1',
+            'source_id': 'offerjack',
+            'source_url': 'https://www.offerjack.cn/',
+            'company': '天健会计师事务所',
+            'title': '天健会计师事务所 · 秋招补录招聘',
+            'sectors': ['国企'],
+            'body': '央国企审计',
+        })
+        self.assertEqual(tj_repaired['sectors'], ['企业 / 其他'])
 
 
 if __name__=='__main__': unittest.main()

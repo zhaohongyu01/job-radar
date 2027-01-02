@@ -1790,6 +1790,22 @@ button.chip:hover {
   align-items: center;
   gap: 4px;
 }
+.opp-foot-flags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.opp-source-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.opp-source-pub,
+.opp-source-verified {
+  font-variant-numeric: tabular-nums;
+}
 .opp-source-switched {
   display: inline-flex;
   align-items: center;
@@ -2484,7 +2500,7 @@ button.chip:hover {
     margin-left: 0;
   }
   .opp-actions {
-    width: 100%;
+    width: auto;
     justify-content: flex-end;
   }
   .pager-size > span:first-child,

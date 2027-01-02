@@ -3253,6 +3253,11 @@ def refine_facts(job, *, fresh_detail=False):
         link_apps = _extract_verified_link_application_urls(row, text)
         if len(link_apps) == 1:
             row['application_url'] = link_apps[0]
+    if company and re.search(r'(?:会计师|律师|税务师)事务所|特殊普通合伙|普通合伙', company):
+        sectors_now = list(row.get('sectors') or [])
+        if '国企' in sectors_now:
+            cleaned_sectors = [s for s in sectors_now if s != '国企']
+            row['sectors'] = cleaned_sectors or ['企业 / 其他']
     row['emails']=list(dict.fromkeys(emails))
     return row
 
@@ -3940,9 +3945,15 @@ def extract_job_sectors(title, company, text, fields=None, structured=None, sour
     ):
         sectors.append('保险')
 
-    if re.search(
-        r'国有企业|国有独资|国有控股|央企|中央企业|省属企业|市属企业|省属国企|市属国企|国资控股|国有全资|国企',
+    is_professional_partnership = bool(re.search(r'(?:会计师|律师|税务师)事务所|特殊普通合伙|普通合伙', employer_entity))
+    soe_haystack = re.sub(
+        r'(?:央?国企|国有企业|中央企业|省属企业|市属企业)(?:审计|业务|客户|项目|咨询|顾问|服务|贷款|金融)',
+        '',
         f'{entity_text}\n{nature_text}\n{raw_title_head}\n{clean_intro}',
+    )
+    if not is_professional_partnership and re.search(
+        r'国有企业|国有独资|国有控股|央企|中央企业|省属企业|市属企业|省属国企|市属国企|国资控股|国有全资|国企',
+        soe_haystack,
     ):
         sectors.append('国企')
 
@@ -4919,12 +4930,20 @@ def atomic_json(path,value,pretty=True,sort_keys=False):
     os.replace(temp,path)
 
 
+_CAMPAIGN_COMPANY_SUFFIX_RE = re.compile(
+    r'[-—–·•](?:研后|考研后|补录|补招|秋招|春招|校招|提前批|寒假|暑期|冬令营|夏令营)?(?:专场|补录|补招|批次|招聘)$'
+)
+
+
 def normalize_company(name):
     if not name:
         return ''
     c = re.sub(r'\s+', '', name).translate(str.maketrans('（）', '()'))
-    c = re.sub(r'\((?:中国|集团|有限|股份|分公司|有限责任).*?\)', '', c)
-    c = re.sub(r'(?:有限责任公司|股份有限公司|有限公司|集团有限公司|集团)(?=(?:[\u4e00-\u9fa5]{2,10}?(?:分行|支行|分公司|中心|办事处))?$)', '', c)
+    c = re.sub(r'\((?:中国|集团|有限|股份|分公司|有限责任|特殊普通合伙|普通合伙).*?\)', '', c)
+    without_campaign = _CAMPAIGN_COMPANY_SUFFIX_RE.sub('', c)
+    if len(without_campaign) >= 2:
+        c = without_campaign
+    c = re.sub(r'(?:有限责任公司|股份有限公司|有限公司|集团有限公司|集团|(?:会计师|律师|税务师)事务所)(?=(?:[\u4e00-\u9fa5]{2,10}?(?:分行|支行|分公司|分所|中心|办事处))?$)', '', c)
     return c.strip()
 
 

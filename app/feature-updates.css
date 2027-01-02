@@ -2722,7 +2722,83 @@ html[data-base-ui-scroll-locked] .app-bar {
   .opp-group-roles-btn { min-height: 32px; }
   .opp-card:not(.is-compact) { padding: 13px 12px 10px; }
   .opp-card:not(.is-compact) .opp-excerpt { font-size: 13px; }
-  .opp-card .opp-actions .btn { min-height: 36px; padding-inline: 12px; }
+  .opp-card .opp-foot {
+    margin-top: 8px;
+    padding-top: 8px;
+    gap: 6px 8px;
+    align-items: center;
+  }
+  .opp-card .opp-meta,
+  .opp-card .opp-source {
+    display: contents;
+  }
+  .opp-card .opp-foot-flags {
+    order: 1;
+    flex: 1 0 100%;
+    gap: 4px 6px;
+    font-size: 11.5px;
+  }
+  .opp-card .opp-foot-badges {
+    margin-right: 0;
+    gap: 4px;
+  }
+  .opp-card .opp-source-text {
+    order: 2;
+    flex: 1 1 112px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    font-size: 12px;
+    line-height: 1.3;
+    color: var(--ink-4);
+  }
+  .opp-card .opp-source-head {
+    max-width: 100%;
+  }
+  .opp-card .opp-source-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .opp-card .opp-source-trigger,
+  .opp-card .opp-source-switched {
+    flex-shrink: 0;
+  }
+  .opp-card .opp-source-sep {
+    display: none;
+  }
+  .opp-card .opp-source-pub {
+    font-size: 11.5px;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+  .opp-card .opp-source-verified:not(.is-unavailable) {
+    display: none;
+  }
+  .opp-card .opp-source-verified.is-unavailable {
+    font-size: 11.5px;
+    line-height: 1.25;
+  }
+  .opp-card .opp-actions {
+    order: 2;
+    width: auto;
+    flex-shrink: 0;
+    margin-left: auto;
+    gap: 4px;
+  }
+  .opp-card .opp-actions .btn { min-height: 32px; padding-inline: 10px; font-size: 12.5px; }
+  .opp-card .opp-actions .job-detail-link { padding-inline: 7px; }
+  .opp-card .opp-actions .opp-more-btn { padding-inline: 6px; }
+  .opp-card .opp-fallback {
+    order: 3;
+    flex: 1 0 100%;
+    margin-top: 0;
+    text-align: left;
+    font-size: 11.5px;
+  }
   .recent-queries { right: auto; width: calc(100vw - 28px); }
 }
 @media (max-width: 420px) {

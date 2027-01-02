@@ -444,8 +444,10 @@ export function isExpired(job: Job, now = Date.now()) {
   return false;
 }
 const TRAILING_REMAINING_ROLE_RE = /[-—–·•\s]*剩余岗位$/;
+const CAMPAIGN_COMPANY_SUFFIX_RE =
+  /[-—–·•](?:研后|考研后|补录|补招|秋招|春招|校招|提前批|寒假|暑期|冬令营|夏令营)?(?:专场|补录|补招|批次|招聘)$/;
 const SAFE_LEGAL_SUFFIX_RE =
-  /(?:有限责任公司|股份有限公司|集团有限公司|集团公司|有限公司|集团)(?=(?:[\u4e00-\u9fa5]{2,10}?(?:分行|支行|分公司|中心|办事处))?$)/;
+  /(?:有限责任公司|股份有限公司|集团有限公司|集团公司|有限公司|集团|(?:会计师|律师|税务师)事务所)(?=(?:[\u4e00-\u9fa5]{2,10}?(?:分行|支行|分公司|分所|中心|办事处))?$)/;
 
 function stripDirtyCompanySuffix(name?: string | null): string {
   return (name ?? '').trim().replace(TRAILING_REMAINING_ROLE_RE, '').trim();
@@ -457,7 +459,9 @@ export function normalizeCompanyName(name?: string | null): string {
     .replace(/\s+/g, '')
     .replace(/（/g, '(')
     .replace(/）/g, ')')
-    .replace(/\((?:中国|集团|有限|股份|分公司|有限责任).*?\)/g, '');
+    .replace(/\((?:中国|集团|有限|股份|分公司|有限责任|特殊普通合伙|普通合伙).*?\)/g, '');
+  const withoutCampaign = out.replace(CAMPAIGN_COMPANY_SUFFIX_RE, '');
+  if (withoutCampaign.length >= 2) out = withoutCampaign;
   while (true) {
     const next = out.replace(SAFE_LEGAL_SUFFIX_RE, '');
     if (next === out || !next) break;
@@ -646,6 +650,9 @@ export function effectiveJobSectors(
   const isCorpEntity = /有限公司|股份有限公司|有限责任公司|集团公司|合伙企业|事务所/.test(
     employerEntity,
   );
+  const isProfessionalPartnership = /(?:会计师|律师|税务师)事务所|特殊普通合伙|普通合伙/.test(
+    employerEntity,
+  );
 
   const isGenericOnly = rawSectors.every((sector) => GENERIC_SECTOR_TAGS.has(sector));
 
@@ -675,6 +682,7 @@ export function effectiveJobSectors(
   const filtered = rawSectors.filter((sector) => {
     if (sector === '银行' && !hasBankEntity) return false;
     if (sector === '保险' && isExplicitBankEmployer) return false;
+    if (sector === '国企' && isProfessionalPartnership) return false;
     if ((sector === '公务员' || sector === '事业单位') && isCorpEntity) return false;
     return true;
   });
@@ -1067,6 +1075,17 @@ export function mergeJobIntoExisting(existing: Job, job: Job): void {
     existing.application_source_name = job.application_source_name;
     existing.application_evidence = job.application_evidence;
     existing.link_check = job.link_check;
+  }
+  if (
+    existing.company &&
+    job.company &&
+    CAMPAIGN_COMPANY_SUFFIX_RE.test(existing.company) &&
+    !CAMPAIGN_COMPANY_SUFFIX_RE.test(job.company)
+  ) {
+    existing.company = job.company;
+    if (job.title && !existing.title?.includes(job.company)) {
+      existing.title = job.title;
+    }
   }
   if (job.deadline) {
     if (!existing.deadline || job.deadline > existing.deadline) {

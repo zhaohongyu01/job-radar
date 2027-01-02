@@ -93,8 +93,16 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
     () => agendaEntries(jobs, personal, { ...filters, school: '' }, now, saved, onlySaved),
     [jobs, personal, filters, now, saved, onlySaved],
   );
+  const schoolCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { event } of cityTalks) {
+      if (event.school) counts.set(event.school, (counts.get(event.school) ?? 0) + 1);
+    }
+    return counts;
+  }, [cityTalks]);
   const schools = [...new Set([...cityTalks.map(({ event }) => event.school), filters.school].filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  const activeSchoolCount = schools.filter((school) => (schoolCounts.get(school) ?? 0) > 0).length;
   const talks = filters.school ? cityTalks.filter(({ event }) => event.school === filters.school) : cityTalks;
   const displayed = allTalks ? talks : talks.slice(0, 4);
   const changes = talks.filter(({ event }) => saved[event.id]?.saved && eventChanged(event, saved[event.id]));
@@ -170,7 +178,15 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
             </Combobox>
           </div>
           <label>学校<select aria-label="筛选宣讲学校" value={filters.school} onChange={(event) => update('school', event.target.value)}>
-            <option value="">全部高校</option>{schools.map((school) => <option key={school} value={school}>{school}</option>)}
+            <option value="">{activeSchoolCount > 0 ? `全部高校（${activeSchoolCount} 所）` : '全部高校（当前无后续场次）'}</option>
+            {schools.map((school) => {
+              const count = schoolCounts.get(school) ?? 0;
+              return (
+                <option key={school} value={school}>
+                  {count > 0 ? `${school}（${count} 场）` : `${school}（暂无日程）`}
+                </option>
+              );
+            })}
           </select></label>
           </div>
           <fieldset className="agenda-quick" aria-label="日程日期快捷筛选">
@@ -212,7 +228,11 @@ export function ActionRail({ jobs, personal, city, now, ready, onDetail, coverag
         )}
         {notice && <output className="plan-caption">{notice}</output>}
         <p className="plan-caption">{filters.city === '全部城市' ? '全部城市包含地点待确认活动；可按学校筛选。' : agendaCoverageMessage(coverage?.cities[filters.city], now)}</p>
-        {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>{isPreview ? '近期日程预览中暂未命中当前筛选，完整索引同步后将自动更新。' : '当前条件下暂无已收录日程。'}</span>
+        {!talks.length ? <div className="plan-empty"><CalendarDays size={22} /><span>{isPreview
+          ? '近期日程预览中暂未命中当前筛选，完整索引同步后将自动更新。'
+          : !cityTalks.length && filters.city !== '全部城市'
+            ? `${filters.city}近期暂无已发布后续宣讲，可切换「全部城市」或勾选「包含不限城市的线上活动」。`
+            : '当前条件下暂无已收录日程。'}</span>
           {(filters.city !== '全部城市' || filters.school || filters.range !== 'all' || onlySaved || advancedLabels.length > 0) && (
             <button type="button" className="text-btn" onClick={() => {
               saveFilters(defaultAgenda('全部城市'));

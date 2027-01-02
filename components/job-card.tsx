@@ -539,124 +539,136 @@ function JobCardInner({
       <footer className="opp-foot">
         <div className="opp-meta">
           <div className="opp-source">
-            {statusBadges.length > 0 && <span className="opp-foot-badges">{statusBadges}</span>}
-            {job.provenance === '第三方线索' && (
-              <span className="opp-trust is-unverified">第三方线索 · 待核验</span>
+            {(statusBadges.length > 0 || job.provenance === '第三方线索') && (
+              <div className="opp-foot-flags">
+                {statusBadges.length > 0 && <span className="opp-foot-badges">{statusBadges}</span>}
+                {job.provenance === '第三方线索' && (
+                  <span className="opp-trust is-unverified">第三方线索 · 待核验</span>
+                )}
+              </div>
             )}
             <span className="opp-source-text">
-              {effectiveSourceName}
-              {!activeChannel.isPrimary && (
-                <span className="opp-source-switched">已切源</span>
-              )}
-              {hasMultipleSources && (
-                <Popover open={sourcesOpen} onOpenChange={handleSourcesOpenChange}>
-                  <PopoverTrigger
-                    type="button"
-                    className="opp-source-trigger"
-                    aria-label={`查看并切换全部 ${totalSourceCount} 个发布来源`}
-                    title="点击查看全部发布渠道、切换来源或直达对应原公告"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <span>
-                      {activeChannel.isPrimary
-                        ? `等 ${totalSourceCount} 源`
-                        : `共 ${totalSourceCount} 源`}
-                    </span>
-                    <ChevronDown size={12} />
-                  </PopoverTrigger>
-                  <PopoverContent
-                    align="start"
-                    sideOffset={6}
-                    className="opp-sources-popover"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="opp-sources-head">
-                      <strong>发布渠道（{totalSourceCount}）</strong>
-                      <span>点击可切换当前来源，或直接打开原公告</span>
-                    </div>
-                    {sourcesLoading && (
-                      <div className="opp-sources-loading">正在读取全部渠道链接…</div>
-                    )}
-                    <ul className="opp-sources-list" aria-label="全部发布渠道">
-                      {allChannels.map((ch) => {
-                        const isActive = ch.key === activeChannel.key;
-                        const href = externalUrl(ch.url);
-                        return (
-                          <li
-                            key={ch.key}
-                            className={`opp-source-row${isActive ? ' is-active' : ''}`}
-                          >
-                            <button
-                              type="button"
-                              aria-pressed={isActive}
-                              disabled={Boolean(ch.previewOnly)}
-                              className="opp-source-select"
-                              onClick={() => {
-                                if (ch.previewOnly) return;
-                                setChannelSelection({
-                                  jobId: job.id,
-                                  key: ch.isPrimary ? null : ch.key,
-                                });
-                                setSourcesOpen(false);
-                              }}
-                              title={
-                                ch.previewOnly
-                                  ? '渠道链接加载中…'
-                                  : `切换当前卡片来源为「${ch.sourceName}」`
-                              }
-                            >
-                              <span className="opp-source-row-name">{ch.sourceName}</span>
-                              {isActive ? (
-                                <span className="opp-source-tag is-current">当前</span>
-                              ) : ch.isPrimary ? (
-                                <span className="opp-source-tag">主源</span>
-                              ) : null}
-                              {ch.publishedAt && (
-                                <span className="opp-source-date">{ch.publishedAt}</span>
-                              )}
-                            </button>
-                            {href && !(ch.isPrimary && job.source_unavailable) && (
-                              <a
-                                href={href}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="opp-source-ext"
-                                aria-label={`打开${ch.sourceName}原公告`}
-                                title={`直接打开「${ch.sourceName}」原公告`}
-                                onClick={() => onRead(job)}
-                              >
-                                <ArrowUpRight size={13} />
-                              </a>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    <button
+              <span className="opp-source-head">
+                <span className="opp-source-name">{effectiveSourceName}</span>
+                {!activeChannel.isPrimary && (
+                  <span className="opp-source-switched">已切源</span>
+                )}
+                {hasMultipleSources && (
+                  <Popover open={sourcesOpen} onOpenChange={handleSourcesOpenChange}>
+                    <PopoverTrigger
                       type="button"
-                      className="opp-sources-footer-btn"
-                      onClick={() => {
-                        setSourcesOpen(false);
-                        if (onOpenChannels) {
-                          onOpenChannels(job, activeChannelKey, true);
-                        } else {
-                          onDetail(job);
-                        }
-                      }}
+                      className="opp-source-trigger"
+                      aria-label={`查看并切换全部 ${totalSourceCount} 个发布来源`}
+                      title="点击查看全部发布渠道、切换来源或直达对应原公告"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      在详情中对比全部 {totalSourceCount} 个来源与原文
-                    </button>
-                  </PopoverContent>
-                </Popover>
-              )}{' '}
-              · {job.date_label || '发布'} {publicationText(job, now)}
+                      <span>
+                        {activeChannel.isPrimary
+                          ? `等 ${totalSourceCount} 源`
+                          : `共 ${totalSourceCount} 源`}
+                      </span>
+                      <ChevronDown size={12} />
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      sideOffset={6}
+                      className="opp-sources-popover"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="opp-sources-head">
+                        <strong>发布渠道（{totalSourceCount}）</strong>
+                        <span>点击可切换当前来源，或直接打开原公告</span>
+                      </div>
+                      {sourcesLoading && (
+                        <div className="opp-sources-loading">正在读取全部渠道链接…</div>
+                      )}
+                      <ul className="opp-sources-list" aria-label="全部发布渠道">
+                        {allChannels.map((ch) => {
+                          const isActive = ch.key === activeChannel.key;
+                          const href = externalUrl(ch.url);
+                          return (
+                            <li
+                              key={ch.key}
+                              className={`opp-source-row${isActive ? ' is-active' : ''}`}
+                            >
+                              <button
+                                type="button"
+                                aria-pressed={isActive}
+                                disabled={Boolean(ch.previewOnly)}
+                                className="opp-source-select"
+                                onClick={() => {
+                                  if (ch.previewOnly) return;
+                                  setChannelSelection({
+                                    jobId: job.id,
+                                    key: ch.isPrimary ? null : ch.key,
+                                  });
+                                  setSourcesOpen(false);
+                                }}
+                                title={
+                                  ch.previewOnly
+                                    ? '渠道链接加载中…'
+                                    : `切换当前卡片来源为「${ch.sourceName}」`
+                                }
+                              >
+                                <span className="opp-source-row-name">{ch.sourceName}</span>
+                                {isActive ? (
+                                  <span className="opp-source-tag is-current">当前</span>
+                                ) : ch.isPrimary ? (
+                                  <span className="opp-source-tag">主源</span>
+                                ) : null}
+                                {ch.publishedAt && (
+                                  <span className="opp-source-date">{ch.publishedAt}</span>
+                                )}
+                              </button>
+                              {href && !(ch.isPrimary && job.source_unavailable) && (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="opp-source-ext"
+                                  aria-label={`打开${ch.sourceName}原公告`}
+                                  title={`直接打开「${ch.sourceName}」原公告`}
+                                  onClick={() => onRead(job)}
+                                >
+                                  <ArrowUpRight size={13} />
+                                </a>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <button
+                        type="button"
+                        className="opp-sources-footer-btn"
+                        onClick={() => {
+                          setSourcesOpen(false);
+                          if (onOpenChannels) {
+                            onOpenChannels(job, activeChannelKey, true);
+                          } else {
+                            onDetail(job);
+                          }
+                        }}
+                      >
+                        在详情中对比全部 {totalSourceCount} 个来源与原文
+                      </button>
+                    </PopoverContent>
+                  </Popover>
+                )}
+              </span>
+              <span className="opp-source-pub">
+                <span className="opp-source-sep" aria-hidden="true">· </span>
+                {job.date_label || '发布'} {publicationText(job, now)}
+              </span>
               {activeChannel.isPrimary && job.last_verified_at && (
-                <span> · {unavailable ? '上次可读' : '采集'} {formatDate(job.last_verified_at)}</span>
+                <span className={`opp-source-verified${unavailable ? ' is-unavailable' : ''}`}>
+                  <span className="opp-source-sep" aria-hidden="true">· </span>
+                  {unavailable ? '上次可读' : '采集'} {formatDate(job.last_verified_at)}
+                </span>
               )}
             </span>
             {sdeiPositionListUrl(effectiveSourceUrl) && (
               <span className="opp-fallback">
-                ·{' '}
+                <span className="opp-source-sep" aria-hidden="true">· </span>
                 <OutLink
                   className=""
                   url={sdeiPositionListUrl(effectiveSourceUrl)}

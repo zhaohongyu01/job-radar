@@ -351,6 +351,40 @@ SOURCES.extend([
      'pack': 'regional-cms', 'scope': '山东',
      'recruitment_types': ['校招', '社招'], 'sectors': ['国企'],
      'trust': '官方原始来源', 'source_family': '省属国企官方招聘'},
+    {'id': 'bloomage-campus', 'name': '华熙生物 · 校园招聘',
+     'url': 'https://bloomagebiotech.hotjob.cn/SU64de19ec6202cc6de345b915/pb/school.html',
+     'adapter': 'hotjob_jobs', 'corp_code': 'SU64de19ec6202cc6de345b915', 'recruit_type': '1',
+     'institution': '华熙生物', 'default_type': '校招', 'pack': 'finance',
+     'scope': '山东及全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'bloomage-social', 'name': '华熙生物 · 社会招聘',
+     'url': 'https://bloomagebiotech.hotjob.cn/SU64de19ec6202cc6de345b915/pb/social.html',
+     'adapter': 'hotjob_jobs', 'corp_code': 'SU64de19ec6202cc6de345b915', 'recruit_type': '2',
+     'institution': '华熙生物', 'default_type': '社招', 'pack': 'finance',
+     'scope': '山东及全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'joyoung-campus', 'name': '九阳股份 · 校园招聘',
+     'url': 'https://zhaopin.joyoung.com/campus/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'a003f3eb-4810-4fba-9c3a-da470d161ac1', 'business_type': '2',
+     'institution': '九阳', 'default_type': '校招', 'pack': 'finance',
+     'scope': '山东及全国', 'recruitment_types': ['校招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'joyoung-social', 'name': '九阳股份 · 社会招聘',
+     'url': 'https://zhaopin.joyoung.com/social/', 'adapter': 'zhiye_jobs',
+     'portal_id': 'a003f3eb-4810-4fba-9c3a-da470d161ac1', 'business_type': '1',
+     'institution': '九阳', 'default_type': '社招', 'pack': 'finance',
+     'scope': '山东及全国', 'recruitment_types': ['社招'], 'sectors': ['企业 / 其他'],
+     'trust': '官方招聘平台', 'source_family': '大型企业官方招聘'},
+    {'id': 'qsbank-recruitment', 'name': '齐商银行 · 官方招聘公告',
+     'url': 'https://www.qsbank.cc/qsbank/gywm/rczp/index.html', 'adapter': 'official_bank',
+     'institution': '齐商银行', 'bank_type': 'qsbank', 'pack': 'finance',
+     'scope': '山东', 'recruitment_types': ['校招', '社招'], 'sectors': ['银行 / 金融'],
+     'trust': '官方原始来源', 'source_family': '银行官方招聘'},
+    {'id': 'jngdjt-recruitment', 'name': '济南轨道交通集团 · 官方招聘公告',
+     'url': 'https://www.jngdjt.cn/html/rlzy/zpxx/', 'adapter': 'official_bank',
+     'institution': '济南轨道交通集团', 'bank_type': 'jngdjt', 'pack': 'finance',
+     'scope': '山东', 'recruitment_types': ['校招', '社招'], 'sectors': ['国企'],
+     'trust': '官方原始来源', 'source_family': '市属国企官方招聘'},
     {'id': 'sdgold-campus', 'name': '山东黄金集团 · 校园招聘',
      'url': 'https://sdhjjt.zhaopin.com/zk/#/notice_new?prantMenuid=77df7adf440249be84fbff8d8fec6609',
      'adapter': 'zk_jobs', 'menu_id': '77df7adf440249be84fbff8d8fec6609',
@@ -797,7 +831,7 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
 }
 _SOURCE_INSTITUTIONS = {s['id']: s['institution'] for s in SOURCES if s.get('institution')}
 _PLACEHOLDER_COMPANY_RE = re.compile(
-    r'^(?:默认部门|本部|集团本部|集团总部|通用部门|测试部门|集团发布职位.*|测试专业公司.*)$'
+    r'^(?:默认部门|本部|集团本部|集团总部|通用部门|测试部门|储备|集团发布职位.*|测试专业公司.*)$'
 )
 
 
@@ -1711,19 +1745,31 @@ def official_bank_list(html, base, source):
         elif bank_type == 'sdgzkg':
             if not re.search(r'/js/f/view-A1006-\d+\.html(?:$|[?#])', href, re.I):
                 continue
+        elif bank_type == 'qsbank':
+            path_date = re.search(r'/qsbank/(20\d{2})-(\d{2})/(\d{2})/article_\d+\.html(?:$|[?#])', href, re.I)
+            if not path_date:
+                continue
+        elif bank_type == 'jngdjt':
+            path_date = re.search(r'/html/(20\d{2})/(?:shzp|xyzp)_(\d{2})(\d{2})/\d+\.html(?:$|[?#])', href, re.I)
+            if not path_date:
+                continue
         else:
             if not re.search(r'/(20\d{4})/t20\d{6,}_?\d*\.html(?:$|[?#])', href, re.I):
                 continue
             path_date = re.search(r'/t(20\d{2})(\d{2})(\d{2})', href)
         title = clean(anchor.attrs.get('title') or anchor.text())
-        if bank_type in {'qlbchina', 'whccb', 'sdgzkg'}:
+        if bank_type in {'qlbchina', 'whccb', 'sdgzkg', 'qsbank'}:
             title = re.sub(r'\s*\[?20\d{2}-\d{2}-\d{2}\]?\s*$', '', title).strip()
         if not title or not re.search(r'招聘|人才|校园|实习|社会|博士后|选聘|引才', title):
             continue
         if re.search(r'拟接收|拟录用|录用名单|名单公示|结果公示|面试名单|笔试名单|体检通知|递补|报到的通知|入职通知', title):
             continue
         url = safe_url(href, base)
-        if not url or url in seen:
+        if not url:
+            continue
+        if bank_type == 'jngdjt' and url.startswith('http://www.jngdjt.cn/'):
+            url = 'https://' + url[len('http://'):]
+        if url in seen:
             continue
         seen.add(url)
         parent = anchor
@@ -1791,7 +1837,8 @@ WHCHEM_SOCIAL_CHANNEL = 'https://www.whchem.com/column/307/'
 
 def hotjob_detail_url(source, post_id):
     route = source['id'].rsplit('-', 1)[1]
-    return urllib.parse.urljoin(source['url'], f'posDetail.html?postId={post_id}&postType={route}')
+    post_type = source.get('detail_post_type') or ('society' if route == 'social' else route)
+    return urllib.parse.urljoin(source['url'], f'posDetail.html?postId={post_id}&postType={post_type}')
 
 
 def hotjob_jobs_list(source, page, page_size=50):
@@ -2023,6 +2070,32 @@ def zhiye_jobs_list(source, page, page_size=None):
 _ZK_API_BASE = 'https://zkapi.zhaopin.com/zhaokao/api/site/portal/pc'
 
 
+def _discover_zk_menu_id(origin, target_group, fallback_menu_id=''):
+    """Discover the current active menu UUID for a Zhaopin ZK channel (e.g. 校园招聘 / 社会招聘)."""
+    if not target_group:
+        return fallback_menu_id
+    try:
+        raw = fetch(
+            f'{_ZK_API_BASE}/cms-menu/list-portal',
+            referer=f'{origin}/',
+            extra_headers={'Origin': origin},
+            timeout=8,
+            retries=0,
+            request_stage='zk_menus',
+        )
+        payload = json.loads(raw)
+        rows = payload.get('data') if isinstance(payload, dict) else None
+    except Exception:
+        return fallback_menu_id
+    if not isinstance(rows, list):
+        return fallback_menu_id
+    exact = [str(r.get('id') or '').strip() for r in rows if isinstance(r, dict) and clean(str(r.get('title') or '')) == target_group and r.get('id')]
+    if exact:
+        return exact[0]
+    partial = [str(r.get('id') or '').strip() for r in rows if isinstance(r, dict) and target_group in clean(str(r.get('title') or '')) and r.get('id')]
+    return partial[0] if partial else fallback_menu_id
+
+
 def _extract_zk_notice_meta(menu_id, origin):
     """Fetch batch notice metadata (application deadline & publish date) for Zhaopin ZK portals."""
     if not menu_id:
@@ -2109,14 +2182,15 @@ def zk_jobs_list(source, page, page_size=500, prior_jobs=None):
     rows = payload.get('data')
     if payload.get('code') != 200 or not isinstance(rows, list):
         raise ValueError('official ZK recruitment API returned invalid data')
-    menu_id = source.get('menu_id') or ''
+    target_group = source.get('job_group_name') or ''
+    fallback_menu_id = source.get('menu_id') or ''
+    menu_id = _discover_zk_menu_id(origin, target_group, fallback_menu_id) if page == 1 else fallback_menu_id
     batch_deadline, news_date, notice_ok = _extract_zk_notice_meta(menu_id, origin) if page == 1 else ('', None, True)
     prior_by_identity = {}
     if not notice_ok and isinstance(prior_jobs, dict):
         for j in prior_jobs.values():
             if isinstance(j, dict) and j.get('source_id') == source['id'] and j.get('identity'):
                 prior_by_identity[j['identity']] = j
-    target_group = source.get('job_group_name') or ''
     items = []
     for row in rows:
         if not isinstance(row, dict) or row.get('status') != 1:
@@ -2905,7 +2979,10 @@ def extract_graduation_years(text):
     # graduation cohort.  Only retain explicit cohort/graduate wording here;
     # otherwise an announcement for the 2026 autumn campaign incorrectly
     # matches the 2026 graduation filter.
-    for m in re.finditer(r'(?<!\d)(20\d{2})\s*(?:[届屆]|应届|年(?:高校|海内外|国内外|全日制|本科|硕士|博士|优秀)?应届|年(?:高校)?毕业|年度(?:校园招聘|校招)|(?=校园招聘|校招))', text):
+    for m in re.finditer(
+        r'(?<!\d)(20\d{2})\s*(?:[届屆]|应届|年(?:高校|海内外|国内外|全日制|本科|硕士|博士|优秀)?应届|年(?:高校)?毕业|年?(?:度)?(?:春季(?:校园招聘|校招)|春招)|年度(?:校园招聘|校招)|(?=校园招聘|校招|秋招))',
+        text,
+    ):
         years.add(m.group(1))
     for m in re.finditer(r'(?<!\d)(20\d{2})\s*[-/、及与至和或]\s*(20\d{2})\s*[届屆]', text):
         years.add(m.group(1))
@@ -4035,7 +4112,7 @@ def parse_detail(html, item, source, *, fetched=False):
                   or root.find(cls='news-content') or root.find(cls='e_richText-7')
                   or root.find(cls='trs_editor_view') or root.find(cls='view') or root.find(cls='psbc_contentbox')
                   or root.find(cls='tckMain') or root.find(cls='datail_con')
-                  or root.find(cls='article_con') or root.find(cls='rt-cont'))
+                  or root.find(cls='article_con') or root.find(cls='rt-cont') or root.find(cls='show_text'))
         body=contents[0] if contents else root
         title=metas.get('articletitle') or item['title']
         company=source.get('institution','')
@@ -4058,7 +4135,7 @@ def parse_detail(html, item, source, *, fetched=False):
         text=(text+'\n公告文字较少或以图片展示，请打开原公告查看完整岗位与报名要求。').strip()
     combined=title+'\n'+text
     types=[]
-    if source.get('adapter')=='wondercv' or re.search(r'校园招聘|校招|应届.*招聘|20\d{2}[届屆].*招聘',combined): types.append('校招')
+    if source.get('adapter')=='wondercv' or re.search(r'校园招聘|校招|春招|秋招|春季校园|秋季校园|应届.*招聘|高校毕业生.*招聘|20\d{2}[届屆].*(?:招聘|春招|秋招|提前批|管培生)|(?<!\d)2\d[届屆](?:春招|秋招|招聘)',combined): types.append('校招')
     if re.search(r'社会招聘|社招|社会公开招聘|公开招聘(?:公告|人员|工作人员)|事业单位招聘',combined): types.append('社招')
     if source.get('default_type') and source['default_type'] not in types:
         types.append(source['default_type'])

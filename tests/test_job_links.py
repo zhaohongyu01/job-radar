@@ -235,3 +235,24 @@ class JobLinkTests(unittest.TestCase):
         list_entry = checker.next_check('official_list', {}, now)
         self.assertEqual(list_entry['status'], 'ok')
         self.assertEqual(list_entry['reason'], 'official_list')
+
+    def test_dynamic_detail_verification_for_bloomage_and_joyoung(self):
+        bloomage_social_url = 'https://bloomagebiotech.hotjob.cn/SU64de19ec6202cc6de345b915/pb/posDetail.html?postId=6b31f8547d1908f99361253f&postType=society'
+        bloomage_wrong_type = 'https://bloomagebiotech.hotjob.cn/SU64de19ec6202cc6de345b915/pb/posDetail.html?postId=6b31f8547d1908f99361253f&postType=campus'
+        whchem_social_url = 'https://whchem.hotjob.cn/SU6a7ad69c43154813049755d7/pb/posDetail.html?postId=6b0d0d7758795091329884ff&postType=society'
+        joyoung_url = 'https://zhaopin.joyoung.com/campus/detail?jobAdId=8cff57fc-b52d-4ca5-aec3-427c0355e6b0'
+
+        def fake_fetch(url, *, form=None, json_body=None, headers=None):
+            if url in (bloomage_social_url, bloomage_wrong_type, whchem_social_url, joyoung_url):
+                return 0, '', 'dynamic'
+            if 'bloomagebiotech.hotjob.cn/wecruit/positionInfo/listPositionDetail/' in url:
+                return 200, '{"data":{"postId":"6b31f8547d1908f99361253f","postName":"医学经理(002057)","recruitType":"2","showDeliverButton":true}}', ''
+            if 'zhaopin.joyoung.com/api/JobAd/GetJobAdInfo' in url:
+                return 200, '{"Code":200,"Data":{"Id":"8cff57fc-b52d-4ca5-aec3-427c0355e6b0","JobAdName":"【2027秋招】品牌营销岗(J11769)","Status":1}}', ''
+            return 404, '', ''
+
+        with patch.object(checker, 'fetch_page', side_effect=fake_fetch):
+            self.assertEqual(checker.probe(bloomage_social_url, '医学经理(002057)'), 'official_detail')
+            self.assertEqual(checker.probe(bloomage_wrong_type, '医学经理(002057)'), 'detail_unconfirmed')
+            self.assertEqual(checker.probe(whchem_social_url, '万华社招测试岗'), 'detail_unconfirmed')
+            self.assertEqual(checker.probe(joyoung_url, '【2027秋招】品牌营销岗(J11769)'), 'official_detail')

@@ -890,6 +890,12 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(c.extract_graduation_years('2026/2027届毕业生招聘'), ['2026', '2027'])
         self.assertEqual(c.extract_graduation_years('面向2027或2028届同学'), ['2027', '2028'])
         self.assertEqual(c.extract_graduation_years('27秋招全面启动'), ['2027'])
+        self.assertEqual(c.extract_graduation_years('2027春招全面启动'), ['2027'])
+        self.assertEqual(c.extract_graduation_years('蔚来2027年春招简章'), ['2027'])
+        self.assertEqual(c.extract_graduation_years('某科技公司2027春季校园招聘'), ['2027'])
+        self.assertEqual(c.extract_graduation_years('某企业2027年春季校招补录'), ['2027'])
+        self.assertEqual(c.extract_graduation_years('某集团2026年秋招，仅面向2027届毕业生'), ['2027'])
+        self.assertEqual(c.extract_graduation_years('某单位2027年春季社会招聘公告'), [])
         # Historical company background mentions should be safely filtered out
         self.assertEqual(c.extract_graduation_years('自2006届启动校园招聘以来累计招聘万人'), [])
         self.assertEqual(c.extract_graduation_years('2018届管培生成长纪实'), [])
@@ -3546,6 +3552,61 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(by_ident4['zk:sdgold-campus:ddd111222333444555']['deadline'][:10], '2027-01-15')
             self.assertEqual(st4['sources']['sdgold-campus']['parsed'], 1)
 
+    def test_zk_jobs_discovers_new_spring_menu_id_and_spring_announcement_sets_campus_type(self):
+        src = next(s for s in c.SOURCES if s['id'] == 'sdgold-campus')
+        new_menu_id = 'spring2027menu999999999999999999'
+        menus_resp = json.dumps({
+            'code': 200,
+            'data': [
+                {'id': '4575444a7e1440e08d9f99d7e17ecc91', 'title': '社会招聘'},
+                {'id': new_menu_id, 'title': '校园招聘'},
+            ],
+        })
+        notice_resp = json.dumps({
+            'code': 200,
+            'data': {'detail': {'newsTime': '2027-02-15 10:00:00', 'content': '<p>网上报名时间：2027年2月15日至2027年3月20日。</p>'}},
+        })
+        list_payload = {
+            'code': 200,
+            'data': [{
+                'id': 'spr2027001',
+                'jobName': '2027春招采矿工程师',
+                'enrollmentUnit': '山东黄金矿业',
+                'jobGroupName': '校园招聘',
+                'status': 1,
+                'customkey8a061e55f933': '山东莱州',
+            }],
+        }
+        seen_urls = []
+
+        def fake_fetch(url, **kwargs):
+            seen_urls.append(url)
+            if 'cms-menu/list-portal' in url:
+                return menus_resp
+            return notice_resp
+
+        with patch.object(c, 'fetch_json_post', return_value=list_payload), \
+             patch.object(c, 'fetch', side_effect=fake_fetch):
+            items, _ = c.zk_jobs_list(src, 1)
+        self.assertEqual(len(items), 1)
+        self.assertIn(f'prantMenuid={new_menu_id}', items[0]['url'])
+        self.assertTrue(any(f'menuId={new_menu_id}' in u for u in seen_urls))
+        parsed = c.parse_detail(items[0]['inline_html'], items[0], src)
+        self.assertEqual(parsed['deadline'][:10], '2027-03-20')
+
+        spring_item = {
+            'url': 'https://career.nankai.edu.cn/correcruit/content/id/999001.html',
+            'title': '桃李未来2027届教师岗春招提前批启动',
+            'published_at': '2027-01-02',
+        }
+        spring_job = c.parse_detail(
+            '<div class="zpnr">工作地点：济南。岗位职责：负责高中教学教研，提供完善培训与薪资福利。</div>',
+            spring_item,
+            {'id': 'nankai', 'name': '南开大学就业网'},
+        )
+        self.assertIn('校招', spring_job['types'])
+        self.assertEqual(spring_job['graduation_years'], ['2027'])
+
     def test_luxin_owned_exclusively_by_nas_pack(self):
         self.assertIn('luxin-recruitment', c.SOURCE_PACKS['universities-b'])
         self.assertNotIn('luxin-recruitment', c.SOURCE_PACKS['finance'])
@@ -3807,6 +3868,44 @@ class CollectionTests(unittest.TestCase):
             }
             snapshot = c.export_snapshot(state, Path(tmp))
             self.assertIsNone(snapshot['last_success_at'])
+
+    def test_shandong_spring_employers_parsing_and_url_rules(self):
+        bloomage_campus = next(s for s in c.SOURCES if s['id'] == 'bloomage-campus')
+        bloomage_social = next(s for s in c.SOURCES if s['id'] == 'bloomage-social')
+        self.assertEqual(
+            c.hotjob_detail_url(bloomage_campus, '6acc817615a82a89c31e401b'),
+            'https://bloomagebiotech.hotjob.cn/SU64de19ec6202cc6de345b915/pb/posDetail.html?postId=6acc817615a82a89c31e401b&postType=campus',
+        )
+        self.assertEqual(
+            c.hotjob_detail_url(bloomage_social, '6b31f8547d1908f99361253f'),
+            'https://bloomagebiotech.hotjob.cn/SU64de19ec6202cc6de345b915/pb/posDetail.html?postId=6b31f8547d1908f99361253f&postType=society',
+        )
+        self.assertEqual(c._resolve_official_company(('储备', ''), 'joyoung-campus', '九阳'), '九阳')
+        self.assertEqual(c._resolve_official_company(('产品研究部', ''), 'joyoung-social', '九阳'), '产品研究部')
+
+        qsbank_src = next(s for s in c.SOURCES if s['id'] == 'qsbank-recruitment')
+        qsbank_html = (
+            '<ul><li><a href="/qsbank/2027-02/18/article_20270218100001.html">'
+            '齐商银行2027年春季校园招聘公告 2027-02-18</a></li>'
+            '<li><a href="/qsbank/2027-02/10/article_20270210100002.html">'
+            '齐商银行2027年拟录用人员名单公示 2027-02-10</a></li></ul>'
+        )
+        qs_items, _ = c.official_bank_list(qsbank_html, qsbank_src['url'], qsbank_src)
+        self.assertEqual(len(qs_items), 1)
+        self.assertEqual(qs_items[0]['title'], '齐商银行2027年春季校园招聘公告')
+        self.assertEqual(qs_items[0]['published_at'], '2027-02-18')
+
+        jngdjt_src = next(s for s in c.SOURCES if s['id'] == 'jngdjt-recruitment')
+        jngdjt_html = (
+            '<ul><li><a href="http://www.jngdjt.cn/html/2027/xyzp_0220/11001.html">'
+            '济南轨道交通集团有限公司2027年春季校园招聘公告</a></li>'
+            '<li><a href="http://www.jngdjt.cn/html/2027/dyly_0218/10999.html">'
+            '济南轨道交通集团采购招标公告</a></li></ul>'
+        )
+        jn_items, _ = c.official_bank_list(jngdjt_html, jngdjt_src['url'], jngdjt_src)
+        self.assertEqual(len(jn_items), 1)
+        self.assertEqual(jn_items[0]['url'], 'https://www.jngdjt.cn/html/2027/xyzp_0220/11001.html')
+        self.assertEqual(jn_items[0]['published_at'], '2027-02-20')
 
 
 if __name__=='__main__': unittest.main()

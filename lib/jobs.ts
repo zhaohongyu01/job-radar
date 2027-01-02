@@ -527,9 +527,16 @@ export function formatCompanyDisplay(
 
   return { displayCompany: displayCompany || '企业名称待核实', monogram };
 }
-export function effectiveJobTypes(job: Pick<Job, 'types' | 'source_id' | 'kind'>): string[] {
+const CAMPUS_TITLE_FALLBACK_RE = /校园招聘|校招|春招|秋招|春季校园|秋季校园/;
+
+export function effectiveJobTypes(
+  job: Pick<Job, 'types' | 'source_id' | 'kind'> & { title?: string | null },
+): string[] {
   if (job.types?.length) return job.types;
   if (job.kind === '具体岗位' && /(?:-(?:positions|jobs))$/.test(job.source_id || '')) {
+    return ['校招'];
+  }
+  if (job.kind !== '宣讲会' && job.title && CAMPUS_TITLE_FALLBACK_RE.test(job.title)) {
     return ['校招'];
   }
   return [];
@@ -2707,7 +2714,7 @@ export function isPastCohortRecruitmentLink(
     const n = Number(y);
     if (n >= 2020 && n <= 2035) cohorts.add(n);
   }
-  const titleMatches = (title ?? '').matchAll(/(202\d|2030)\s*(?:届|屆|年?(?:度)?(?:春季|秋季|校园|校招))/g);
+  const titleMatches = (title ?? '').matchAll(/(202\d|2030)\s*(?:届|屆|年?(?:度)?(?:春季|秋季|校园|校招|春招|秋招))/g);
   for (const m of titleMatches) cohorts.add(Number(m[1]));
   if (cohorts.size === 0) return false;
   const minCohort = Math.min(...cohorts);

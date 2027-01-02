@@ -1319,6 +1319,18 @@ void test('brand department display, PICC/China Life formatting, card title dedu
     effectiveJobTypes({ types: [], source_id: 'sdjzu-jobs', kind: '具体岗位' }),
     ['校招'],
   );
+  assert.deepEqual(
+    effectiveJobTypes({ types: [], source_id: 'nankai', kind: '招聘公告', title: '桃李未来2027届教师岗春招提前批启动' }),
+    ['校招'],
+  );
+  assert.deepEqual(
+    effectiveJobTypes({ types: [], source_id: 'hdu-talks', kind: '宣讲会', title: '携程集团2027春季校园招聘宣讲' }),
+    [],
+  );
+  assert.deepEqual(
+    effectiveJobTypes({ types: [], source_id: 'jinan', kind: '招聘公告', title: '某企业2027年春季社会招聘公告' }),
+    [],
+  );
   const grouped = groupJobs([
     { ...job, id: 'p1', company: '山东九五电力技术有限公司', title: '山东九五电力技术有限公司 · 出纳', source_id: 'qdu-positions', kind: '具体岗位', types: [], graduation_years: [] },
     { ...job, id: 'p2', company: '山东九五电力技术有限公司', title: '山东九五电力技术有限公司 · 造价员', source_id: 'qdu-positions', kind: '具体岗位', types: [], graduation_years: [] },

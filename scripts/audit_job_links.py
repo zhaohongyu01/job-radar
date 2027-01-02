@@ -97,7 +97,7 @@ def fetch_page(url, *, form=None, json_body=None, headers=None):
         return 0, '', 'network'
 
 
-_CUSTOM_ZHIYE_HOSTS = {'jobs.hisense.com', 'zhaopin.ccccltd.cn', 'zhaopin.xdf.cn'}
+_CUSTOM_ZHIYE_HOSTS = {'jobs.hisense.com', 'zhaopin.ccccltd.cn', 'zhaopin.xdf.cn', 'zhaopin.joyoung.com'}
 
 
 def _normalize_title(text):
@@ -151,11 +151,15 @@ def check_dynamic_detail(url, title):
         ):
             return 'detail_mismatch'
         return 'official_detail'
-    if parsed.scheme == 'https' and parsed.hostname in ('goertek.hotjob.cn', 'whchem.hotjob.cn'):
+    if parsed.scheme == 'https' and parsed.hostname in ('goertek.hotjob.cn', 'whchem.hotjob.cn', 'bloomagebiotech.hotjob.cn'):
         path = re.fullmatch(r'/(SU[0-9a-f]{24})/pb/posDetail\.html', parsed.path, re.I)
         query = parse_qs(parsed.query)
         post_id = query.get('postId', [''])[0]
-        if not path or not re.fullmatch(r'[0-9a-f]{24}', post_id, re.I) or query.get('postType') != ['campus']:
+        post_types = query.get('postType') or []
+        expected_recruit_type = {'campus': '1', 'society': '2'}.get(post_types[0]) if len(post_types) == 1 else None
+        if not path or not re.fullmatch(r'[0-9a-f]{24}', post_id, re.I) or not expected_recruit_type:
+            return 'detail_unconfirmed'
+        if parsed.hostname in ('goertek.hotjob.cn', 'whchem.hotjob.cn') and expected_recruit_type != '1':
             return 'detail_unconfirmed'
         endpoint = f'https://{parsed.hostname}/wecruit/positionInfo/listPositionDetail/{path[1]}'
         status, body, reason = fetch_page(endpoint, form={'postId': post_id})
@@ -172,7 +176,7 @@ def check_dynamic_detail(url, title):
             return 'detail_mismatch'
         show_deliver = detail.get('showDeliverButton')
         deliver_disabled = show_deliver is not None and str(show_deliver).strip().lower() in ('false', '0')
-        if str(detail.get('recruitType')) != '1' or deliver_disabled:
+        if str(detail.get('recruitType')) != expected_recruit_type or deliver_disabled:
             return 'detail_unconfirmed'
         return 'official_detail'
     if parsed.scheme == 'https' and parsed.hostname == 'sdhjjt.zhaopin.com':

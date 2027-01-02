@@ -1976,6 +1976,54 @@
       "cities": ["济南"],
       "scope": "local_official",
       "connected": true
+    },
+    {
+      "source_id": "bloomage-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "bloomage-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "joyoung-campus",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "joyoung-social",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "qsbank-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["淄博", "济南"],
+      "scope": "local_official",
+      "connected": true
+    },
+    {
+      "source_id": "jngdjt-recruitment",
+      "channel": "announcements",
+      "school": null,
+      "cities": ["济南"],
+      "scope": "local_official",
+      "connected": true
     }
   ],
   "planned": [

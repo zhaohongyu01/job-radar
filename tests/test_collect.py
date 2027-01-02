@@ -3906,6 +3906,8 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(len(jn_items), 1)
         self.assertEqual(jn_items[0]['url'], 'https://www.jngdjt.cn/html/2027/xyzp_0220/11001.html')
         self.assertEqual(jn_items[0]['published_at'], '2027-02-20')
+        self.assertIn('jngdjt-recruitment', c.SOURCE_PACKS['universities-b'])
+        self.assertNotIn('jngdjt-recruitment', c.SOURCE_PACKS['finance'])
 
 
 if __name__=='__main__': unittest.main()

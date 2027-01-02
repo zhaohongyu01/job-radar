@@ -382,7 +382,7 @@ SOURCES.extend([
      'trust': '官方原始来源', 'source_family': '银行官方招聘'},
     {'id': 'jngdjt-recruitment', 'name': '济南轨道交通集团 · 官方招聘公告',
      'url': 'https://www.jngdjt.cn/html/rlzy/zpxx/', 'adapter': 'official_bank',
-     'institution': '济南轨道交通集团', 'bank_type': 'jngdjt', 'pack': 'finance',
+     'institution': '济南轨道交通集团', 'bank_type': 'jngdjt', 'pack': 'universities-b',
      'scope': '山东', 'recruitment_types': ['校招', '社招'], 'sectors': ['国企'],
      'trust': '官方原始来源', 'source_family': '市属国企官方招聘'},
     {'id': 'sdgold-campus', 'name': '山东黄金集团 · 校园招聘',
@@ -860,7 +860,7 @@ SOURCE_PACKS = {
     # The three provincial feeds share the domestic SDEI network path. The
     # NAS scans them after school headlines and before historical backfill.
     'universities-b': _sdei_source_ids + ['nankai', 'scu-talks', 'sdnu-graduate-talks', 'qdhrss', 'upc', 'upc-talks-public', 'hrss',
-                                        'luxin-recruitment', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
+                                        'luxin-recruitment', 'jngdjt-recruitment', 'sdei-news', 'sdei-civil-exams', 'sdei-jobfairs'],
     'finance': [s['id'] for s in SOURCES if s.get('pack') == 'finance' or (s.get('adapter') == 'official_bank' and not s.get('pack'))],
     'large-enterprises': [s['id'] for s in SOURCES if s.get('pack') == 'large-enterprises'],
     # Use spare time on this parallel worker. The portal's trust and source

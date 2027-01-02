@@ -287,7 +287,7 @@ EXAM_SOURCES: List[Dict[str, Any]] = [
     {
         'id': 'dongying-hrss-exam',
         'name': '东营市人社局 · 事业单位与人才招引',
-        'url': 'http://dyhrss.dongying.gov.cn/',
+        'url': 'http://dylss.dongying.gov.cn/col/col112240/index.html',
         'city': '东营',
         'level': '市级',
         'adapter': 'generic_gov',

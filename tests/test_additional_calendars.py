@@ -78,6 +78,41 @@ class AdditionalCalendarTests(unittest.TestCase):
             self.assertEqual(state['pending']['nuist-talks'], [])
             self.assertTrue(all(row['detail_verification'] == 'pending' for row in state['jobs'].values()))
 
+    def test_js91_planned_maintenance_defers_cleanly_and_preserves_history(self):
+        maintenance_html = (
+            '<html><head><title>停机迁移公告</title></head><body>'
+            '停机迁移公告 本平台于 2026年12月31日20时 起 至 2027年1月8日8时 止 停机迁移至省政务云。'
+            '暂停服务期间，如给您带来不便，敬请谅解！联系邮箱：jsxxfw@163.com</body></html>'
+        )
+        source = next(s for s in c.SOURCES if s['id'] == 'nuist-talks')
+        http_405 = c.urllib.error.HTTPError(source['url'], 405, 'Method Not Allowed', {}, None)
+        with TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temp)
+            existing_job = {'id': 'nuist-existing', 'source_id': 'nuist-talks', 'title': '历史宣讲'}
+            c.atomic_json(root / 'state.json', {
+                'jobs': {'nuist-existing': existing_job},
+                'sources': {'nuist-talks': {'total_items': 42}},
+                'pending': {'nuist-talks': []},
+            })
+            args = SimpleNamespace(data_dir=temp, public_dir=temp, sources='nuist-talks', pages=1, days=30,
+                refresh_hours=72, nankai_area=0, target_city='', offerjack_pages=1, probe_budget=10, state_only=True, head_only=True)
+            with patch.object(c, 'fetch_json_post', side_effect=http_405), patch.object(c, 'fetch', return_value=maintenance_html):
+                self.assertEqual(c.run(args), 0)
+            state = json.loads((root / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(state['sources']['nuist-talks']['status'], 'deferred')
+            self.assertEqual(state['sources']['nuist-talks']['errors'], [])
+            self.assertIn('计划维护中', state['sources']['nuist-talks']['coverage'])
+            self.assertNotIn('\n', state['sources']['nuist-talks']['coverage'])
+            self.assertNotIn('联系邮箱', state['sources']['nuist-talks']['coverage'])
+            self.assertEqual(state['sources']['nuist-talks']['total_items'], 42)
+            self.assertIn('nuist-existing', state['jobs'])
+
+            with patch.object(c, 'fetch_json_post', side_effect=http_405), patch.object(c, 'fetch', return_value='<html><title>首页</title><body>正常首页</body></html>'):
+                self.assertEqual(c.run(args), 2)
+            failed_state = json.loads((root / 'state.json').read_text(encoding='utf-8'))
+            self.assertEqual(failed_state['sources']['nuist-talks']['status'], 'failed')
+            self.assertTrue(failed_state['sources']['nuist-talks']['errors'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -176,10 +176,30 @@
     no-repeat right 10px center;
   color: var(--ink-2);
   font-size: 13px;
+  -webkit-appearance: none;
+  -moz-appearance: none;
   appearance: none;
   cursor: pointer;
 }
+.exw-select::picker-icon {
+  display: none;
+}
 .exw-select:hover {
+  border-color: var(--ink-4);
+}
+.exw-select-trigger {
+  height: 36px !important;
+  min-width: 124px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.exw-select-trigger:hover {
   border-color: var(--ink-4);
 }
 .exw-select.is-sm {
@@ -1883,10 +1903,11 @@
     height: 34px;
   }
   .exw-toolbar .exw-select,
+  .exw-toolbar .exw-select-trigger,
   .exw-filter-toggle {
     order: 2;
     flex: 1;
-    height: 32px;
+    height: 32px !important;
   }
   .exw-upcoming {
     padding: 8px 10px;

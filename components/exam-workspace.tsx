@@ -52,6 +52,13 @@ import { ThemeToggle } from '@/components/theme-toggle';
 import { CommandPalette } from '@/components/command-palette';
 import { StatusButton } from '@/components/jobs/app-header';
 import { formatMonthDay } from '@/components/exam-ui';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useToast } from '@/components/toast-provider';
 import { useExamSnapshot } from '@/hooks/use-exam-snapshot';
 import { useExamPersonal } from '@/hooks/use-exam-personal';
@@ -733,18 +740,23 @@ export function ExamWorkspace() {
             </button>
           )}
         </div>
-        <select
-          className="exw-select"
-          aria-label="排序"
+        <Select
           value={filters.sort}
-          onChange={(e) => updateFilters({ sort: e.target.value as ExamFilters['sort'] })}
+          onValueChange={(v) => updateFilters({ sort: v as ExamFilters['sort'] })}
         >
-          {SORT_OPTIONS.map(([v, label]) => (
-            <option key={v} value={v}>
-              {label}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger className="exw-select-trigger" aria-label="排序">
+            <SelectValue>
+              {SORT_OPTIONS.find(([v]) => v === filters.sort)?.[1] ?? SORT_OPTIONS[0][1]}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent align="end">
+            {SORT_OPTIONS.map(([v, label]) => (
+              <SelectItem key={v} value={v}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <button
           type="button"
           className="btn btn-secondary btn-sm exw-filter-toggle"

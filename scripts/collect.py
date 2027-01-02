@@ -3872,6 +3872,33 @@ class SourceDetailExpired(ValueError):
     """The official detail endpoint explicitly declares this information expired."""
 
 
+class SourceMaintenance(RuntimeError):
+    """The official upstream platform explicitly displays a planned maintenance notice."""
+
+
+_MAINTENANCE_TITLE_RE = re.compile(r'停机迁移|停机维护|系统停机|系统维护|系统升级维护|平台维护')
+_MAINTENANCE_BODY_RE = re.compile(r'暂停服务|迁移至|敬请谅解|维护期间|停机迁移|停机维护')
+
+
+def detect_planned_maintenance(html_text):
+    """Return a concise maintenance summary only when an explicit notice page is shown."""
+    if not html_text:
+        return ''
+    cleaned_html = re.sub(r'<(?:script|style)[^>]*>.*?</(?:script|style)>', ' ', html_text, flags=re.I | re.S)
+    title_match = re.search(r'<title[^>]*>(.*?)</title>', cleaned_html, flags=re.I | re.S)
+    title_text = re.sub(r'\s+', ' ', clean(title_match.group(1))) if title_match else ''
+    body_text = re.sub(r'\s+', ' ', clean(re.sub(r'<[^>]+>', ' ', cleaned_html))).strip()
+    if not (_MAINTENANCE_TITLE_RE.search(title_text) or (
+        _MAINTENANCE_TITLE_RE.search(body_text[:200]) and _MAINTENANCE_BODY_RE.search(body_text[:400])
+    )):
+        return ''
+    if not _MAINTENANCE_BODY_RE.search(body_text[:600]):
+        return ''
+    summary = re.sub(r'^(?:(?:停机\s*迁移|停机\s*维护|系统\s*维护)\s*公告\s*)+', '', body_text).strip()
+    summary = re.sub(r'\s*联系邮箱[:：].*$', '', summary).strip()
+    return (summary or title_text)[:120]
+
+
 class EmptyAnnouncement(ValueError):
     """A recognizable source template with no announcement fields."""
 
@@ -6153,8 +6180,9 @@ def run(args):
         prior_pending_urls = set(old_pending)
         # Confirm persistent missing links once more, even if the old queue
         # deferred them for days. Other failures keep their normal backoff.
+        is_jinan_aggregator = source['id'] == 'jinan' or source.get('adapter') == 'jinan_cms'
         confirm_missing = set()
-        if source['id'] == 'jinan':
+        if is_jinan_aggregator:
             confirm_missing = {
                 err['url'] for err in prior_source.get('errors', [])
                 if err.get('url') in old_pending and str(err.get('reason', '')).startswith(('HTTP Error 404:', 'HTTP Error 410:'))
@@ -6489,9 +6517,21 @@ def run(args):
                     elif source.get('adapter')=='bysjy_jobs':
                         found, total = bysjy_jobs_list(source, page)
                     elif source.get('adapter')=='js91_talks':
-                        payload = fetch_json_post(urllib.parse.urljoin(source['url'], '/web/wsjysc/lbxq/getXjhPageList'),
-                            {'current': page, 'size': 20, 'xxxs': '', 'fbsj': '', 'ssxx': source['school_code'],
-                             'keyword': '', 'xxdm': source['school_code']}, referer=source['url'])
+                        try:
+                            payload = fetch_json_post(urllib.parse.urljoin(source['url'], '/web/wsjysc/lbxq/getXjhPageList'),
+                                {'current': page, 'size': 20, 'xxxs': '', 'fbsj': '', 'ssxx': source['school_code'],
+                                 'keyword': '', 'xxdm': source['school_code']}, referer=source['url'])
+                        except (urllib.error.HTTPError, ValueError) as exc:
+                            if isinstance(exc, urllib.error.HTTPError) and exc.code not in {405, 503}:
+                                raise
+                            notice = ''
+                            try:
+                                notice = detect_planned_maintenance(fetch(source['url'], timeout=6, retries=0))
+                            except Exception:
+                                notice = ''
+                            if notice:
+                                raise SourceMaintenance(notice) from exc
+                            raise
                         found, total = js91_calendar(payload, source)
                     elif source.get('adapter')=='sdei':
                         # Fetch both calendar head pages at once. History cursors stay on 20 rows.
@@ -7067,7 +7107,7 @@ def run(args):
                 missing = isinstance(error, urllib.error.HTTPError) and error.code in (404, 410)
                 missing_known = missing and old and old.get('source_url') == item['url']
                 was_missing = item.get('detail_missing') or item['url'] in confirm_missing
-                if source['id'] == 'jinan' and (missing or was_missing):
+                if is_jinan_aggregator and (missing or was_missing):
                     item['detail_missing'] = True
                 if missing and was_missing and item.get('detail_failures', 0) >= 3:
                     # Retire only this stale request. A later list discovery can recheck the URL.
@@ -7340,30 +7380,36 @@ def run(args):
             queues[source['id']] = list(queued_by_url.values())
         except Exception as e:
             err_str = str(e)
-            is_blocked = (isinstance(e, collector_runtime.HostPaused) or
-                          getattr(e, 'code', None) in {403, 420, 429, 483} or
-                          '403' in err_str or '420' in err_str or '483' in err_str or
-                          'host paused' in err_str.lower() or 'forbidden' in err_str.lower())
-            if is_blocked:
-                status['status'] = 'blocked'
-                cooldown = max(4 * 3600, getattr(e, 'retry_after_seconds', 0))
-                if getattr(e, 'code', None) == 429:
-                    cooldown = max(cooldown, collector_runtime.retry_delay(e, 0) or 0)
-                # Round up so persistence cannot shorten Retry-After by a fraction.
-                blocked_until = (dt.datetime.now(TZ) + dt.timedelta(seconds=cooldown + 1)).isoformat(timespec='seconds')
-                status['blocked_until'] = blocked_until
-                status['blocked_runner'] = current_runner
-                status['coverage'] = f'上游安全策略拦截(HTTP 403/420/429/483)；进入冷却至 {blocked_until[:19]}，保留历史记录'
-                if host not in host_blocked_until or blocked_until > host_blocked_until[host]:
-                    host_blocked_until[host] = blocked_until
+            if isinstance(e, SourceMaintenance):
+                status['status'] = 'deferred'
+                status['coverage'] = f'上游平台计划维护中（{err_str[:100]}），保留历史记录待恢复'
+                if 'total_items' in prior_source:
+                    status['total_items'] = prior_source['total_items']
             else:
-                status['status'] = 'failed'
-                status['coverage'] = f'采集器错误：{err_str[:120]}'
-            diagnostic = getattr(e, 'request_diagnostic', {})
-            if diagnostic:
-                status['request_diagnostic'] = diagnostic
-            status['errors'].append({'url':diagnostic.get('url', source['url']),
-                                     'reason':err_str[:200], **({'request': diagnostic} if diagnostic else {})})
+                is_blocked = (isinstance(e, collector_runtime.HostPaused) or
+                              getattr(e, 'code', None) in {403, 420, 429, 483} or
+                              '403' in err_str or '420' in err_str or '483' in err_str or
+                              'host paused' in err_str.lower() or 'forbidden' in err_str.lower())
+                if is_blocked:
+                    status['status'] = 'blocked'
+                    cooldown = max(4 * 3600, getattr(e, 'retry_after_seconds', 0))
+                    if getattr(e, 'code', None) == 429:
+                        cooldown = max(cooldown, collector_runtime.retry_delay(e, 0) or 0)
+                    # Round up so persistence cannot shorten Retry-After by a fraction.
+                    blocked_until = (dt.datetime.now(TZ) + dt.timedelta(seconds=cooldown + 1)).isoformat(timespec='seconds')
+                    status['blocked_until'] = blocked_until
+                    status['blocked_runner'] = current_runner
+                    status['coverage'] = f'上游安全策略拦截(HTTP 403/420/429/483)；进入冷却至 {blocked_until[:19]}，保留历史记录'
+                    if host not in host_blocked_until or blocked_until > host_blocked_until[host]:
+                        host_blocked_until[host] = blocked_until
+                else:
+                    status['status'] = 'failed'
+                    status['coverage'] = f'采集器错误：{err_str[:120]}'
+                diagnostic = getattr(e, 'request_diagnostic', {})
+                if diagnostic:
+                    status['request_diagnostic'] = diagnostic
+                status['errors'].append({'url':diagnostic.get('url', source['url']),
+                                         'reason':err_str[:200], **({'request': diagnostic} if diagnostic else {})})
         sources[source['id']]=status
         if source.get('adapter') == 'sdei' and source.get('channel') == 'announcements' and status.get('has_new_announcements'):
             schools_with_new_announcements.add(source['school'])

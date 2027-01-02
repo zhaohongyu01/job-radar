@@ -106,6 +106,23 @@ const STANDALONE_KV_KEY_RE = /^([\u4e00-\u9fa5A-Za-z]{2,10})\s*[:：]$/;
 const STANDALONE_VALUE_SEP_RE = /^[;；、,，/|]+$/;
 const TRAILING_DEADLINE_LINE_RE =
   /^(?:报名截止|截止日期|截止时间|招聘截止日期)\s*[:：]\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\s*$/;
+const REDUNDANT_DEADLINE_EVIDENCE_RE =
+  /^(?:报名截止时间|报名截止日期|报名截止|招聘截止日期|招聘截止时间|简历投递截止时间|简历投递截止日期|投递截止时间|投递截止日期|截止时间|截止日期|有效日期|报备截止)\s*[:：]\s*(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:T23:59:59(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?|\s+(?:23:59(?::59)?|24:00|24时|24点))?\s*$/;
+
+export function shouldShowDeadlineEvidence(
+  evidence: string | null | undefined,
+  deadline: string | null | undefined,
+): boolean {
+  const trimmed = (evidence || '').trim();
+  if (!trimmed) return false;
+  if (!deadline) return true;
+  const dlDate = deadline.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dlDate)) return true;
+  const match = REDUNDANT_DEADLINE_EVIDENCE_RE.exec(trimmed);
+  if (!match) return true;
+  const evDate = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  return evDate !== dlDate;
+}
 const MULTI_VALUE_META_KEYS = new Set([
   '专业要求', '需求专业', '所需专业', '专业方向',
   '工作地点', '工作城市', '工作地区', '工作地域',

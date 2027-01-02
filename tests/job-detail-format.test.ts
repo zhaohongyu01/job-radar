@@ -4,6 +4,7 @@ import {
   buildLocationPresentation,
   formatDetailTitle,
   parseStructuredJobBody,
+  shouldShowDeadlineEvidence,
 } from '../lib/job-detail-format.ts';
 
 void test('formatDetailTitle extracts trailing ATS code without touching graduation years', () => {
@@ -370,4 +371,22 @@ void test('parseStructuredJobBody handles multi-line separator values, empty tra
   ]);
   assert.equal(emptyExperienceBeforeList.sections[1].heading, '职位描述');
   assert.equal(emptyExperienceBeforeList.sections[2].heading, '专业要求');
+});
+
+void test('shouldShowDeadlineEvidence hides redundant same-day labels while keeping rich notes', () => {
+  assert.equal(shouldShowDeadlineEvidence('报名截止：2027-06-30', '2027-06-30T23:59:59+08:00'), false);
+  assert.equal(shouldShowDeadlineEvidence('招聘截止日期：2027-06-30', '2027-06-30T23:59:59+08:00'), false);
+  assert.equal(shouldShowDeadlineEvidence('报名截止时间：2027-01-05T23:59:59+08:00', '2027-01-05T23:59:59+08:00'), false);
+  assert.equal(shouldShowDeadlineEvidence('报名截止：2027.04.30', '2027-04-30T23:59:59+08:00'), false);
+  assert.equal(shouldShowDeadlineEvidence('简历投递截止时间：2027年1月8日', '2027-01-08T23:59:59+08:00'), false);
+
+  assert.equal(shouldShowDeadlineEvidence('报名截止时间：2027-01-05 17:00', '2027-01-05T17:00:00+08:00'), true);
+  assert.equal(
+    shouldShowDeadlineEvidence('1.报名时间：自公告发布之日起至2027年7月31日17:00，以报名系统收到为准。', '2027-07-31T17:00:00+08:00'),
+    true,
+  );
+  assert.equal(shouldShowDeadlineEvidence('报名截止：2027-06-30', '2027-07-15T23:59:59+08:00'), true);
+  assert.equal(shouldShowDeadlineEvidence('长期招聘，招满即止', '2027-12-31T23:59:59+08:00'), true);
+  assert.equal(shouldShowDeadlineEvidence('报名截止：2027-06-30', null), true);
+  assert.equal(shouldShowDeadlineEvidence('', '2027-06-30T23:59:59+08:00'), false);
 });

@@ -1,4 +1,5 @@
 import contextlib
+import datetime as dt
 import io
 import json
 from pathlib import Path
@@ -63,6 +64,27 @@ class SourceExpiryTests(unittest.TestCase):
                 state = ci.read_json(root / 'state.json')
                 self.assertEqual(len(state['pending']['jinan']), remaining)
                 self.assertFalse(any(c.publishable_job(job) for job in state['jobs'].values()))
+
+    def test_hrss_jinan_cms_retires_persistent_external_404_but_keeps_transient_400(self):
+        url = 'https://www.jndsyy.cn/Public/Open/Content/11687/55'
+        published = (dt.datetime.now(c.TZ) - dt.timedelta(days=5)).date().isoformat()
+        item = dict(url=url, title='济南医院公开招聘公告', published_at=published, detail_failures=3,
+                    detail_retry_after='2099-12-31T00:00:00+08:00')
+        prior = dict(errors=[dict(url=url, reason='HTTP Error 404: Not Found')])
+        with TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            args = SimpleNamespace(data_dir=directory, public_dir=directory, sources='hrss', pages=1,
+                days=180, refresh_hours=72, target_city='', drain_queue_only=True, probe_budget=0, state_only=True)
+            for error, remaining in [
+                (c.urllib.error.HTTPError(url, 404, 'Not Found', {}, None), 0),
+                (c.urllib.error.HTTPError(url, 400, 'Bad Request', {}, None), 1),
+            ]:
+                c.atomic_json(root / 'state.json', dict(jobs={}, sources={'hrss': prior}, pending={'hrss': [dict(item)]}))
+                with patch.object(c, 'fetch', side_effect=error) as fetch:
+                    c.run(args)
+                fetch.assert_called_once()
+                state = ci.read_json(root / 'state.json')
+                self.assertEqual(len(state['pending']['hrss']), remaining)
 
     def test_missing_historical_pages_do_not_block_or_outlive_a_readable_announcement(self):
         items = [dict(ITEM, url=ITEM['url'].replace('119975', str(n)), title=f'招聘公告 {n}')

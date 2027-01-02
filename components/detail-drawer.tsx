@@ -65,6 +65,7 @@ import {
   buildLocationPresentation,
   formatDetailTitle,
   parseStructuredJobBody,
+  shouldShowDeadlineEvidence,
 } from '@/lib/job-detail-format';
 import { report } from '@/lib/rum';
 
@@ -1024,7 +1025,7 @@ export function DetailDrawer({
                           {resolvedDeadline.badge && (
                             <span className="detail-deadline-pill">{resolvedDeadline.badge}</span>
                           )}
-                          {selected.deadline_evidence && (
+                          {shouldShowDeadlineEvidence(selected.deadline_evidence, selected.deadline) && (
                             <small className="detail-fact-sub">{selected.deadline_evidence}</small>
                           )}
                         </dd>

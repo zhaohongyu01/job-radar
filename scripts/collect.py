@@ -831,7 +831,7 @@ _OFFICIAL_DIRECT_POSITION_SOURCES = {
 }
 _SOURCE_INSTITUTIONS = {s['id']: s['institution'] for s in SOURCES if s.get('institution')}
 _PLACEHOLDER_COMPANY_RE = re.compile(
-    r'^(?:默认部门|本部|集团本部|集团总部|通用部门|测试部门|储备|集团发布职位.*|测试专业公司.*)$'
+    r'^(?:默认部门|本部|集团本部|集团总部|通用部门|测试部门|储备|集团校招大职位|校招职位发布专用|集团发布职位.*|测试专业公司.*)$'
 )
 
 
@@ -3144,6 +3144,10 @@ def refine_facts(job, *, fresh_detail=False):
     title=row.get('title','')
     compact=lambda value: re.sub(r'\s+','',value).translate(str.maketrans('（）','()'))
     company=(row.get('company') or '').strip()
+    if company and _is_placeholder_company(company):
+        fallback_company = _SOURCE_INSTITUTIONS.get(row.get('source_id') or '') or ''
+        if fallback_company:
+            company = fallback_company
     row['company']=company
     if not company and row.get('company_original') and row.get('company_note') == '来源单位字段与公告未能对应，企业名称待核对。':
         company = (row['company_original'] or '').strip()

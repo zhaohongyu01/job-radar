@@ -1515,6 +1515,26 @@ void test('annual W/万 salaries normalize to monthly without inflating 12x, HK 
   assert.equal(monthlyWan.min, 15000);
   assert.equal(monthlyWan.max, 25000);
 
+  const annualHighK = parseSalaryRange({
+    ...job,
+    title: 'AI社区开发者运营经理',
+    excerpt: '薪资：150K-300K',
+    body: '薪资：150K-300K',
+  });
+  assert.ok(annualHighK);
+  assert.equal(annualHighK.min, 12500);
+  assert.equal(annualHighK.max, 25000);
+
+  const explicitMonthlyHighK = parseSalaryRange({
+    ...job,
+    title: '首席科学家',
+    excerpt: '薪资：100K-150K/月',
+    body: '薪资：100K-150K/月',
+  });
+  assert.ok(explicitMonthlyHighK);
+  assert.equal(explicitMonthlyHighK.min, 100000);
+  assert.equal(explicitMonthlyHighK.max, 150000);
+
   const healedFacts = parseSalaryRange({
     ...job,
     title: '高级顾问',

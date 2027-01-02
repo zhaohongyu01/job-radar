@@ -3937,6 +3937,24 @@ class CollectionTests(unittest.TestCase):
             'body': '招聘单位：美丽中国',
         })
         self.assertIsNone(repaired['application_url'])
+        cleaned_sunwoda = c.refine_facts({
+            'id': 'sunwoda-placeholder-1',
+            'source_id': 'sunwoda-campus',
+            'source_url': 'https://sunwodacampus.zhiye.com/campus/detail?jobAdId=1',
+            'company': '集团校招大职位',
+            'title': '软件工程师',
+            'body': '岗位职责：开发',
+        })
+        self.assertEqual(cleaned_sunwoda['company'], '欣旺达')
+        cleaned_uih = c.refine_facts({
+            'id': 'uih-placeholder-1',
+            'source_id': 'united-imaging-campus',
+            'source_url': 'https://united-imaging.zhiye.com/campus/detail?jobAdId=1',
+            'company': '校招职位发布专用',
+            'title': '算法工程师',
+            'body': '岗位职责：研发',
+        })
+        self.assertEqual(cleaned_uih['company'], '联影医疗')
 
 
 if __name__=='__main__': unittest.main()

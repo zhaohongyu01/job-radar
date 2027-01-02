@@ -450,12 +450,27 @@ def extract_exam_schedule(text: str, published_at: Optional[str] = None) -> Dict
                     schedule['reg_start'] = _normalize_cn_date(*iso_m[0])
                     schedule['reg_end'] = _normalize_cn_date(*iso_m[1])
                     explicit_reg_range = True
-                elif len(iso_m) == 1 and re.search(r'截止|截至|前', line):
+                elif len(iso_m) == 1 and re.search(r'截止|截至|前|起?\s*(?:至|到)', line):
                     schedule['reg_end'] = _normalize_cn_date(*iso_m[0])
                 else:
-                    single_cn = re.search(r'(?:截止|截至)[^0-9]{0,8}?(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日', line)
+                    single_cn = re.search(
+                        r'(?:截止|截至|(?:自(?:本)?(?:公告|简章)?发布之日|即日起|发布之日|简章发布之日)起?\s*(?:至|到|—|-|~|–))\s*[^0-9]{0,8}?(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日',
+                        line,
+                    )
                     if single_cn:
                         schedule['reg_end'] = milestone(*single_cn.groups())
+
+        if not schedule['reg_start'] and not schedule['reg_end']:
+            start_only = re.search(
+                r'(?:(20\d{2})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*\d{1,2}[：:︰时]\d{0,2}分?)?\s*(?:起(?:开始)?|开始)(?:网上)?报名',
+                line,
+            )
+            if start_only:
+                start_date = milestone(*start_only.groups())
+                if start_date:
+                    schedule['reg_start'] = start_date
+                    if 8 <= len(line) <= 160 and len(schedule['raw_evidence']) < 6 and line not in schedule['raw_evidence']:
+                        schedule['raw_evidence'].append(line)
 
         # 2. Audit window
         if not schedule['audit_end'] and re.search(r'查询时间|资格初审|初审时间', line):

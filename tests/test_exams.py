@@ -3114,6 +3114,41 @@ class ExamParserTests(unittest.TestCase):
         self.assertEqual(by_title["2005年历史归档"], "")
         self.assertEqual(by_title["2030年公务员招录公告"], "2030-06-15")
 
+    def test_schedule_extracts_from_publish_date_deadline_and_start_only_registration_title(self):
+        # 1. "自公告发布之日起至2027年1月7日" extracts reg_end and surfaces as registering / closing_soon
+        sdutcm = enrich_exam_record(
+            {
+                "id": "exam-sdutcm-1",
+                "title": "山东中医药大学 · 63人！这家驻济省属事业单位公开招聘了",
+                "body": "报名时间：自公告发布之日起至2027年1月7日。",
+                "published_at": "2026-12-17",
+            },
+            today_str="2027-01-04",
+        )
+        self.assertEqual(sdutcm["schedule"]["reg_end"], "2027-01-07")
+        self.assertEqual(sdutcm["stage"], "closing_soon")
+
+        # 2. "2027年1月4日起报名" in title extracts reg_start and surfaces as upcoming before start day
+        taian = enrich_exam_record(
+            {
+                "id": "exam-taian-1",
+                "title": "84个岗位，计划招114人！泰安市直9家事业单位公开招聘！2027年1月4日起报名",
+                "body": "",
+                "published_at": "2027-01-01",
+            },
+            today_str="2027-01-03",
+        )
+        self.assertEqual(taian["schedule"]["reg_start"], "2027-01-04")
+        self.assertIsNone(taian["schedule"]["reg_end"])
+        self.assertEqual(taian["stage"], "upcoming")
+        # Full body range still overrides start-only title hint cleanly
+        taian_full = extract_exam_schedule(
+            "泰安市直9家事业单位公开招聘！2027年1月4日起报名\n报名时间：2027年1月4日9:00—1月8日16:00。",
+            published_at="2027-01-01",
+        )
+        self.assertEqual(taian_full["reg_start"], "2027-01-04")
+        self.assertEqual(taian_full["reg_end"], "2027-01-08")
+
 
 if __name__ == "__main__":
     unittest.main()

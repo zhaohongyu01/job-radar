@@ -142,7 +142,12 @@ function evaluateCandidate(
       isWanUnit(effUnit1) &&
       isWanUnit(effUnit2) &&
       val1 >= 60000;
-    const isAnnual = hasExplicitAnnual || isImplicitAnnualWan;
+    const isImplicitAnnualK =
+      !hasExplicitMonthly &&
+      (effUnit1 === 'k' || effUnit1 === 'K') &&
+      (effUnit2 === 'k' || effUnit2 === 'K') &&
+      val1 >= 100000;
+    const isAnnual = hasExplicitAnnual || isImplicitAnnualWan || isImplicitAnnualK;
     if (isAnnual) {
       val1 /= 12;
       val2 /= 12;
@@ -170,7 +175,10 @@ function evaluateCandidate(
     const isWan = isWanUnit(unit1);
     if (suspectUnit(rawNum1, unit1)) return { display: null, monthly: null, period: 'suspect', suspectRaw: display };
     let val1 = rawNum1 * salaryUnitMultiplier(unit1);
-    const isAnnual = hasExplicitAnnual || (isWan && !hasExplicitMonthly && rawNum1 >= 6);
+    const isAnnual =
+      hasExplicitAnnual ||
+      (isWan && !hasExplicitMonthly && rawNum1 >= 6) ||
+      ((unit1 === 'k' || unit1 === 'K') && !hasExplicitMonthly && rawNum1 >= 100);
     if (isAnnual) val1 /= 12;
 
     if (!Number.isFinite(val1) || val1 < 1000) {
@@ -198,7 +206,10 @@ function evaluateCandidate(
       const isWan = isWanUnit(unit);
       if (suspectUnit(rawNum, unit)) return { display: null, monthly: null, period: 'suspect', suspectRaw: display };
       let val = rawNum * salaryUnitMultiplier(unit);
-      const isAnnual = hasExplicitAnnual || (isWan && !hasExplicitMonthly && rawNum >= 6);
+      const isAnnual =
+        hasExplicitAnnual ||
+        (isWan && !hasExplicitMonthly && rawNum >= 6) ||
+        ((unit === 'k' || unit === 'K') && !hasExplicitMonthly && rawNum >= 100);
       if (isAnnual) val /= 12;
 
       if (!Number.isFinite(val) || val <= 0) return null;
